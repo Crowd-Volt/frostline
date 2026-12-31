@@ -95,6 +95,11 @@ func (v *Verbs) posture(ctx context.Context, c *service.Request) (service.Reply,
 	// wants the other screen gets it at once.
 	posture.Motion = args.Motion != nil && *args.Motion || v.Recorded != nil && v.Recorded(model.DeviceID(c.Device))
 	answer, err := device.Posture(ctx, posture, postureWait*time.Duration(device.TimeScale()))
+	var read *ports.ReadError
+	if errors.As(err, &read) && read.Kind == ports.ReadAppEnded {
+		session := device.Session()
+		return r.failed(urlAppGone(&session, nil)), nil
+	}
 	if err != nil {
 		return r.failed(postureFailure(ctx, err)), nil
 	}

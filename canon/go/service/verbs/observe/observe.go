@@ -495,6 +495,8 @@ func readFailure(err error) *service.Failure {
 	case ports.ReadNoTarget:
 		return fail("gone", "the app under test is not running: the UI test starts it and ends it").
 			WithStep(nextstep.Words("wait for a label of the app: the test has it running then; repeat the call after it"))
+	case ports.ReadAppEnded:
+		return fail("gone", "the app's process ended before it answered").With("why", encode("app-exited")).WithStep(afterExit)
 	case ports.ReadFailed:
 	}
 	return fail("device-failed", "the resident could not observe the device").WithStep(nextstep.OfKind("device-failed", ""))

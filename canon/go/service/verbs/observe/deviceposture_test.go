@@ -155,4 +155,10 @@ func TestPostureSaysWhatIsMissing(t *testing.T) {
 		!strings.Contains(got.str("message"), "busy with an earlier fold") || got.str("next") != "frostline --device d1 look" {
 		t.Errorf("no answer: %s", got.stdout)
 	}
+	rig, device = postureRig("iphone-duo") // an app that crashed on the fold is not busy
+	device.foldErr = &ports.ReadError{Kind: ports.ReadAppEnded}
+	if got := rig.serve(t, "device posture", `{"state":"open"}`); got.str("error") != "gone" || got.str("why") != "app-exited" ||
+		!strings.Contains(got.str("message"), "is not running") || !strings.Contains(got.stdout, "relaunch") {
+		t.Errorf("the app ended: %s", got.stdout)
+	}
 }

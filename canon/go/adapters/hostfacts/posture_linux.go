@@ -13,6 +13,7 @@ import (
 	"frostline/adapters/guest"
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/internal/events"
 	"frostline/ports"
 )
 
@@ -44,7 +45,11 @@ func (o observer) Posture(ctx context.Context, posture lifecycle.Posture, wait t
 		return ports.PostureState{}, ClassifyRead(err)
 	}
 	defer func() { _ = dir.Close() }()
-	answer, err := askPosture(ctx, dir, posture, uint64(max(1, time.Now().UnixNano())), wait) //nolint:gosec // never negative
+	asking, appEnded := whileAppLives(ctx, &o.session.session)
+	answer, err := askPosture(asking, dir, posture, uint64(max(1, time.Now().UnixNano())), wait) //nolint:gosec // never negative
+	if ended := appEnded(); err != nil && ended && ctx.Err() == nil {
+		return answer, &ports.ReadError{Kind: ports.ReadAppEnded, Cause: err}
+	}
 	if err != nil {
 		return answer, err
 	}
@@ -54,6 +59,36 @@ func (o observer) Posture(ctx context.Context, posture lifecycle.Posture, wait t
 		}
 	}
 	return answer, nil
+}
+
+// hostGoesOn is how long an answer may still come once the app's process has ended: the display host ends with it within a moment.
+const hostGoesOn = time.Second
+
+// whileAppLives is ctx until the app on the screen has ended (and hostGoesOn after it). ended releases it and says whether the app did. An app
+// that nobody can name is not watched.
+func whileAppLives(ctx context.Context, session *ControlSession) (living context.Context, ended func() bool) {
+	living, over := context.WithCancel(ctx)
+	_, here, ok := appProcessOf(ctx, session)
+	if !ok || here <= 1 {
+		return living, func() bool { over(); return false }
+	}
+	exited, release := events.ExitChan(int(here))
+	watched := make(chan bool, 1)
+	go func() {
+		select {
+		case <-living.Done():
+			watched <- false
+			return
+		case <-exited:
+		}
+		select {
+		case <-living.Done():
+		case <-time.After(hostGoesOn):
+		}
+		over()
+		watched <- true
+	}()
+	return living, func() bool { over(); defer release(); return <-watched }
 }
 
 // Posture is how a phone with two screens is folded (closed, half or open), by the line in the frames folder of its session that the runner

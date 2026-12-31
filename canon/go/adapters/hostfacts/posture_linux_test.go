@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -307,5 +308,49 @@ func TestAPhonesOwnWordForItsPosture(t *testing.T) {
 	}
 	if got := l.Posture(t.Context(), model.NewGuestPath(frames)); got != "" || l.Posture(t.Context(), model.NewGuestPath("")) != "" || l.Posture(t.Context(), model.NewGuestPath("/etc")) != "" {
 		t.Errorf("a link in the folder, no folder, another folder: %q", got)
+	}
+}
+
+// An app that ends in the middle of a fold ends the wait: its display host ends with it. An answer that still comes counts.
+func TestAPostureStopsWaitingForAnAppThatEnded(t *testing.T) {
+	for name, answers := range map[string]bool{"nobody answers": false, "the host still answers": true} {
+		t.Run(name, func(t *testing.T) {
+			app := exec.CommandContext(t.Context(), "sleep", "60")
+			if err := app.Start(); err != nil {
+				t.Skipf("cannot start a process: %v", err)
+			}
+			f := exitFixture(t, app.Process.Pid)
+			f.session.Endpoint.Root, f.session.Endpoint.UID = f.state, uint32(os.Getuid()) //nolint:gosec // uid
+			frames := filepath.Join(f.state, "frames-a")
+			left := make(chan struct{})
+			go func() {
+				defer close(left)
+				for i := 0; i < 400; i++ { // the request is out
+					if _, err := os.Stat(filepath.Join(frames, postureFile)); err == nil {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				_ = app.Process.Kill()
+				_ = app.Wait()
+				if answers {
+					fakePostureHost(t, frames)
+				}
+			}()
+			phone := observer{session: &ObservationSession{session: f.session, state: f.state, uid: uint32(os.Getuid())}} //nolint:gosec // uid
+			began := time.Now()
+			answer, err := phone.Posture(t.Context(), halfOpen, 20*time.Second)
+			<-left
+			var read *ports.ReadError
+			switch {
+			case answers && (err != nil || answer.Applied != 1):
+				t.Errorf("%+v %v", answer, err)
+			case !answers && (!errors.As(err, &read) || read.Kind != ports.ReadAppEnded):
+				t.Errorf("%+v %v, want an app that ended", answer, err)
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("after %s", took)
+			}
+		})
 	}
 }

@@ -145,7 +145,7 @@ func unreadType(err error) *typeFailure {
 			out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchingText, observe.RelaunchingStep()
 		case ports.ReadRelaunchLeft:
 			out.kind, out.class, out.message, out.next = "no-session", service.ClassNoSession, observe.RelaunchLeftText, observe.RelaunchLeftStep()
-		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadNoTarget:
+		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadNoTarget, ports.ReadAppEnded: // only a fold ends with its app
 		}
 	}
 	var typed model.CommandError

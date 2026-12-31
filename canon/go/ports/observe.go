@@ -73,6 +73,8 @@ const (
 	ReadTimedOut
 	// ReadNoTarget: the command is for the app under a UI test, and the test has none running.
 	ReadNoTarget
+	// ReadAppEnded: the app's process ended before the answer came, and nobody is left to give it.
+	ReadAppEnded
 )
 
 // ReadError is a read that did not answer.
