@@ -48,25 +48,29 @@ func TestAStretchedPlanSaysByHowMuchAndNothingElseIsBelieved(t *testing.T) {
 }
 
 func TestATapOfAnOlderCallerIsTriedAgainOnlyWhenNothingOfItArrived(t *testing.T) {
+	nothing := map[string]any{"status": "abort", "sent": 0}
 	for name, c := range map[string]struct {
-		said  map[string]any
-		again bool
+		said, then map[string]any
+		again      bool
+		result     bool
 	}{
-		"nothing sent": {map[string]any{"status": "abort", "sent": 0}, true},
-		"finger down":  {map[string]any{"status": "abort", "sent": 1}, false},
-		"not said":     {map[string]any{"status": "abort"}, false},
+		"nothing sent":       {nothing, map[string]any{"status": "done"}, true, true},
+		"nothing sent twice": {nothing, nothing, true, false},
+		"finger down":        {map[string]any{"status": "abort", "sent": 1}, nil, false, false},
+		"not said":           {map[string]any{"status": "abort"}, nil, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.start(t)
 			answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", c.said)
-			want := "abort"
 			if c.again {
-				want = "done"
-				answer(t, f.frames, "frostline-input-plan-2.bin", "frostline-plan-result-2.json", map[string]any{"status": "done"})
+				answer(t, f.frames, "frostline-input-plan-2.bin", "frostline-plan-result-2.json", c.then)
 			}
 			got := call(t, f.dial(t), 1, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0})
-			if res, ok := got["result"].(map[string]any); !ok || res["injector"] != want {
+			if res, ok := got["result"].(map[string]any); ok != c.result || ok && res["injector"] != "done" {
+				t.Fatal(got)
+			}
+			if e, ok := got["error"].(map[string]any); ok == c.result || ok && e["code"] != "outcome-unknown" {
 				t.Fatal(got)
 			}
 			if _, err := os.Stat(filepath.Join(f.frames, "frostline-input-plan-2.bin")); (err == nil) != c.again {

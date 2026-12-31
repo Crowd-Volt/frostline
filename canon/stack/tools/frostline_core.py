@@ -1806,13 +1806,20 @@ def _control_stopping(cancelled):
         raise Fail('no-session', 'the device control server is stopping; nothing was sent')
 
 
-def _nothing_took_it(status: str | None, n: int) -> Fail | None:
-    """why nothing of plan N was sent, from the injector's answer (iohid_touch_injector.m); None when it was sent"""
+def _nothing_took_it(value: dict, n: int) -> Fail | None:
+    """why nothing of plan N was sent, from the injector's answer (iohid_touch_injector.m); None when it was sent, or a part of it was"""
+    status = value.get('status')
     if status == 'no-window':   # nothing on the screen could take it
         return Fail('device-failed', 'nothing took the input: the window it was for is not on the screen', plan=n,
                     next=ERR.Step('look', hint='it shows what is on the screen now', ways=[ERR.Step('status')]))
     if status == 'finger-down':   # a UI test's finger was down all the while
         return Fail('busy', 'nothing took the input: a UI test holds its finger on the screen', plan=n, next=ERR.Step(hint='try again once that finger is up'))
+    if status == 'abort' and value.get('sent') == 0:   # the app has no open connection for its touches and keys
+        return Fail('device-failed', 'nothing took the input: the app does not listen for touches and keys, so nothing was sent', plan=n,
+                    next=ERR.Step('relaunch', hint='an app that has just started may only need a moment: then the same call works', ways=[ERR.Step('look')]))
+    if status in ('cancelled', 'abort-read'):
+        return Fail('device-failed', 'nothing took the input: %s, so nothing was sent' % (
+            'it was called back' if status == 'cancelled' else 'the phone could not read it'), plan=n, next=ERR.Step('look', hint='it shows what is on the screen now'))
     return None
 
 
@@ -1881,9 +1888,9 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
                 raise Fail('device-failed', 'the input broke off: the app did not take the rest of it, and it was not sent again', plan=n,
                            next=ERR.Step('look', hint='it shows how far it came'))
             if value.get('status') in ('done', 'finger-down') or attempt == 2 or not retry:   # finger-down: the phone has waited already
-                why = _nothing_took_it(value.get('status'), n) if retry else None   # without: the caller sends a text in pieces and says how much arrived
-                if why:
-                    raise why
+                if retry and value.get('status') != 'done':   # without: the caller sends a text in pieces and says how much arrived
+                    raise _nothing_took_it(value, n) or Fail('device-failed', 'the phone did not say that the input arrived (%.64s)' % value.get('status'),
+                                                             plan=n, next=ERR.Step('look', hint='it shows what became of it'))
                 return n, value
         finally:
             if sensitive:
@@ -9320,7 +9327,7 @@ class _AckPorts:
         n, r = send_plan(self.s, steps, timeout=10, retry=False, sensitive=self.sensitive)
         if self.sensitive:
             forget_files(frames(self.s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
-        why = None if self.sent else _nothing_took_it(r.get('status'), n)
+        why = None if self.sent else _nothing_took_it(r, n)
         if why:
             raise why
         self.sent += 1
@@ -9709,7 +9716,7 @@ def type_echo(s, text, keys, before):
                 return {'ok': False, 'error': 'verify', 'check': 'echo: caret could not be restored; input not replayed',
                         'confirmed_chars': offset - 1}
         n, result = send_plan(s, plan_text_keys([key]), retry=False, sensitive=True)
-        why = _nothing_took_it(result.get('status'), n) if offset == 1 else None
+        why = _nothing_took_it(result, n) if offset == 1 else None
         if why:
             raise why
         if result.get('status') != 'done':
