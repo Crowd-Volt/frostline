@@ -36,7 +36,7 @@ class SceneFollowerWiring(unittest.TestCase):
         cls.follow = function(cls.text, 'static void CVSceneFileFollow(')
 
     def test_followers_use_the_shared_follow(self):
-        for name in ('device-orientation', 'appearance', 'scene-regions'):
+        for name in ('device-orientation', 'appearance', 'posture'):
             self.assertRegex(self.text, r'CVSceneFileFollow\(q,&cvSceneKick\w+,"%s"' % name)
         self.assertNotRegex(self.text, r'dispatch_source_set_timer\(t,dispatch_time\(DISPATCH_TIME_NOW,100\*NSEC_PER_MSEC\)')
 
@@ -59,11 +59,11 @@ class SceneFollowerWiring(unittest.TestCase):
         match = function(self.text, 'static int CVFramesWatchMatch(')
         self.assertRegex(match, r'"device-orientation"\)\)\s*CVSceneFileKick\(&cvSceneKickOrientation\)')
         self.assertRegex(match, r'"appearance"\)\)\s*CVSceneFileKick\(&cvSceneKickAppearance\)')
-        self.assertRegex(match, r'"scene-regions"\)\)\s*CVSceneFileKick\(&cvSceneKickRegions\)')
+        self.assertRegex(match, r'"posture"\)\)\s*CVSceneFileKick\(&cvSceneKickPosture\)')
         run = function(self.text, 'static void *CVFramesWatchRun(')
         self.assertIn('FL_DW_RESCAN', run)
         self.assertIn('CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);', run)
-        self.assertIn('CVSceneFileKick(&cvSceneKickRegions);', run)
+        self.assertIn('CVSceneFileKick(&cvSceneKickPosture);', run)
 
     def test_a_reader_of_pixels_wakes_the_clock_with_each_write(self):
         match = function(self.text, 'static int CVFramesWatchMatch(')

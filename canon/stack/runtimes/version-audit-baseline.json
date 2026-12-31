@@ -499,8 +499,8 @@
   },
   "runtime/arm-display/screen_geometry.h": {
    "offset": {
-    "count": 9,
-    "digest": "1fa6b3c1acf1e635d69849cbbbdd76fdaaeb12a35317cb663fcf672b6de57efe"
+    "count": 11,
+    "digest": "ebbbfedbfbd56f4d18802b472f8cf17dcfd8dc8b246b29b263390205a8d47a92"
    },
    "version": {
     "count": 4,
@@ -561,8 +561,8 @@
   },
   "runtime/arm-frontboard-provider/host_scene.m": {
    "offset": {
-    "count": 67,
-    "digest": "067e4037c7518fd1f037ca549ff1d2799a5b42d60e4ad956241376d096a51eb3"
+    "count": 70,
+    "digest": "85a0c74fcf0f5e1a3738157690bb7b56af3423e7782cd85f1eda85997263ca02"
    },
    "version": {
     "count": 9,

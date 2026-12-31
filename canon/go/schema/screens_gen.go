@@ -10,6 +10,6 @@ var Screens = []Screen{
 	{ID: "iphone-17-pro-max", Width: 440, Height: 956, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},
 	{ID: "iphone-17", Width: 402, Height: 874, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: true},
 	{ID: "iphone-air", Width: 420, Height: 912, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},
-	{ID: "iphone-duo-closed", Width: 466, Height: 678, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},
-	{ID: "iphone-duo", Width: 669, Height: 951, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},
+	{ID: "iphone-duo-closed", Width: 466, Height: 678, Scale: 3, StatusBar: 2, HomeIndicator: 34, HomeIndicatorSide: 34, Default: false},
+	{ID: "iphone-duo", Width: 669, Height: 951, Scale: 3, StatusBar: 2, HomeIndicator: 34, HomeIndicatorSide: 34, Default: false},
 }

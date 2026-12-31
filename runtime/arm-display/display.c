@@ -330,7 +330,10 @@ static int screen_geometry_init(void) {
   fprintf(stderr,"linux-display screen-size refused FROSTLINE_SCREEN_PT=%s FROSTLINE_SCREEN_SAFE=%s\n",
    getenv("FROSTLINE_SCREEN_PT")?getenv("FROSTLINE_SCREEN_PT"):"(unset)",getenv("FROSTLINE_SCREEN_SAFE")?getenv("FROSTLINE_SCREEN_SAFE"):"(unset)");
   return EINVAL;}
- width=(uint32_t)FL_SCREEN_PX_W;height=(uint32_t)FL_SCREEN_PX_H;
+ width=(uint32_t)FL_FRAMEBUFFER_W;height=(uint32_t)FL_FRAMEBUFFER_H;
+ static int asked;   /* a phone with two screens starts as its posture says: one that is folded lights the outer screen from the first picture */
+ fl_posture p;
+ if(!asked++&&fl_screens(NULL)&&fl_posture_read(open(FL_POSTURE_FILE,FL_POSTURE_OPEN),&p))fl_screen_light(p.screen->w,p.screen->h);
  return 0;
 }
 static pthread_t registry_thread, display_thread, ca_thread, frontboard_observer_thread;
@@ -1388,13 +1391,15 @@ void linux_display_finish(void) {
 /* The sim variant of MobileGestalt reads its geometry from these ordinary
  * CoreSimulator inputs. Derive them from this actual allocated display;
  * UIKit/GraphicsServices then compute their own screen and window bounds.
+ * On a phone with two screens they are the first screen's, whichever is lit: the phone's own answers do not change as it is folded.
  * A conflicting inherited device configuration is refused, not overwritten. */
 static int configure_simulator_screen(void) {
  if(screen_geometry_init())return EINVAL;
  const char *names[]={"SIMULATOR_MAINSCREEN_WIDTH","SIMULATOR_MAINSCREEN_HEIGHT","SIMULATOR_MAINSCREEN_SCALE"};
  /* lab 3 v126: the app-visible screen is the virtual display, WN x HN px at scale N (screen_geometry.h fl_screen_app_scale) */
  uint32_t n=fl_screen_app_scale();if(!n)return EINVAL;
- uint32_t dimensions[]={width*n,height*n,scale*n};char values[3][16];
+ const fl_screen_row *first;uint32_t w=width,h=height;if(fl_screens(&first)){w=(uint32_t)first->w;h=(uint32_t)first->h;}
+ uint32_t dimensions[]={w*n,h*n,scale*n};char values[3][16];
  if(!width||!height||width*n>=65536||height*n>=65536||!scale||scale*n>255)return EINVAL;
  for(unsigned i=0;i<3;i++) {
   snprintf(values[i],sizeof(values[i]),"%u",dimensions[i]);
@@ -2680,7 +2685,7 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
     !ca_mode_resource.modes_address || ca_mode_resource.modes_allocation_bytes<4096)return ESTALE;
  struct stat st;
  if(fstat(frontboard_framebuffer_fd,&st))return errno;
- if(!S_ISREG(st.st_mode) || st.st_size!=(off_t)((size_t)width*height*4))return ESTALE;
+ if(!S_ISREG(st.st_mode) || (st.st_size!=(off_t)((size_t)width*height*4) && !fl_picture_of_screen(st.st_size)))return ESTALE;
  /* All four rights are the existing owned receive/send pairs. */
  mach_port_t rights[]={registry,display,ca,workspace};
  for(unsigned i=0;i<4;i++){
@@ -2844,7 +2849,7 @@ static int frontboard_with_lease(void *unused,const struct cv_provider_resource 
     live.framebuffer_address!=framebuffer||live.framebuffer_fd!=frontboard_framebuffer_fd||
     live.row_bytes!=(size_t)width*4||live.framebuffer_bytes!=live.row_bytes*height))e=ESTALE;
  if(!e&&(fstat(frontboard_framebuffer_fd,&st)||st.st_dev!=frontboard_framebuffer_dev||
-    st.st_ino!=frontboard_framebuffer_ino||st.st_size!=(off_t)live.framebuffer_bytes))e=ESTALE;
+    st.st_ino!=frontboard_framebuffer_ino||(st.st_size!=(off_t)live.framebuffer_bytes&&!fl_picture_of_screen(st.st_size))))e=ESTALE;
  if(!e)e=copy(context,&live);
  pthread_mutex_unlock(&frontboard_lease_lock);
  return e;

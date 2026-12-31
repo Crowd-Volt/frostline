@@ -104,6 +104,9 @@ static void CVGCAPublishOrientation(long long o) {
 #include "sw_cut_shadow.h"     /* SW draws shadows that are cut out under their layer (sw_vibrant.h installs it) */
 #include "sw_vibrant.h"        /* glass-2 12-16: SW draws backdrop-aware vibrancy (uses sw_minify.h's case table) */
 #include "sw_opacity_pair.h"   /* SW draws a layer that fades as one of a pair (uses sw_minify.h's case table, the pins of the two above) */
+/* The picture that leaves this process: the lit screen of a phone with two (at the framebuffer's origin), else the framebuffer. */
+static uint32_t cvLitW(uint32_t w){return fl_screens(NULL)?(uint32_t)FL_SCREEN_PT_W:w;}
+static uint32_t cvLitH(uint32_t h){return fl_screens(NULL)?(uint32_t)FL_SCREEN_PT_H:h;}
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -793,6 +796,8 @@ static uint64_t nowNS(void);
  * the framebuffer between two even, equal seq reads: an untorn frame with its own timestamp, and a gap in count is a frame
  * it missed (counted, never hidden). Layout (little endian): u32 magic 'FLPR', u32 version 1, u64 seq, u64 count,
  * u64 present_ns, f64 render_media, f64 present_media, u32 width, u32 height, u32 scale (pixels per point), u32 reserved.
+ * A phone with two screens (screen_geometry.h FROSTLINE_SCREENS): width and height are the lit screen's and may change with any
+ * frame, inside the same sequence lock; its rows lie one after the other at the start of display.rgba, whose length stays.
  * FROSTLINE_PRESENT_RECORD=0 turns it off. */
 struct cvpres {uint32_t magic,version;_Atomic uint64_t seq;uint64_t count,present_ns;double render_media,present_media;uint32_t width,height,scale,reserved;};
 static struct cvpres *cvPres;static int cvPresTried;
@@ -805,6 +810,11 @@ static struct cvpres *cvpres_get(uint32_t w,uint32_t h) {
     struct cvpres *p=m;memset(p,0,4096);p->version=1;p->width=w;p->height=h;p->scale=1;   /* 1x: screen_geometry.h phase 1 */
     atomic_thread_fence(memory_order_release);p->magic=0x52504c46u;cvPres=p;return p;
 }
+/* 1 when the picture that left this process last is the lit screen's (always, on a phone with one screen). */
+static int cvScreenShown(void) {return !fl_screens(NULL) || !cvPres || (cvPres->width==(uint32_t)FL_SCREEN_PT_W && cvPres->height==(uint32_t)FL_SCREEN_PT_H);}
+/* the scene host asks after a fold (host_scene.m takePosture:): is the W x H screen lit and its picture out? */
+__attribute__((visibility("default"))) int cv_gca_screen_shown(int w,int h);
+int cv_gca_screen_shown(int w,int h) {return FL_SCREEN_PT_W==w && FL_SCREEN_PT_H==h && cvScreenShown();}
 /* L4-0164: backward-compatible extension at byte 64 of display.present. Count every successful compose,
  * including images equal to the previous presentation. Independent seqlock: never lock framebuffer readers. */
 struct cvcompose {uint32_t magic,version;_Atomic uint64_t seq;uint64_t count,ns;};
@@ -1478,7 +1488,9 @@ static int cvNativeRecording(void) {
     void *_image; const void *_base;
     CVWindowServer *_server; CVVirtualDisplay *_display; CVCAContext *_context;
     CVRenderBuffer _buffer; mach_port_t _port; NSMutableData *_nativeRecRows;   /* lab 2 t130 */
-    uint32_t _width,_height; NSDictionary *_geometry; NSData *_previous; NSMutableData *_previousStore;
+    uint32_t _width,_height;         /* the picture's: of the lit screen, on a phone with one screen the framebuffer's (takeBuffer:) */
+    uint32_t _lentWidth,_lentHeight; /* the framebuffer's and the virtual display's */
+    NSDictionary *_geometry; NSData *_previous; NSMutableData *_previousStore;
     CALayer *_root; BOOL _busy; NSMutableData *_rgbaScratch;
     BOOL _firstHostedAttempted,_firstHostedCalling,_firstHostedPending,_firstHostedReadbackPending;
     CVSceneLayerRecord _firstHostedRecord; CALayer *_firstHostedRoot;
@@ -1523,7 +1535,7 @@ static int cvNativeRecording(void) {
 }
 static int cvIsStatusBar(uint32_t context);
 - (BOOL)initializeImage:(NSString *)path width:(uint32_t)w height:(uint32_t)h error:(NSError **)error {
-    _width=w;_height=h;
+    _lentWidth=w;_lentHeight=h;_width=cvLitW(w);_height=cvLitH(h);
     _image=dlopen(path.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
     if(!_image)return fail(error,ENOENT,@"Pinned QuartzCore dlopen failed.");
     Dl_info origin={0};void *anchor=dlsym(_image,"CARenderServerStart");
@@ -1650,6 +1662,14 @@ static int cvIsStatusBar(uint32_t context);
     if(!_context || !_context.contextId)return fail(error,EIO,@"Host remote RegisterClient failed.");
     cvHitOwnedContext=_context.contextId;   /* lab 2 C69 */
     cv_axhit_start();   /* lab 3 v134: the system-wide AX server's context id at a point (91507) */
+    return [self takeBuffer:error];
+}
+/* What QuartzCore draws into is as large as the lit screen, and no larger: a blur or a piece of glass reads its target beyond the
+ * edge it lies on, and there the edge's own colour has to go on, not rows no layer draws (they stay black: a dark wedge beside
+ * the keyboard on the smaller screen of a phone that folds). */
+- (BOOL)takeBuffer:(NSError **)error {
+    if(_buffer){CFRelease(_buffer);_buffer=NULL;}
+    _width=cvLitW(_lentWidth);_height=cvLitH(_lentHeight);
     _buffer=_api.createBuffer(_width,_height);
     if(!_buffer || CFGetTypeID(_buffer)!=_api.bufferType() || ![self packed:error])
         return fail(error,EIO,@"Genuine buffer allocation/accessor validation failed.");
@@ -1698,7 +1718,7 @@ static int cvIsStatusBar(uint32_t context);
     CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
     if(!isfinite(bounds.origin.x) || !isfinite(bounds.origin.y) ||
         !isfinite(bounds.size.width) || !isfinite(bounds.size.height) || !isfinite(scale) ||
-        !CGRectEqualToRect(bounds,CGRectMake(0,0,_width*_appScale,_height*_appScale)) || scale!=1 ||
+        !CGRectEqualToRect(bounds,CGRectMake(0,0,_lentWidth*_appScale,_lentHeight*_appScale)) || scale!=1 ||
         ![_display.name isEqual:_geometry[@"name"]] ||
         [(id)_display displayId]!=[_geometry[@"display_id"] unsignedIntValue]) {
         fail(error,ENOTSUP,@"Actual retained display must remain a finite origin-zero scale-one viewport.");return NO;}
@@ -1733,7 +1753,10 @@ static void cvLogComposition(const char *lane,const uint32_t *ids,const double *
 /* lab 2 C47: DisplayHost's system overlay (system_alert.m: SpringBoard-style alerts) is composed above every app window.
  * The weak default (no alert module linked) adds nothing. */
 __attribute__((weak)) CALayer *cv_system_overlay_layer(void) {return nil;}
-static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overlay_layer();if(overlay)[root addSublayer:overlay];}
+__attribute__((weak)) void cv_system_overlay_stand(CGSize screen,long orientation) {(void)screen;(void)orientation;}
+static void cvAddSystemOverlay(CALayer *root,long orientation) {CALayer *overlay=cv_system_overlay_layer();if(!overlay)return;
+    if(fl_screens(NULL))cv_system_overlay_stand(root.bounds.size,orientation);   /* the screen the root is made for, and how the app stands on it */
+    [root addSublayer:overlay];}
 /* The overlay lies over every scene layer, the status bar's (level 1000, LinuxUIObserver status_bar.m) and the keyboard's (1e7)
  * too: under a permission alert Apple's simulator dims the bar with the page (MEASURED on its pictures, iOS 26.5 23F77: white
  * writing 255 is 204 while the alert is up, as the page beside it, in two apps; under an app's own dim it stays 255). The squares
@@ -1829,7 +1852,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             host.frame=root.bounds;host.contentsScale=scale;
             [root addSublayer:host];
         }
-        cvAddSystemOverlay(root);   /* lab 2 C47 */
+        cvAddSystemOverlay(root,0);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
     cvLogComposition("first",ids,levels,order,count);
     return root;
@@ -2009,7 +2032,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         if(!same(r,&_hostedResource) || r->genuine_ca_server!=_hostedResource.genuine_ca_server ||
             memcmp(r->genuine_display_name,_hostedResource.genuine_display_name,sizeof(r->genuine_display_name)) ||
             memcmp(&_child,&child,sizeof(child)) || r->generation!=_generation ||
-            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || (st.st_size!=(off_t)r->framebuffer_bytes && !fl_picture_of_screen(st.st_size))) {
             fail(error,ESTALE,@"Current snapshot changed original full child/generation/resource/FD scope.");return nil;}
         uint64_t now=nowNS();
         if(now>=deadline || deadline-now>20000000000ull){fail(error,ETIMEDOUT,@"Need live current-snapshot deadline within 20 seconds.");return nil;}
@@ -2132,7 +2155,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
                 fail(error,EPROTO,@"Genuine host did not retain explicit v1 flags.");return nil;}
             [dest addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
         }
-        cvAddSystemOverlay(root);   /* lab 2 C47 */
+        cvAddSystemOverlay(root,(long)geometry.interface_orientation);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
     cvLogComposition("owned",ids,levels,order,count);
     return root;
@@ -2162,7 +2185,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         if(!same(r,&_hostedResource) || r->genuine_ca_server!=_hostedResource.genuine_ca_server ||
             memcmp(r->genuine_display_name,_hostedResource.genuine_display_name,sizeof(r->genuine_display_name)) ||
             memcmp(&_child,&child,sizeof(child)) || r->generation!=_generation ||
-            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || (st.st_size!=(off_t)r->framebuffer_bytes && !fl_picture_of_screen(st.st_size))) {
             fail(error,ESTALE,@"Owned portrait changed original full audit/resource/generation/FD.");return nil;}
         uint64_t now=nowNS();
         if(now>=deadline || deadline-now>20000000000ull){fail(error,ETIMEDOUT,@"Need live owned-portrait deadline <=20s.");return nil;}
@@ -2178,11 +2201,14 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         if(records && count<=CVGCAOwnedPortraitMaxLayers) {
             for(NSUInteger i=0;i<count;i++)frozenRecords[i]=records[i];input=frozenRecords;
         }
-        int shape=CVGCAOwnedPortraitValidate(geometry?&g:NULL,epoch,input,count,_width,_height);
+        /* a phone with two screens: the scene fills one of them; of one screen: the framebuffer */
+        const fl_screen_row *lit=fl_screen_of_size(g.scene_frame.width,g.scene_frame.height);
+        int shape=CVGCAOwnedPortraitValidate(geometry?&g:NULL,epoch,input,count,lit?(uint32_t)lit->w:_width,lit?(uint32_t)lit->h:_height);
         if(shape){keep=YES;fail(error,shape,@"Whole scene absent/unsupported under explicit owned_portrait_identity_v1; no bind/render/copy.");return nil;}
         records=frozenRecords;
         BOOL replaced=!_portraitBound || count!=_portraitCount || !CVGCAOwnedPortraitLayersEqual(records,_portraitRecords,count) ||
-            g.interface_orientation!=_portraitOrientation;   /* lab 2 C98: a runtime rotation rebuilds the (rotated) scene tree */
+            g.interface_orientation!=_portraitOrientation ||   /* lab 2 C98: a runtime rotation rebuilds the (rotated) scene tree */
+            (lit && (lit->w!=FL_SCREEN_PT_W || lit->h!=FL_SCREEN_PT_H));   /* the phone was folded: the other screen's tree */
         if(epoch<_portraitEpoch || (epoch==_portraitEpoch && replaced)) {
             fail(error,ESTALE,@"Older epoch or changed whole set at the same accepted epoch; retire.");return nil;}
         if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after whole-set validation.");return nil;}
@@ -2197,6 +2223,10 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             _context.layer=root;
             if(_context.layer!=root){fail(error,EIO,@"Own context root binding uncertain; retire.");return nil;}
             _root=root;_currentRoot=root;_currentPendingRoot=nil;
+            if(lit && (lit->w!=FL_SCREEN_PT_W || lit->h!=FL_SCREEN_PT_H)) {
+                fprintf(stderr,"frostline-screen lit %dx%d -> %dx%d\n",FL_SCREEN_PT_W,FL_SCREEN_PT_H,lit->w,lit->h);
+                fl_screen_light(lit->w,lit->h);cvdmg.fallback=cvdmg.fallback>2?cvdmg.fallback:2;   /* nothing of the other screen's picture is kept */
+                if(![self takeBuffer:error])return nil;}
             cvPanelPublishBuilt();
             for(NSUInteger i=0;i<count;i++)_portraitRecords[i]=records[i];
             _portraitCount=count;_portraitBound=YES;
@@ -2276,11 +2306,11 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     struct cv_provider_resource frozen=*r;r=&frozen;
     struct stat st={0};
     if(r->provider_pid!=(uint32_t)getpid() || !r->generation || child.val[5]==0 ||
-        r->ca!=_port || r->width!=_width || r->height!=_height || r->scale!=1 ||
+        r->ca!=_port || r->width!=_lentWidth || r->height!=_lentHeight || r->scale!=1 ||
         r->display_id!=[_geometry[@"display_id"] unsignedIntValue] ||
-        r->row_bytes!=(size_t)_width*4 || r->framebuffer_bytes!=r->row_bytes*_height ||
+        r->row_bytes!=(size_t)_lentWidth*4 || r->framebuffer_bytes!=r->row_bytes*_lentHeight ||
         r->framebuffer_fd<0 || !r->framebuffer_address || r->framebuffer_address==MAP_FAILED ||
-        fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+        fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || (st.st_size!=(off_t)r->framebuffer_bytes && !fl_picture_of_screen(st.st_size))) {
         fail(error,ESTALE,@"Owned RGBA lease identity/geometry/FD mismatch.");return nil;}
     if((_generation && (_generation!=r->generation || memcmp(&_child,&child,sizeof(child)))) ||
         (_root && _root!=root)) {fail(error,ESTALE,@"No cross-generation/child/tree baseline reuse.");return nil;}
@@ -2301,7 +2331,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(cvNativeWanted && cvNativeRequested()){[self renderNativeShot:root];if(cvdmg.fallback<1)cvdmg.fallback=1;}   /* lab 3 v126 */
     int demandQuiet=cvDemandSuppressed();   /* every tick, the first included: it opens the page and reads the requests this frame will answer */
     int owed=cvbl_due(nowNS());if(owed)cvbl_owed=0;   /* nobody looks, but the page changed behind a place the app wants to hear of: this one is drawn (sw_backdrop_luma.h) */
-    BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet && !owed;
+    BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet && !owed && cvScreenShown();   /* folded: the first picture of the other screen is drawn, asked for or not */
     int noSignal=cvActNoSignal;cvActNoSignal=0;   /* r7: this tick only the heartbeat or a pixel request drove (pacingWantsFrame) */
     if(cvDemand.installed && !suppress && cvDemand.suppressed && (cvdmg.undrawnOff || !cvdmg.mode))cvDemand.refresh=1;   /* density-budget: else undrawn holds what changed */
     cvDemand.suppressed=suppress;
@@ -2490,6 +2520,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
     /* L4-0071: the whole-frame passes below run in chunks on the idle raster pool when it is on (identical bytes) */
     BOOL changed=_previous && !(actual.length==_previous.length && cvsw_equal(actual.bytes,_previous.bytes,actual.length));
+    if(_previous && !changed && !cvScreenShown())changed=YES;   /* folded: the other screen, be its picture the same */
     if(nonzero && _previous && !changed)dmgSettled=1;   /* L4-0085: equal to the presented frame, nothing to carry */
     if(clip){   /* L4-0085: count consecutive no-op renders of the same box (L4-0089: per memo entry) */
         int e=-1,old=0;for(int i=0;i<CVDMG_MEMO;i++){if(cvdmg.memoCounts[i] && !memcmp(memoKey,cvdmg.memoBoxes[i],sizeof(memoKey))){e=i;break;}
@@ -2529,8 +2560,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         struct cvpres *pr=cvpres_get((uint32_t)_width,(uint32_t)_height);uint64_t ps=0;   /* L4-0152 */
         if(pr){ps=atomic_load_explicit(&pr->seq,memory_order_relaxed);atomic_store_explicit(&pr->seq,ps|1,memory_order_relaxed);
             atomic_thread_fence(memory_order_release);}
+        /* the file is as long as the picture in it; the mapping stays as long as the framebuffer and is never touched behind the file's end */
+        if(pr && (pr->width!=_width || pr->height!=_height || fl_screens(NULL)) && ftruncate(live->framebuffer_fd,(off_t)rgbaLength)){
+            int why=errno;atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return why;}
         cvsw_memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
         if(!cvsw_equal(live->framebuffer_address,rgbaBytes,rgbaLength)){if(pr)atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return EIO;}
+        if(pr){pr->width=_width;pr->height=_height;}
         copyNS=nowNS();
         if(pr){pr->count++;pr->present_ns=copyNS;pr->render_media=cvclk.media;pr->present_media=cvclk.mediaTime?cvclk.mediaTime():0;
             atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);}
@@ -2621,8 +2656,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     [self recordNative:root count:pr?pr->count:0 presentNS:nowNS() media:cvclk.media];
     static unsigned shown;if(shown++<8)fprintf(stderr,"frostline-native-record first frame from a still screen count=%llu\n",(unsigned long long)(pr?pr->count:0));
 }
-/* lab 2 t130: one recording frame (see CV_NATIVE_REC) after the presented frame COUNT. */
+/* lab 2 t130: one recording frame (see CV_NATIVE_REC) after the presented frame COUNT. A take has one size: on a phone that is folded
+ * meanwhile it ends before the first picture of the other screen, and its reader sees native-rec.done before it asked for the end. */
 - (void)recordNative:(CALayer *)root count:(uint64_t)count presentNS:(uint64_t)pns media:(double)media {
+    static uint64_t cvNRecSize;const uint64_t size=(uint64_t)_width<<32|_height;
+    if(cvNRecFrames+cvNRecFailed==0)cvNRecSize=size;
+    else if(size!=cvNRecSize){fprintf(stderr,"frostline-native-record ends: the phone was folded\n");unlink(CV_NATIVE_REC);cvNRecClose();return;}
     uint32_t n=cvNRecScale?cvNRecScale:(_appScale?_appScale:1);const char *why="";uint64_t t0=nowNS(),t1,t2;
     BOOL ok=[self renderNative:root scale:n why:&why];t1=nowNS();
     if(ok){
@@ -2719,7 +2758,7 @@ static int cvPacingMode(void) {
  * nothing runs. A pin self-check that fails turns it off for the device. */
 #include "scene_tap_qc.h"
 #include "scene_glass.h"
-static struct { int init, active, refused_logged, wfail, armed, res_logged; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
+static struct { int init, active, refused_logged, wfail, armed, res_logged; uint32_t w, h; st_tap t; stq q; st_ring r; st_demand d; st_buf out; uint64_t clockNS, statNS, walkNS, walks;
                  uint64_t settle[STQ_SETTLE_WALKS + 2]; uint64_t after[3]; double media_at, clockRate, clockMedia; stg_state glass; const fg_said_table *(*said)(unsigned); } cvst;   /* settle: renders by extra walks made before them; the last, still moving after them */
 /* a ring write that fails (ENOSPC, EIO): the viewer's state is no longer ours, so the next commit is a SNAPSHOT, and the
  * tick counts as a strike (st_tick_end) so a full /frames is not re-walked every tick */
@@ -2826,6 +2865,7 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
         cvst.active = 1; dem = 2;
     }
     int form = st_demand_form(&cvst.d, now); if (form != cvst.q.form) { cvst.q.form = form; dem = 2; }   /* what is said changes: from the start */
+    if (w != cvst.w || h != cvst.h) { cvst.w = w; cvst.h = h; dem = 2; }   /* the phone was folded: a new screen, from the start */
     st_demand_slowest(&cvst.d, &cvst.r, now);   /* pictures wait for this reader */
     double now_media = CACurrentMediaTime(), media = stq_commit_media(cvst.media_at, now_media, cvst.t.media);   /* the commit's */
     cvst.wfail = 0;

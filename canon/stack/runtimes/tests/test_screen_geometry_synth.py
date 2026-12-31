@@ -8,6 +8,7 @@ MEASURED 12-11 (Mac, iOS 26.5 simulator, ParityLab multitouch canvas): XCTest's 
 {{99.33, 297}, {252, 280}} and in landscapeRight {{50.67, 297}, {252, 280}}: the scene rect (297, 50.67, 280, 252) on the display.
 Host-only: the header is compiled with the host C compiler; the Objective-C call sites are checked by wiring tests.
 """
+import ast
 import ctypes
 import math
 import os
@@ -15,16 +16,24 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parents[4] / 'runtime/arm-display'   # the header's folder
 RUNTIME = HERE.parent
+sys.path.insert(0, str(RUNTIME / 'app-runner'))
+import device_profile  # noqa: E402
+DEVICES = RUNTIME.parent / 'canon/stack/devices'
 W, H = 402.0, 874.0
 CHECK_C = (
     '#include "screen_geometry.h"\n'
     'int synth(double nx, double ny, double *out) { return fl_synth_point(nx, ny, &out[0], &out[1]); }\n'
+    'void light(int w, int h) { fl_screen_light(w, h); }\n'
+    'unsigned edges(unsigned said, unsigned *kept, int phase, double x, double y) { return fl_synth_edges(said, kept, phase, x, y); }\n'
     'void d2s(long o, double *p) { fl_display_to_scene(o, &p[0], &p[1]); }\n'
     'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n'
     'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
@@ -130,6 +139,53 @@ class SynthPoint(Lib):
             for sx, sy in ((0, 0), (sw, sh), (sw / 2, sh / 2), (800 if o >= 3 else 300, 200)):
                 dx, dy = self.s2d(o, sx, sy)
                 self.assertEqual(self.lib.synth(dx / W, dy / H, (ctypes.c_double * 2)()), 0, (o, sx, sy))
+
+
+class FoldingPhone(unittest.TestCase):
+    """The test daemon measures by the display DisplayHost owns, as large as both screens. MEASURED iOS 27.2 24B91016s, the closed phone:
+    a tap at 191,80 arrived at 133,57, so a button as wide as the screen still answered and a text field below it did not."""
+
+    def setUp(self):
+        d = device_profile.load(DEVICES / 'iphone-duo-closed.json')
+        self.outer, self.inner = (tuple(map(float, p['points'])) for p in device_profile.screens(d))
+        self.whole = device_profile.framebuffer(d)
+        phone = {k: v for k, v in device_profile.env(d).items() if k in ('FROSTLINE_SCREEN_PT', 'FROSTLINE_SCREENS')}
+        patch = mock.patch.dict(os.environ, phone)
+        patch.start()
+        self.addCleanup(patch.stop)
+        build(type(self), 'folding-synth-')
+        self.addCleanup(self.tmp.cleanup)
+        self.lib.edges.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_uint), ctypes.c_int, ctypes.c_double, ctypes.c_double]
+        self.lib.edges.restype = ctypes.c_uint
+
+    def light(self, screen):
+        self.lib.light(*map(int, screen))
+
+    def tap(self, x, y):
+        out = (ctypes.c_double * 2)()
+        rc = self.lib.synth(x / self.whole[0], y / self.whole[1], out)
+        return None if rc else (round(out[0], 2), round(out[1], 2))
+
+    def test_a_tap_lands_where_it_was_meant_on_both_screens(self):
+        for lit in (self.outer, self.inner, self.outer):
+            self.light(lit)
+            for point in ((191, 80), (191, 217), (0, 0), (lit[0] - 1, lit[1] - 1)):
+                self.assertEqual(self.tap(*point), point, lit)
+            self.assertEqual(self.tap(*lit), lit)   # the very edge is pinned inside, by less than a hundredth
+
+    def test_a_point_beyond_the_lit_screen_is_refused(self):
+        beyond = (self.outer[0] + 1, 300), (600, 600)
+        self.light(self.outer)
+        self.assertEqual([self.tap(*p) for p in beyond], [None, None])
+        self.light(self.inner)
+        self.assertEqual([self.tap(*p) for p in beyond], list(beyond))
+
+    def test_a_swipe_from_the_lit_screens_edge_says_so(self):
+        self.light(self.outer)
+        kept = ctypes.c_uint(0)
+        swipe = [self.lib.edges(0x100000, kept, *s) for s in ((0, self.outer[0] - 1, 300), (1, 300, 300), (2, 200, 300))]
+        self.assertEqual([hex(f) for f in swipe], ['0x4140000'] * 3)
+        self.assertEqual(self.lib.edges(0x8140000, kept, 0, 6, 300), 0x100000)   # the hundredth of the whole display, not of the lit one
 
 
 class HostedConversion(Lib):
@@ -565,9 +621,11 @@ class DeviceInterface(unittest.TestCase):
         host = (root / 'runtime/arm-frontboard-provider/host_scene.m').read_text()
         self.assertIn('fl_interface_for_device(device)', host)
         self.assertNotIn('CVInterfaceForDevice', host)
-        rotate = (root / 'canon/stack/tools/frostline_commands/input.py').read_text()
-        line = next(x for x in rotate.splitlines() if x.strip().startswith('expect = '))
-        expect = eval(compile('lambda d: ' + line.split('=', 1)[1].split('#')[0].strip(), 'input.py', 'eval'))
+        # on a phone with two screens the lit one has its say (host.interface_for); every other phone's interface is what it is asked for
+        rotate = ast.parse((root / 'canon/stack/tools/frostline_commands/input.py').read_text())
+        line = next(n for n in ast.walk(rotate) if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'expect')
+        one = SimpleNamespace(interface_for=lambda _session, held: held)
+        expect = eval('lambda d: ' + ast.unparse(line.value), {'host': one, 's': None})
         self.assertEqual({d: expect(d) or 0 for d in range(0, 8)}, {d: self.lib.iface(d) for d in range(0, 8)})
 
 if __name__ == '__main__':

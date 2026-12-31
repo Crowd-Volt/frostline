@@ -248,8 +248,9 @@ static Class fl_kb_connection_class(Class base) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         atomic_store(&frostline_keyboard_context_since_ns, (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec);
     }
+    if (value) atomic_store(&frostline_keyboard_context_pid, [NSXPCConnection currentConnection].processIdentifier);   /* whose it is, before it is one */
     uint32_t old = atomic_exchange(&frostline_keyboard_context_id, value);
-    atomic_store(&frostline_keyboard_context_pid, value ? [NSXPCConnection currentConnection].processIdentifier : 0);
+    if (!value) atomic_store(&frostline_keyboard_context_pid, 0);
     if (old != value) {
         fprintf(stderr, "linux-display kb-arbiter keyboard-context=%u state=%llu level=%g\n", value, state, level);
         fl_kb_authority_wake();

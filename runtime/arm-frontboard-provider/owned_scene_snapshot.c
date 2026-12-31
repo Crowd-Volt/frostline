@@ -44,6 +44,13 @@ int cv_owned_scene_begin_update(CVOwnedSceneAuthority *a, uint64_t *epoch) {
     }
     pthread_mutex_unlock(&a->mutex); return e;
 }
+int cv_owned_scene_screen(CVOwnedSceneAuthority *a, uint32_t width, uint32_t height) {
+    if(!a || !width || !height || width>4096 || height>4096)return EINVAL;
+    int e=pthread_mutex_lock(&a->mutex); if(e)return e;
+    if(!a->live)e=ESTALE;
+    else { a->width=width; a->height=height; a->has_snapshot=0; }
+    pthread_mutex_unlock(&a->mutex); return e;
+}
 int cv_owned_scene_epoch(CVOwnedSceneAuthority *a, uint64_t *epoch) {
     if(!a || !epoch)return EINVAL;
     *epoch=0;

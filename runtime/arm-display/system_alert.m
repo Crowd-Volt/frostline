@@ -53,6 +53,7 @@ static _Atomic int sa_banner_visible;
 static CGRect sa_banner_frame;
 static unsigned sa_banner_serial;
 static void (^sa_banner_tap)(void);
+static NSDictionary *sa_banner_info;   /* what the banner that is up says, for a state written anew */
 static pthread_mutex_t sa_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int sa_visible;
 static struct {
@@ -110,6 +111,45 @@ __attribute__((visibility("default"))) CALayer *cv_system_overlay_layer(void) {
         [CATransaction commit];
     });
     return sa_overlay;
+}
+
+/* A phone with two screens: an alert and a banner are laid out in the points of the app as it stands on the screen that is lit, and turned
+ * onto the glass with it (the inner screen lies in the phone on its side). Their frames are kept so; what leaves here, and the touches that
+ * come, are in points of the glass. Every other phone has no such screen (sa_on NULL): the display upright, as before. */
+static const fl_screen_row *sa_on; static long sa_turn = 1;
+static CGSize sa_size(void) { return sa_on ? sa_alert_root.bounds.size : CGSizeMake(FL_SCREEN_PT_W, FL_SCREEN_PT_H); }
+static CGRect sa_on_glass(CGRect r) {
+    double v[4] = {r.origin.x, r.origin.y, r.size.width, r.size.height};
+    if (sa_on) fl_rect_on_glass(sa_on, sa_turn, v);
+    return CGRectMake(v[0], v[1], v[2], v[3]);
+}
+static CGPoint sa_from_glass(double x, double y) { if (sa_on) fl_display_to_scene(sa_turn, &x, &y); return CGPointMake(x, y); }
+static void sa_safe(double *top, double *bottom) {
+    double at[4], safe[4]; if (!sa_on) { *top = FL_SAFE_TOP; *bottom = FL_SAFE_BOTTOM; return; }
+    fl_screen_clock(sa_on, sa_turn, 0, 0, at, safe); *top = safe[0]; *bottom = safe[2];
+}
+/* folded half open now: the line the posture was asked with, read where something is laid out */
+static int sa_half(void) { fl_posture now; return fl_posture_read(open(FL_POSTURE_FILE, FL_POSTURE_OPEN), &now) && now.status == 2; }
+static void sa_stand_again(void);
+static void sa_stand_soon(void) {
+    if (atomic_load(&sa_visible) || atomic_load(&sa_banner_visible)) dispatch_async(dispatch_get_global_queue(0, 0), ^{ sa_stand_again(); });
+}
+/* called when a phone with two screens is folded: from half open to open its screen stays, and no new tree comes */
+__attribute__((visibility("default"))) void cv_system_overlay_fold(void) { if (sa_on) sa_stand_soon(); }
+/* called with each new tree of the app's windows (genuine_ca_output.m), ORIENTATION 0: not known yet */
+__attribute__((visibility("default"))) void cv_system_overlay_stand(CGSize screen, long orientation) {
+    const fl_screen_row *on = fl_screen_of_size(screen.width, screen.height);
+    if (!on || (on == sa_on && (!orientation || orientation == sa_turn))) return;
+    long turn = orientation >= 1 && orientation <= 4 ? orientation : fl_interface_on(on, 1);
+    CGSize size = turn >= 3 ? CGSizeMake(screen.height, screen.width) : screen;
+    static const double angle[5] = {0, 0, M_PI, M_PI_2, -M_PI_2};
+    sa_overlay.frame = sa_sheet_root.frame = CGRectMake(0, 0, screen.width, screen.height);   /* a sheet's own UIKit turns it */
+    for (CALayer *plane in @[sa_banner_root, sa_alert_root]) {
+        plane.bounds = CGRectMake(0, 0, size.width, size.height); plane.position = CGPointMake(screen.width / 2, screen.height / 2);
+        plane.transform = CATransform3DMakeRotation(angle[turn], 0, 0, 1);
+    }
+    sa_on = on; sa_turn = turn;
+    sa_stand_soon();
 }
 
 static BOOL sa_dark(void) {
@@ -204,14 +244,14 @@ static void sa_write_state(const char *state, int answer) {
                                  @"title": sa_cur.title ?: @"", @"message": sa_cur.message ?: @"" } mutableCopy];
     NSMutableArray *bs = [NSMutableArray array];
     for (int i = 0; i < sa_cur.nbuttons; i++) {
-        CGRect f = sa_cur.buttons[i].frame;
+        CGRect f = sa_on_glass(sa_cur.buttons[i].frame);
         [bs addObject:@{ @"title": sa_cur.buttons[i].title ?: @"", @"response": @(sa_cur.buttons[i].response),
                          @"frame": @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)],
                          @"center": @[@((int)CGRectGetMidX(f)), @((int)CGRectGetMidY(f))] }];
     }
     d[@"buttons"] = bs;
     for (int i = 0; i < 3; i++) {   /* lab 2 t117: platter, title and message frames (the Alert element and its texts) */
-        CGRect f = sa_cur.frames[i];
+        CGRect f = CGRectIsEmpty(sa_cur.frames[i]) ? CGRectZero : sa_on_glass(sa_cur.frames[i]);
         if (!CGRectIsEmpty(f)) d[@[@"platter", @"title_frame", @"message_frame"][i]] = @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)];
     }
     if (sa_cur.icon) d[@"header_image"] = sa_cur.icon;
@@ -285,7 +325,7 @@ static void sa_draw(void) {
     CGImageRef img = sa_cur.icon ? sa_icon_image(sa_cur.icon) : NULL;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     root.sublayers = nil;
-    CALayer *dim = [CALayer layer]; dim.frame = ov.bounds; dim.backgroundColor = sa_rgba(0, 0, 0, dark ? 0.48 : 0.2);
+    CALayer *dim = [CALayer layer]; dim.frame = root.bounds; dim.backgroundColor = sa_rgba(0, 0, 0, dark ? 0.48 : 0.2);
     [root addSublayer:dim];
     CALayer *plat = [CALayer layer];
     plat.backgroundColor = dark ? sa_rgba(0.17, 0.17, 0.18, 0.97) : sa_rgba(0.925, 0.925, 0.925, 0.98);
@@ -331,9 +371,10 @@ static void sa_draw(void) {
     }
     if (row) y += bh; else if (sa_cur.nbuttons) y -= gap;
     CGFloat H = y + 15.33;
-    CGFloat top = (FL_SAFE_TOP + FL_SCREEN_PT_H - FL_SAFE_BOTTOM) / 2 - H / 2;
+    double safeTop, safeBottom; sa_safe(&safeTop, &safeBottom);
+    CGFloat top = (safeTop + sa_size().height - safeBottom) / 2 - H / 2;
     top = round(top * 3) / 3;   /* on Apple's 1/3 pt grid */
-    CGRect pf = CGRectMake(floor((FL_SCREEN_PT_W - W) / 2), top, W, H);
+    CGRect pf = CGRectMake(sa_on ? round((fl_question_middle(sa_on, sa_turn, sa_half()) - W / 2) * 3) / 3 : floor((sa_size().width - W) / 2), top, W, H);
     plat.frame = pf; content.frame = plat.bounds;
     for (CALayer *l in plat.sublayers) if (l != content) {   /* lab 2 t119: the glass layers */
         l.frame = plat.bounds; for (CALayer *c in l.sublayers) c.frame = l.bounds; }
@@ -422,8 +463,8 @@ __attribute__((visibility("default"))) int cv_system_alert_consume(double down_x
     pthread_mutex_lock(&sa_lock);
     int hit = -1;
     for (int i = 0; i < sa_cur.nbuttons; i++)
-        if (CGRectContainsPoint(sa_cur.buttons[i].frame, CGPointMake(down_x, down_y)) &&
-            CGRectContainsPoint(sa_cur.buttons[i].frame, CGPointMake(up_x, up_y))) hit = i;
+        if (CGRectContainsPoint(sa_cur.buttons[i].frame, sa_from_glass(down_x, down_y)) &&
+            CGRectContainsPoint(sa_cur.buttons[i].frame, sa_from_glass(up_x, up_y))) hit = i;
     SA_LOG("tap down=%.0f,%.0f up=%.0f,%.0f button=%d\n", down_x, down_y, up_x, up_y, hit);
     if (hit >= 0 && atomic_load(&sa_visible)) sa_answer_locked(sa_cur.buttons[hit].response, "tap");
     pthread_mutex_unlock(&sa_lock);
@@ -613,10 +654,19 @@ static CGImageRef sa_icon_image(NSString *path) {
     return img;
 }
 
+/* With two screens a banner has one width and one place on both, however the phone is folded: the top left corner, 24 pt from each edge
+ * (MEASURED on Apple's, 27.2: 23.3 to 376.3 across, 23.3 down). */
+#define SA_BANNER_TWO 352
+#define SA_BANNER_TWO_EDGE 24
+static CGRect sa_banner_place(CGFloat height) {
+    double top, bottom; sa_safe(&top, &bottom);
+    return CGRectMake(SA_BANNER_TWO_EDGE, top + SA_BANNER_TWO_EDGE, SA_BANNER_TWO, height);
+}
 static void sa_banner_state(const char *state, NSDictionary *info) {
+    CGRect f = sa_on_glass(sa_banner_frame);
     NSMutableDictionary *d = [@{ @"state": @(state), @"serial": @(sa_banner_serial),
-        @"frame": @[@(sa_banner_frame.origin.x), @(sa_banner_frame.origin.y), @(sa_banner_frame.size.width), @(sa_banner_frame.size.height)],
-        @"center": @[@((int)CGRectGetMidX(sa_banner_frame)), @((int)CGRectGetMidY(sa_banner_frame))] } mutableCopy];
+        @"frame": @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)],
+        @"center": @[@((int)CGRectGetMidX(f)), @((int)CGRectGetMidY(f))] } mutableCopy];
     for (NSString *k in info) if ([info[k] isKindOfClass:NSString.class]) d[k] = info[k];
     NSData *j = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
     char tmp[] = "/frames/.frostline-notification-banner.tmp";
@@ -645,10 +695,10 @@ __attribute__((visibility("default"))) void cv_system_banner_show(NSDictionary *
     CGColorRef label = dark ? sa_rgba(1, 1, 1, 1) : sa_rgba(0, 0, 0, 1);
     CGColorRef secondary = dark ? sa_rgba(0.92, 0.92, 0.96, 0.6) : sa_rgba(0.24, 0.24, 0.26, 0.6);
     NSString *app = info[@"app"] ?: @"", *title = info[@"title"] ?: @"", *subtitle = info[@"subtitle"] ?: @"", *body = info[@"body"] ?: @"";
-    CGFloat inset = 10, W = FL_SCREEN_PT_W - 2 * inset, pad = 14, icon = 38, tx = pad + icon + 10, tw = W - tx - pad;
+    CGFloat inset = 10, W = sa_on ? SA_BANNER_TWO : FL_SCREEN_PT_W - 2 * inset, pad = 14, icon = 38, tx = pad + icon + 10, tw = W - tx - pad;
     pthread_mutex_lock(&sa_lock);
     unsigned serial = ++sa_banner_serial;
-    sa_banner_tap = [tap copy];
+    sa_banner_tap = [tap copy]; sa_banner_info = [info copy];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     sa_banner_root.sublayers = nil;
     CALayer *plat = [CALayer layer];
@@ -666,7 +716,7 @@ __attribute__((visibility("default"))) void cv_system_banner_show(NSDictionary *
     if (sh) { CATextLayer *l = sa_text_layer(sub, CGRectMake(tx, y, tw, sh)); l.alignmentMode = kCAAlignmentLeft; [plat addSublayer:l]; y += sh; }
     if (bh) { CATextLayer *l = sa_text_layer(b, CGRectMake(tx, y, tw, bh)); l.alignmentMode = kCAAlignmentLeft; l.truncationMode = kCATruncationEnd; [plat addSublayer:l]; y += bh; }
     CGFloat H = MAX(y + 12, icon + 2 * 14);
-    sa_banner_frame = CGRectMake(inset, 54, W, H);   /* below the status bar / Dynamic Island, as iOS 26 places banners */
+    sa_banner_frame = sa_on ? sa_banner_place(H) : CGRectMake(inset, 54, W, H);   /* below the status bar / Dynamic Island, as iOS 26 places banners */
     plat.frame = sa_banner_frame;
     CALayer *ic = [CALayer layer]; ic.frame = CGRectMake(pad, floor((H - icon) / 2), icon, icon); ic.cornerRadius = 9; ic.masksToBounds = YES;
     CGImageRef img = sa_icon_image(info[@"icon"]);
@@ -695,7 +745,7 @@ __attribute__((visibility("default"))) void cv_system_banner_show(NSDictionary *
 static int sa_banner_consume(double down_x, double down_y, double up_x, double up_y) {
     if (!atomic_load(&sa_banner_visible)) return 0;
     pthread_mutex_lock(&sa_lock);
-    BOOL hit = CGRectContainsPoint(sa_banner_frame, CGPointMake(down_x, down_y)) && CGRectContainsPoint(sa_banner_frame, CGPointMake(up_x, up_y));
+    BOOL hit = CGRectContainsPoint(sa_banner_frame, sa_from_glass(down_x, down_y)) && CGRectContainsPoint(sa_banner_frame, sa_from_glass(up_x, up_y));
     void (^tap)(void) = hit ? sa_banner_tap : nil;
     unsigned serial = sa_banner_serial;
     pthread_mutex_unlock(&sa_lock);
@@ -704,4 +754,15 @@ static int sa_banner_consume(double down_x, double down_y, double up_x, double u
     sa_banner_hide(serial, "tapped");
     if (tap) dispatch_async(dispatch_get_global_queue(0, 0), tap);
     return 1;
+}
+/* the phone was folded or turned under what is up: the same alert and banner, laid out for the screen as it is now */
+static void sa_stand_again(void) {
+    pthread_mutex_lock(&sa_lock);
+    if (atomic_load(&sa_banner_visible) && sa_banner_root.sublayers.count) {
+        sa_banner_frame = sa_banner_place(sa_banner_frame.size.height);
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; sa_banner_root.sublayers.firstObject.frame = sa_banner_frame; [CATransaction commit]; [CATransaction flush];
+        sa_banner_state("visible", sa_banner_info);
+    }
+    if (atomic_load(&sa_visible)) { sa_draw(); sa_write_state("visible", -1); }
+    pthread_mutex_unlock(&sa_lock);
 }

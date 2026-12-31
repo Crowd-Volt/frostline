@@ -259,7 +259,8 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if (!e && (!sameResource(&now,&resource) || fstat(retainedFD,&held) ||
                fstat(now.framebuffer_fd,&original) || held.st_dev!=device || held.st_ino!=inode ||
                original.st_dev!=device || original.st_ino!=inode ||
-               held.st_size!=(off_t)resource.framebuffer_bytes || original.st_size!=held.st_size))e=ESTALE;
+               (held.st_size!=(off_t)resource.framebuffer_bytes && !fl_picture_of_screen(held.st_size)) ||
+               (original.st_size!=held.st_size && !fl_picture_of_screen(original.st_size))))e=ESTALE;   /* two screens: folded between the two looks */
     if (!e) {
         Class ca=NSClassFromString(@"CADisplay"),uis=NSClassFromString(@"UISDisplayContext");
         if (!signature(ca,@selector(mainDisplay),"@16@0:8") ||
@@ -405,15 +406,15 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     int e=inputs.read_resource(inputs.owner,&candidate->resource);
     struct cv_provider_resource *r=&candidate->resource;
     if(!e && (r->provider_pid!=(uint32_t)getpid() || r->framebuffer_fd<0 || !r->framebuffer_address ||
-        !r->generation || r->width!=FL_SCREEN_PX_W || r->height!=FL_SCREEN_PX_H || r->scale!=FL_SCREEN_SCALE || r->display_id!=1 ||
-        r->row_bytes!=FL_SCREEN_ROW_BYTES || r->framebuffer_bytes!=FL_SCREEN_BYTES ||
+        !r->generation || r->width!=FL_FRAMEBUFFER_W || r->height!=FL_FRAMEBUFFER_H || r->scale!=FL_SCREEN_SCALE || r->display_id!=1 ||
+        r->row_bytes!=FL_FRAMEBUFFER_ROW_BYTES || r->framebuffer_bytes!=FL_FRAMEBUFFER_BYTES ||
         (r->genuine_ca_server ? (r->mode_address || r->mode_allocation_bytes || !r->genuine_display_name[0]) :
                                 (!r->mode_address || r->mode_allocation_bytes<4096)) ||
         !MACH_PORT_VALID(r->workspace)))e=ENODEV;
     struct stat st={0};
     if(!e){candidate->retainedFD=dup(r->framebuffer_fd);if(candidate->retainedFD<0)e=errno;}
     if(!e && fstat(candidate->retainedFD,&st))e=errno;
-    if(!e && (!S_ISREG(st.st_mode)||st.st_size!=(off_t)r->framebuffer_bytes))e=EINVAL;
+    if(!e && (!S_ISREG(st.st_mode)||(st.st_size!=(off_t)r->framebuffer_bytes && !fl_picture_of_screen(st.st_size))))e=EINVAL;
     candidate->device=st.st_dev;candidate->inode=st.st_ino;
     /* This string identifies OUR scene record, never an Apple process. */
     /* lab 3 v75 (L3-0387): cv_provider_bridge_scene_identifier writes this same format for the initialization context's

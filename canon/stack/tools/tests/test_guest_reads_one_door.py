@@ -192,7 +192,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
         "before: reads the fresh frames folder main just filled",
     ),
     "runtime/app-runner/run.py:scene_regions_entry": (
-        1,
+        2,  # the record, and the posture a phone with two screens starts in
         "before: writes the fresh frames folder before DisplayHost starts",
     ),
     "runtime/arm-hello/hello.py:make_prefix": (4, "before: builds the fresh prefix"),

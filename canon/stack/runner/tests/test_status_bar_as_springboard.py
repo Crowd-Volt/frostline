@@ -99,10 +99,11 @@ class Bar(unittest.TestCase):
     def test_the_dots_are_no_word_of_the_app(self) -> None:
         """MEASURED: else every `look` has a "Cellular", a second one beside the row of that name in Settings"""
         self.assertIn("fsb_dots = dots;", body("fsb_apply_host"))
-        for name in ("fsb_install", "fsb_push_time"):
+        self.assertIn('"updateWithData:"', body("fsb_give"))
+        for name, gives in (("fsb_install", '"updateWithData:"'), ("fsb_push_time", "fsb_give(")):
             told = body(name)
             self.assertLess(
-                told.index('"updateWithData:"'),
+                told.index(gives),
                 told.index("if (fsb_dots) fsb_quiet_dots("),
                 name,
             )

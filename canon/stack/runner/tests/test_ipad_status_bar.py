@@ -21,20 +21,53 @@ def body(name: str) -> str:
 
 class IPadStatusBar(unittest.TestCase):
     def test_a_phone_leaves_before_anything_is_done(self) -> None:
-        for name in ("fsb_set_date", "fsb_pad_height", "fsb_fit"):
+        for name in ("fsb_set_date", "fsb_pad_height"):
             first = body(name).split("\n", 1)[0].strip()
             self.assertRegex(
                 first, r"^if \(!fl_screen_is_pad\(\) \|\| .*\) return( 0)?;$", name
             )
+        # the third also follows a phone's scene from one of its two screens to the other
+        self.assertEqual(
+            body("fsb_fit").split("\n", 1)[0].strip(),
+            "if (!fsb_window || !fsb_bar || !fsb_window_scene || "
+            "!(fl_screen_is_pad() || fsb_column)) return;",
+        )
 
     def test_nothing_else_of_the_ipad_runs_unasked(self) -> None:
-        """the turn is watched only on an iPad, and its answer does nothing but fsb_fit; the fifth place chooses where the page's brightness is measured, the sixth leaves out the phone's faint bars"""
+        """the turn is watched only on an iPad and on a phone with two screens, and its answer does nothing but fsb_fit; the fifth place chooses where the page's brightness is measured, the sixth leaves out the phone's faint bars"""
         install = body("fsb_install")
+        two = install.index("if (fl_screens(NULL)) {")
         asked = install.index("if (fl_screen_is_pad()) {")
-        self.assertLess(asked, install.index("addObserver:fsb_geometry"))
+        self.assertIn("fsb_watch(ws);", install[two:asked])
+        self.assertIn("fsb_watch(ws);", install[asked:])
+        self.assertEqual(install.count("fsb_watch(ws);"), 2)
         self.assertEqual(SOURCE.count("addObserver:fsb_geometry"), 1)
         self.assertEqual(SOURCE.count("fl_screen_is_pad()"), 6)
         self.assertIn("BOOL pad = fl_screen_is_pad();", body("fsb_luma_install"))
+
+    def test_a_phone_with_two_screens_has_its_column_and_no_other_phone(self) -> None:
+        """such a phone never makes the bar that lies across the top; the framework of the column is loaded nowhere else"""
+        install = body("fsb_install")
+        self.assertLess(
+            install.index("if (fl_screens(NULL)) {"),
+            install.index('NSClassFromString(@"_UIStatusBar")'),
+        )
+        self.assertEqual(SOURCE.count('fsb_column_show("install")'), 1)
+        self.assertEqual(SOURCE.count("fsb_column = YES;"), 1)
+        self.assertEqual(SOURCE.count("SystemStatusUI.framework/SystemStatusUI"), 1)
+        self.assertIn("SystemStatusUI.framework/SystemStatusUI", body("fsb_column_show"))
+
+    def test_the_column_is_laid_out_anew_for_the_other_screen(self) -> None:
+        self.assertIn("if (fsb_column) {", body("fsb_fit"))
+        self.assertIn("fsb_column_show(why);", body("fsb_fit"))
+        # its entries' makers differ from build to build: an argument is given by its name, never by its place
+        self.assertIn("words[names[k]]", body("fsb_column_entry"))
+        # each screen has its own window: one that UIKit made on the other stayed turned (MEASURED 24B91016s, opened and then closed)
+        show = body("fsb_column_show")
+        self.assertLess(
+            show.index("if (fsb_window && row != shown) {"),
+            show.index("[[FSBBandWindow alloc]"),
+        )
 
     def test_an_ipads_height_is_asked_with_its_type_and_follows_a_turn(self) -> None:
         self.assertIn(

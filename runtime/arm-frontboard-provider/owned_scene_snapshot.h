@@ -30,6 +30,9 @@ int cv_owned_scene_init(CVOwnedSceneAuthority *, uint32_t width, uint32_t height
  * run outside this mutex. A failed apply/ABI or real lease retirement retires.
  * Even an unsupported/empty new layer set invalidates the previous snapshot. */
 int cv_owned_scene_begin_update(CVOwnedSceneAuthority *, uint64_t *epoch);
+/* The scene goes to the phone's other screen: from now on a frame of that size is the whole one. The caller sends the settings that say
+ * so right after, in a new epoch (begin_update), so no snapshot of the other size is left. */
+int cv_owned_scene_screen(CVOwnedSceneAuthority *, uint32_t width, uint32_t height);
 int cv_owned_scene_epoch(CVOwnedSceneAuthority *, uint64_t *epoch);
 int cv_owned_scene_publish(CVOwnedSceneAuthority *, const CVOwnedSceneSnapshot *);
 int cv_owned_scene_read(CVOwnedSceneAuthority *, CVOwnedSceneSnapshot *);

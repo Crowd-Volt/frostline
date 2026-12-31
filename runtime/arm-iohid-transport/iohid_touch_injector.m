@@ -647,6 +647,7 @@ static pthread_mutex_t decoded_input_lock=PTHREAD_MUTEX_INITIALIZER;
 #define CV_DIGITIZER_FLAG_BITS 0xFFFFFE00u
 #define CV_FIELD_DIGITIZER_TOUCH ((11u << 16) | 9u)
 static struct { BOOL on; long identity; double x, y; } synth_finger[CV_MAX_FINGERS];   /* lab 4 t129, under decoded_input_lock */
+static uint32_t synth_edges;
 static BOOL synth_multi;
 /* Whether the finger of a UI test is down now, and since when (mach time). Under decoded_input_lock. */
 static BOOL synth_touching;static uint64_t synth_touching_since;
@@ -826,7 +827,8 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             event=make_touch(route.context_id,deliver_x+route.dx,deliver_y+route.dy,phase,ticks,initial,
                              cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
                              IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS),   /* C157: XCTest's own radius */
-                             (uint32_t)IOHIDEventGetIntegerValue(source,CV_FIELD_DIGITIZER_EVENT_MASK)&CV_DIGITIZER_FLAG_BITS);
+                             fl_synth_edges((uint32_t)IOHIDEventGetIntegerValue(source,CV_FIELD_DIGITIZER_EVENT_MASK)&CV_DIGITIZER_FLAG_BITS,
+                                            &synth_edges,phase,x,y));
         }else if((type==3||type==30)&&synth_alert_modal()){
             /* lab 2 t119: keys and text while a system alert is up reach no app */
             if(rows<256)fprintf(stderr,"frostline-synth-input alert-held type=%u\n",type);

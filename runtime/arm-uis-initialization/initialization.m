@@ -6,7 +6,8 @@
 #import <math.h>
 #import <string.h>
 #import <mach/mach.h>
-#include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad */
+#define FL_SCREEN_DISPLAY 1
+#include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad, fl_display_of_screen */
 /* Declared by the pinned libSystem bootstrap API; absent from the iOS SDK headers. */
 extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name, mach_port_t *sp);
 
@@ -285,6 +286,18 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
         }
     }
 edge_done:;
+    const fl_screen_row *first;
+    if (fl_screens(&first)) {   /* a phone with two screens: the app's main screen is the first, its scene says which one is lit */
+        id one = fl_display_of_screen(config, first), other = [display mutableCopy]; SEL set = sel_registerName("setDisplayConfiguration:");
+        Method m = other ? class_getInstanceMethod(object_getClass(other), set) : NULL;
+        if (!one || !m || strcmp(method_getTypeEncoding(m), "v24@0:8@16")) {
+            if (error) *error = failure(10, @"The display cannot be told as one of its two screens: the runtime's display classes differ.");
+            return nil;
+        }
+        ((void (*)(id, SEL, id))objc_msgSend)(other, set, one);
+        display = [other copy];
+        fprintf(stderr, "frostline-uis-display screen=%d %dx%d\n", first->id, first->w, first->h);
+    }
     id device = [deviceClass defaultContext];
     if (![device isKindOfClass:deviceClass]) {
         if (error) *error = failure(7, @"The genuine device-context producer failed.");

@@ -48,6 +48,7 @@ static _Atomic int fsb_logs;
 
 static UIWindow *fsb_window;
 static UIView *fsb_bar;
+static BOOL fsb_column;   /* fsb_bar is the column at the right of a phone with two screens */
 static dispatch_source_t fsb_timer;
 static void fsb_sync_visibility(const char *why);   /* lab 3 v49 L3-0276 */
 static NSInteger fsb_cur_style = -1;   /* fsb_style's last answer */
@@ -183,13 +184,69 @@ static BOOL fsb_apply_host(id data) {
     return YES;
 }
 
+/* The column is another class with data of its own (STStatusBarData). An entry's maker takes a word more or less from build to build, so each
+ * argument goes by its name, and one that has none here is nothing. */
+static id fsb_column_entry(NSString *kind, NSDictionary<NSString *, id> *words) {
+    Class c = NSClassFromString([NSString stringWithFormat:@"STStatusBarData%@Entry", kind]);
+    unsigned n = 0; SEL maker = NULL; NSArray<NSString *> *names = nil;
+    Method *all = c ? class_copyMethodList(object_getClass(c), &n) : NULL;
+    for (unsigned i = 0; i < n; i++) {
+        NSString *s = NSStringFromSelector(method_getName(all[i]));
+        if (![s hasPrefix:@"entryWith"] || ![s hasSuffix:@":"]) continue;
+        s = [[s substringWithRange:NSMakeRange(9, 1)].lowercaseString stringByAppendingString:[s substringWithRange:NSMakeRange(10, s.length - 11)]];
+        NSArray *these = [s componentsSeparatedByString:@":"];
+        if ([[NSSet setWithArray:words.allKeys] isSubsetOfSet:[NSSet setWithArray:these]] && (!maker || these.count < names.count)) maker = method_getName(all[i]), names = these;
+    }
+    free(all);
+    if (!maker) return nil;
+    NSMethodSignature *types = [(id)c methodSignatureForSelector:maker];
+    NSInvocation *call = [NSInvocation invocationWithMethodSignature:types];
+    call.target = c; call.selector = maker;
+    for (NSUInteger k = 0; k < names.count; k++) {
+        id word = words[names[k]]; const char *t = [types getArgumentTypeAtIndex:k + 2];
+        __unsafe_unretained id object = word; long long whole = [word respondsToSelector:@selector(longLongValue)] ? [word longLongValue] : 0; BOOL yes = whole != 0;
+        if (*t == '@') [call setArgument:&object atIndex:k + 2];
+        else if (*t == 'q') [call setArgument:&whole atIndex:k + 2];
+        else if (*t == 'B') [call setArgument:&yes atIndex:k + 2];
+        else return nil;
+    }
+    __unsafe_unretained id made = nil;
+    [call invoke]; [call getReturnValue:&made];
+    return made;
+}
+/* What fsb_set_time and fsb_apply_host put into UIKit's data, in the column's: the time, the network, Wi-Fi and the battery. */
+static id fsb_column_data(id from) {
+    id to = [NSClassFromString(@"STUIStatusBarData") new];
+    static NSString *const parts[][2] = {{@"time", @"String"}, {@"shortTime", @"String"}, {@"cellular", @"Cellular"}, {@"wifi", @"Wifi"}, {@"mainBattery", @"Battery"}};
+    static NSArray<NSArray<NSString *> *> *words;
+    if (!words) words = @[@[@"stringValue"], @[@"stringValue"], @[@"type", @"stringValue", @"status", @"rawValue", @"displayValue"],
+                          @[@"type", @"status", @"rawValue", @"displayValue"], @[@"capacity", @"state", @"saverMode", @"detailString"]];
+    for (NSUInteger k = 0; k < words.count; k++) {
+        NSString *name = [parts[k][0] stringByAppendingString:@"Entry"];
+        id entry = [from respondsToSelector:NSSelectorFromString(name)] ? [from valueForKey:name] : nil;
+        if (!entry) continue;
+        NSMutableDictionary *said = [NSMutableDictionary dictionary];
+        for (NSString *w in words[k]) if ([entry respondsToSelector:NSSelectorFromString(w)]) said[w] = [entry valueForKey:w];
+        Class none = NSClassFromString([NSString stringWithFormat:@"STStatusBarData%@Entry", parts[k][1]]);
+        BOOL on = !fsb_typed(entry, "isEnabled", "B16@0:8") || ((BOOL (*)(id, SEL))objc_msgSend)(entry, sel_registerName("isEnabled"));
+        id made = on ? fsb_column_entry(parts[k][1], said) : fsb_responds(none, "disabledEntry") ? ((id (*)(id, SEL))objc_msgSend)(none, sel_registerName("disabledEntry")) : nil;
+        NSString *set = [NSString stringWithFormat:@"set%@%@:", [name substringToIndex:1].uppercaseString, [name substringFromIndex:1]];
+        if (made && fsb_typed(to, set.UTF8String, "v24@0:8@16")) ((void (*)(id, SEL, id))objc_msgSend)(to, NSSelectorFromString(set), made);
+        else FSB_LOG("column: no %s", name.UTF8String);
+    }
+    return to;
+}
+static void fsb_give(id data) {
+    if (fsb_column) data = fsb_column_data(data);
+    if (data) ((void (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("updateWithData:"), data);
+}
 static void fsb_push_time(void) {
     if (!fsb_bar) return;
     Class D = NSClassFromString(@"_UIStatusBarData");
     id d = [D new];
     fsb_set_time(d);
     fsb_apply_host(d);
-    ((void (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("updateWithData:"), d);
+    fsb_give(d);
     if (fsb_dots) fsb_quiet_dots(fsb_bar);
 }
 
@@ -351,6 +408,10 @@ static void fsb_luma_install(double island) {
 /* As the genuine bar does at each change of its style or visibility: measure only while the style is automatic and the bar can be seen, and begin
  * with the colour that the page's mode suggests. */
 static void fsb_follow(const char *why) {
+    if (fsb_column) {   /* this class has that part itself: it takes the two automatic styles as they are */
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setStyle:"), fsb_cur_style);
+        return;
+    }
     BOOL automatic = fsb_automatic(fsb_cur_style);
     NSUInteger first = fsb_cur_style == FSB_AUTO_LIGHT_FIRST ? FSB_PAGE_DARK : FSB_PAGE_LIGHT;
     if (fsb_luma_group) ((void (*)(id, SEL, BOOL))objc_msgSend)(fsb_luma_group, sel_registerName("setPaused:"), YES);
@@ -397,7 +458,7 @@ static id fsb_exclusion(id self, SEL cmd) {
     id v = fsb_exclusion_orig ? ((id (*)(id, SEL))fsb_exclusion_orig)(self, cmd) : nil;
     return v ?: fsb_island;
 }
-static BOOL fsb_answer_exclusion(void) {
+static BOOL fsb_answer_exclusion(CGRect housing) {
     Class S = NSClassFromString(@"UISDisplaySingleRectShape");
     Method init = S ? class_getInstanceMethod(S, sel_registerName("initWithRect:")) : NULL;
     Method m = class_getInstanceMethod(UIScreen.class, sel_registerName("_exclusionArea"));
@@ -405,8 +466,8 @@ static BOOL fsb_answer_exclusion(void) {
         FSB_LOG("exclusion-area answer refused: ABI differs");
         return NO;
     }
-    fsb_island = ((id (*)(id, SEL, CGRect))objc_msgSend)([S alloc], sel_registerName("initWithRect:"), CGRectMake(138.33, 14.0, 125.34, 36.67));
-    fsb_exclusion_orig = method_setImplementation(m, (IMP)fsb_exclusion);
+    fsb_island = ((id (*)(id, SEL, CGRect))objc_msgSend)([S alloc], sel_registerName("initWithRect:"), housing);
+    if (!fsb_exclusion_orig) fsb_exclusion_orig = method_setImplementation(m, (IMP)fsb_exclusion);
     return YES;
 }
 
@@ -447,7 +508,7 @@ static double fsb_granted_height(UIWindowScene *ws) {
     return ((double (*)(id, SEL))objc_msgSend)(settings, hs);
 }
 static BOOL fsb_app_hidden(UIWindowScene *ws) {
-    if (!(fsb_granted_height(ws) > 0)) return NO;
+    if (!(fsb_granted_height(ws) > 0) && !fl_screens(NULL)) return NO;
     UIStatusBarManager *m = ws.statusBarManager;
     return m ? m.isStatusBarHidden : NO;
 }
@@ -575,13 +636,112 @@ static double fsb_pad_height(UIView *bar, NSInteger orientation) {
     return h > 0 && h < 120 ? h : 0;
 }
 
-/* An iPad shows its status bar on its side too, across the longer edge: the bar follows the scene's width. A phone hides it there. */
+/* The island split lays its leading/trailing regions out around an avoidance frame, which SpringBoard sets to the
+ * Dynamic Island's rect (zero here: items clipped at y 0 around x 201, MEASURED c4.3-1). iPhone 17 island at 402 pt:
+ * x 138.3..263.7, y 14.0..50.7 (MEASURED, Mac sim iPhone 17 01-home-top@3x.png black pill / 3).
+ * device-sizes step 1: the rect is the device profile's (FROSTLINE_SCREEN_ISLAND="x,y,w,h" points, run.py --device-profile; Mac probe
+ * per size, a private note). Unset or malformed = the iPhone 17 rect above. */
+static CGRect fsb_housing(CGFloat width) {
+    const char *ir = getenv("FROSTLINE_SCREEN_ISLAND"); double ix, iy, iw, ih; char end;
+    if (ir && *ir) {
+        if (sscanf(ir, "%lf,%lf,%lf,%lf%c", &ix, &iy, &iw, &ih, &end) == 4 && ix >= 0 && iy >= 0 && iw > 0 && ih > 0 &&
+            ix + iw <= width && iy + ih <= 120) return CGRectMake(ix, iy, iw, ih);
+        FSB_LOG("FROSTLINE_SCREEN_ISLAND malformed (%s): the iPhone 17 rect", ir);
+    }
+    return CGRectMake(138.33, 14.0, 125.34, 36.67);
+}
+static BOOL fsb_housing_shown;   /* the provider lays the bar out around the island */
+
+/* On a phone with two screens the time stands in a column at the right, over a ring that is battery, Wi-Fi and network in one, or, where
+ * the app is higher than wide or wants its bar across, beside it at the top right (MEASURED on Apple's iPhone Duo). READ (24B91016s):
+ * SpringBoard draws it with the same STUIStatusBar of SystemStatusUI.framework as every phone's bar, over the whole screen, with a provider
+ * that lays its items out along either axis. UIKit's own copy of the class has no such provider, so this loads that framework, on such a
+ * phone only. */
+static int fsb_column_axis = -1;   /* 0 across, 1 a column */
+/* What the app asks of its status bar (UIStatusBarManager.statusBarAxis: 0 across, 1 a column, -1 it does not say), on this screen. */
+static int fsb_axis(UIWindowScene *ws, const fl_screen_row *row) {
+    SEL ask = sel_registerName("statusBarAxis"); UIStatusBarManager *m = ws.statusBarManager;
+    NSInteger said = m && fsb_typed(m, "statusBarAxis", "q16@0:8") ? ((NSInteger (*)(id, SEL))objc_msgSend)(m, ask) : -1;
+    CGSize size = ws.coordinateSpace.bounds.size;
+    return !(said == 0 || (row && !row->hole && size.width < size.height));
+}
+static const fl_screen_row *fsb_screen_row(UIWindowScene *ws) {   /* the screen the scene is on, whichever way it is turned */
+    CGSize size = ws.coordinateSpace.bounds.size;
+    return fl_screen_of_size(MIN(size.width, size.height), MAX(size.width, size.height));
+}
+static BOOL fsb_column_show(const char *why) {
+    static void *framework; if (!framework) framework = dlopen("/System/Library/PrivateFrameworks/SystemStatusUI.framework/SystemStatusUI", RTLD_NOW);
+    const fl_screen_row *row = fsb_screen_row(fsb_window_scene);
+    CGSize size = fsb_window_scene.coordinateSpace.bounds.size;
+    int axis = fsb_axis(fsb_window_scene, row);
+    NSString *provider = row && row->hole ? @"STUIStatusBarVisualProvider_AxisAlignableSplitV68Cover" : @"STUIStatusBarVisualProvider_AxisAlignableSplit2007";
+    Class B = NSClassFromString(@"STUIStatusBar"), D = NSClassFromString(@"_UIStatusBarData");
+    id raw = [B alloc];
+    if (!NSClassFromString(provider) || !NSClassFromString(@"STUIStatusBarData") || !fsb_responds(D, "staticDisplayData") || !fsb_typed(raw, "initWithStyle:", "@24@0:8q16") ||
+        !fsb_typed(raw, "setStyle:", "v24@0:8q16") || !fsb_typed(raw, "_setVisualProviderClassName:", "v24@0:8@16") || !fsb_typed(raw, "updateWithData:", "v24@0:8@16")) {
+        FSB_LOG("column refused: %s", framework ? "SystemStatusUI has another bar" : dlerror() ?: "?");
+        return NO;
+    }
+    fsb_cur_style = fsb_style(fsb_window_scene);
+    fsb_island = nil;
+    if (row && row->hole) {   /* a camera in the screen's corner: the column begins under it. The screen says where, as Apple's does */
+        id area = fsb_typed(fsb_window_scene.screen, "_exclusionArea", "@16@0:8") ? ((id (*)(id, SEL))objc_msgSend)(fsb_window_scene.screen, sel_registerName("_exclusionArea")) : nil;
+        if (!area) FSB_LOG("column: the screen has no exclusion area; answered=%d", fsb_answer_exclusion(CGRectMake(row->camera[0], row->camera[1], row->camera[2], row->camera[3])));
+    }
+    UIView *bar = ((id (*)(id, SEL, NSInteger))objc_msgSend)(raw, sel_registerName("initWithStyle:"), fsb_cur_style);
+    CGRect whole = CGRectMake(0, 0, size.width, size.height);
+    bar.frame = whole;
+    bar.userInteractionEnabled = NO;
+    ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("_setVisualProviderClassName:"), provider);
+    if (fsb_typed(bar, "setTargetScreen:", "v24@0:8@16")) ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("setTargetScreen:"), fsb_window_scene.screen);
+    if (fsb_typed(bar, "setOrientation:", "v24@0:8q16")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(bar, sel_registerName("setOrientation:"), fsb_window_scene.interfaceOrientation);
+    {   /* the bar's own number for that axis, from its framework */
+        NSInteger (*preferred)(NSInteger) = framework ? (NSInteger (*)(NSInteger))dlsym(framework, "_STUIStatusBarPreferredAxisForStatusBarAxis") : NULL;
+        if (preferred && fsb_typed(bar, "setPreferredAxis:", "v24@0:8q16"))
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(bar, sel_registerName("setPreferredAxis:"), preferred(axis));
+        else FSB_LOG("column: no axis to set");
+    }
+    fsb_column_axis = axis;
+    static const fl_screen_row *shown;   /* the other screen gets a window of its own: UIKit turns one that has no view controller only on the screen it was made for */
+    if (fsb_window && row != shown) { fsb_window.hidden = YES; fsb_window.windowScene = nil; fsb_window = nil; }
+    shown = row;
+    if (!fsb_window) {
+        fsb_window = [[FSBBandWindow alloc] initWithWindowScene:fsb_window_scene];
+        fsb_window.windowLevel = UIWindowLevelStatusBar;
+        fsb_window.userInteractionEnabled = NO;
+        fsb_window.backgroundColor = UIColor.clearColor;
+        fsb_window.opaque = NO;
+    }
+    [fsb_bar removeFromSuperview];
+    fsb_window.frame = whole;
+    [fsb_window addSubview:bar];
+    fsb_bar = bar;
+    fsb_hidden_state = fsb_app_hidden(fsb_window_scene);
+    fsb_window.hidden = fsb_hidden_state;   /* an app hides it, and UIKit does on the outer screen's side */
+    id data = [((id (*)(id, SEL))objc_msgSend)(D, sel_registerName("staticDisplayData")) copy];
+    fsb_static_data = [data copy];
+    fsb_set_time(data);
+    fsb_apply_host(data);
+    fsb_give(data);
+    [bar setNeedsLayout]; [bar layoutIfNeeded];
+    FSB_LOG("column %.0fx%.0f provider=%s orientation=%ld axis=%d hidden=%d style=%#lx why=%s", size.width, size.height, provider.UTF8String,
+            (long)fsb_window_scene.interfaceOrientation, axis, fsb_hidden_state, (long)fsb_cur_style, why);
+    return YES;
+}
+/* An iPad shows its status bar on its side too, across the longer edge: the bar follows the scene's width. A phone hides it there. On a
+ * phone with two screens the column follows the scene to the other one, every turn, and the axis the app asks for. */
 static void fsb_fit(const char *why) {
-    if (!fl_screen_is_pad() || !fsb_window || !fsb_bar || !fsb_window_scene) return;
+    if (!fsb_window || !fsb_bar || !fsb_window_scene || !(fl_screen_is_pad() || fsb_column)) return;
+    if (fsb_column) {   /* the other screen, or the same one turned: the column has a layout for each */
+        if (!CGSizeEqualToSize(fsb_window_scene.coordinateSpace.bounds.size, fsb_window.bounds.size) ||
+            fsb_axis(fsb_window_scene, fsb_screen_row(fsb_window_scene)) != fsb_column_axis) fsb_column_show(why);
+        return;
+    }
     CGFloat width = fsb_window_scene.coordinateSpace.bounds.size.width;
     if (!(width > 0) || width == fsb_window.bounds.size.width) return;
     NSInteger orientation = fsb_window_scene.interfaceOrientation;
     double h = fsb_pad_height(fsb_bar, orientation);
+    if (fsb_housing_shown) ((void (*)(id, SEL, CGRect))objc_msgSend)(fsb_bar, sel_registerName("setAvoidanceFrame:"), fsb_housing(width));
     CGRect frame = CGRectMake(0, 0, width, h > 0 ? h : fsb_window.bounds.size.height);
     if (fsb_responds(fsb_bar, "setOrientation:")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setOrientation:"), orientation);
     fsb_window.frame = frame;
@@ -598,10 +758,25 @@ static void fsb_fit(const char *why) {
 }
 @end
 static FSBGeometry *fsb_geometry;
+static void fsb_watch(UIWindowScene *ws) {   /* UIWindowScene.effectiveGeometry is observable: it changes with every turn */
+    fsb_geometry = [FSBGeometry new];
+    [ws addObserver:fsb_geometry forKeyPath:@"effectiveGeometry" options:0 context:NULL];
+}
 
 static BOOL fsb_install(void) {
     UIWindowScene *ws = fsb_scene();
     if (!ws) return NO;
+    if (fl_screens(NULL)) {   /* a phone with two screens has no bar across the top */
+        fsb_window_scene = ws;
+        fsb_column = YES;
+        fsb_column = fsb_column_show("install");
+        if (!fsb_column) return YES;
+        fsb_watch(ws);
+        fsb_arm_clock();
+        fsb_hook_updates();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ fsb_dump(fsb_bar, fsb_window, 0); });
+        return YES;
+    }
     Class SB = NSClassFromString(@"_UIStatusBar"), D = NSClassFromString(@"_UIStatusBarData");
     if (!SB || !D || ![SB instancesRespondToSelector:sel_registerName("initWithStyle:")] ||
         ![SB instancesRespondToSelector:sel_registerName("updateWithData:")] ||
@@ -621,16 +796,7 @@ static BOOL fsb_install(void) {
      * carry: it chose _UIStatusBarVisualProvider_LegacyPhone (20 pt, carrier name, centred time; MEASURED c4.3-e1).
      * The device identity does (P39: MobileGestalt DeviceSupportsDynamicIsland = 1), so the island phone provider is used,
      * as SpringBoard on an iPhone 17 does. LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER overrides. */
-    /* device-sizes step 1: the island rect is the device profile's (FROSTLINE_SCREEN_ISLAND="x,y,w,h" points, run.py
-     * --device-profile; Mac probe per size, a private note). Unset or malformed = the iPhone 17 rect above. */
-    CGRect islandRect = CGRectMake(138.33, 14.0, 125.34, 36.67);
-    {   const char *ir = getenv("FROSTLINE_SCREEN_ISLAND"); double ix, iy, iw, ih; char end;
-        if (ir && *ir) {
-            if (sscanf(ir, "%lf,%lf,%lf,%lf%c", &ix, &iy, &iw, &ih, &end) == 4 && ix >= 0 && iy >= 0 && iw > 0 && ih > 0 &&
-                ix + iw <= width && iy + ih <= 120) islandRect = CGRectMake(ix, iy, iw, ih);
-            else FSB_LOG("FROSTLINE_SCREEN_ISLAND malformed (%s): the iPhone 17 rect", ir);
-        }
-    }
+    CGRect islandRect = fsb_housing(width);
     const char *forced = getenv("LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER");
     NSString *providerName = forced && *forced ? @(forced) : nil;
     if (!providerName) {
@@ -641,18 +807,15 @@ static BOOL fsb_install(void) {
     }
     if (providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"]) {
         id ex = fsb_responds(ws.screen, "_exclusionArea") ? ((id (*)(id, SEL))objc_msgSend)(ws.screen, sel_registerName("_exclusionArea")) : nil;
-        if (!ex) FSB_LOG("screen _exclusionArea nil; answered=%d", fsb_answer_exclusion());
+        if (!ex) FSB_LOG("screen _exclusionArea nil; answered=%d", fsb_answer_exclusion(CGRectMake(138.33, 14.0, 125.34, 36.67)));
     }
     if (providerName && fsb_responds(bar, "_setVisualProviderClassName:"))
         ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("_setVisualProviderClassName:"), providerName);
     if (fsb_responds(bar, "setTargetScreen:")) ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("setTargetScreen:"), ws.screen);
     if (fsb_responds(bar, "setOrientation:")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(bar, sel_registerName("setOrientation:"), UIInterfaceOrientationPortrait);
-    /* The island split lays its leading/trailing regions out around an avoidance frame, which SpringBoard sets to the
-     * Dynamic Island's rect (zero here: items clipped at y 0 around x 201, MEASURED c4.3-1). iPhone 17 island at 402 pt:
-     * x 138.3..263.7, y 14.0..50.7 (MEASURED, Mac sim iPhone 17 01-home-top@3x.png black pill / 3). */
     BOOL island_provider = providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"];
-    if (island_provider && fsb_responds(bar, "setAvoidanceFrame:"))
-        ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), islandRect);
+    fsb_housing_shown = island_provider && fsb_responds(bar, "setAvoidanceFrame:");
+    if (fsb_housing_shown) ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), islandRect);
     Class providerClass = providerName ? NSClassFromString(providerName) : Nil;
     double h = 0;
     if (providerClass && [providerClass respondsToSelector:sel_registerName("height")])
@@ -684,9 +847,8 @@ static BOOL fsb_install(void) {
     if (fsb_dots) fsb_quiet_dots(bar);
     id provider = fsb_responds(bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider")) : nil;
     fsb_window = w; fsb_bar = bar;
-    if (fl_screen_is_pad()) {   /* UIWindowScene.effectiveGeometry is observable: it changes with every turn */
-        fsb_geometry = [FSBGeometry new];
-        [ws addObserver:fsb_geometry forKeyPath:@"effectiveGeometry" options:0 context:NULL];
+    if (fl_screen_is_pad()) {
+        fsb_watch(ws);
         fsb_fit("install");
     }
     fsb_arm_clock();

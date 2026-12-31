@@ -102,7 +102,7 @@ class Profiles(unittest.TestCase):
 
 # lab 3 v187: the iPhone Duo device type (Xcode 27.2, inbox/fold/FOLD-FINDINGS-mac-1121.md): two integrated panels,
 # Apple boots it on iOS 27.1+ only. One profile per fixed posture; screen = that posture's panel.
-DUO = {'iphone-duo': ('open', 3, [669, 951], 55, 2853), 'iphone-duo-closed': ('closed', 1, [466, 678], 59, 2034)}
+DUO = {'iphone-duo': ('open', 3, [669, 951], 55, 2034), 'iphone-duo-closed': ('closed', 1, [466, 678], 59, 2034)}
 
 
 class DualPanel(unittest.TestCase):
@@ -116,7 +116,8 @@ class DualPanel(unittest.TestCase):
             self.assertEqual({p['id']: p['points'] for p in d['panels']}, {1: [466, 678], 3: [669, 951]})
             self.assertEqual({p['id']: p['corner_radii'] for p in d['panels']}, {1: [8, 59], 3: [55]})
             self.assertFalse(d['default'])
-            self.assertIn('chrome.safe_area_portrait', d['unmeasured'])   # INFERRED until a Mac capture boots the type
+            self.assertEqual(d['unmeasured'], [])
+            self.assertIsNone(d['identity']['main_screen_class'])   # MEASURED: such a phone gives no answer
             self.assertEqual(launch.device_profile_path(pid), DEVICES / (pid + '.json'))
 
     def test_each_posture_screen_is_one_of_its_two_panels(self):
@@ -189,14 +190,14 @@ class PhonesStayAsTheyWere(unittest.TestCase):
               'iphone-16': 'f326dd9a90274b62',
               'iphone-17-pro-max': '434d98b7b9738da9',
               'iphone-17': '016f95dbe65c645a',
-              'iphone-air': '071f71ee29a29372',
-              'iphone-duo-closed': '8ba92a5c63fe783f',
-              'iphone-duo': '3c42b7dcc80cb39b'}
+              'iphone-air': '071f71ee29a29372'}
 
     def test_not_a_byte_of_an_iphone_changes(self):
         now = {}
         for p in sorted(DEVICES.glob('iphone-*.json')):
             d = dp.load(p)
+            if dp.screens(d):   # TwoScreens below
+                continue
             given = json.dumps(dp.env(d)).encode() + plistlib.dumps(dp.capabilities(copy.deepcopy(self.RECORD), d), fmt=plistlib.FMT_XML, sort_keys=True)
             now[p.stem] = hashlib.sha256(given).hexdigest()[:16]
         self.assertEqual(now, self.BEFORE)
@@ -206,8 +207,77 @@ class PhonesStayAsTheyWere(unittest.TestCase):
         for p in sorted(DEVICES.glob('iphone-*.json')):
             d = dp.load(p)
             rect = d['chrome']['island_exclusion_rect']
+            if dp.screens(d):   # the phone's own answers are the outer screen's, whichever it starts with; no bar is laid out around the camera
+                self.assertEqual(dp.display_edge(d), '2034,399,30,37,37', p.stem)
+                self.assertNotIn('FROSTLINE_SCREEN_ISLAND', dp.env(d), p.stem)
+                said = dp.capabilities({'capabilities': {'ScreenDimensionsCapability': {'main-screen-class': 1}}}, d)['capabilities']
+                self.assertEqual(said['ScreenDimensionsCapability'], {'main-screen-width': 466, 'main-screen-height': 678}, p.stem)
+                continue
             self.assertEqual((dp.asset_suffix(d), dp.display_edge(d)),
                              ('iphone', '%d,%g,%g,%g,%g' % (d['identity']['artwork_subtype'], *rect)), p.stem)
+
+
+class TwoScreens(unittest.TestCase):
+    """A phone that folds while an app runs: both screens and the three postures are in its profile, a profile that says half of it is
+    refused, and every other device answers none of it."""
+
+    def setUp(self):
+        self.open, self.closed = (dp.load(DEVICES / ('iphone-duo%s.json' % s)) for s in ('', '-closed'))
+
+    def test_both_profiles_are_one_phone(self):
+        self.assertEqual((self.open['panels'], self.open['postures']), (self.closed['panels'], self.closed['postures']))
+        outer, inner = (p['points'] for p in dp.screens(self.open))
+        self.assertEqual((self.closed['screen']['points'], self.open['screen']['points']), (outer, inner))
+        for d in (self.open, self.closed):
+            self.assertEqual(dp.framebuffer(d), [max(outer[0], inner[0]), max(outer[1], inner[1])])
+            rows = dp.env(d)['FROSTLINE_SCREENS'].split(';')
+            self.assertEqual([r.split(':')[1].split(',')[:2] for r in rows], [[str(v) for v in s] for s in (outer, inner)])
+            self.assertEqual([r.count(',') for r in rows], [26, 26])   # screen_geometry.h FL_SCREEN_ROW_NUMBERS: 28 with the id
+
+    def test_every_other_device_has_one_screen(self):
+        for p in sorted(DEVICES.glob('*.json')):
+            d = dp.load(p)
+            if d.get('family') != 'dual-panel':
+                self.assertEqual((dp.screens(d), dp.postures(d), dp.framebuffer(d)), ([], {}, d['screen']['points']), p.stem)
+                self.assertNotIn('FROSTLINE_SCREENS', dp.env(d), p.stem)
+
+    def test_the_line_names_the_screen_the_hinge_and_the_regions(self):
+        want = {'closed': (1, '1,0'), 'half': (3, '2,2.33504'), 'open': (3, '3,3.14159')}
+        for name, (panel, hinge) in want.items():
+            self.assertEqual(dp.posture_line(self.open, name, 7), 'seq=7 posture=%s screen=%d hinge=%s regions=%s\n' % (
+                name, panel, hinge, self.open['postures'][name]['regions']))
+
+    def test_a_screen_says_how_it_lies_its_corners_and_its_clock(self):
+        chrome = {'status_bar_height': 2, 'status_bar_height_landscape': 1, 'island_exclusion_rect': None, 'display_corner_radii': [8, 9, 59, 58],
+                  'display_corner_radius': 59, 'safe_area_portrait': {'bottom': 34}, 'size_classes': {'compact_width_to': 7, 'regular_height_from': 9},
+                  'clock': {'strip': [84, 82], 'column': [1, 2], 'column_landscape': [3, 4], 'across': [5, 6], 'across_landscape': [7, 8], 'keeps_corner': True}}
+        d = copy.deepcopy(self.closed)
+        d['panels'][0].update(chrome=chrome, upright='landscapeLeft')
+        self.assertEqual(dp.screen_rows(d).split(';')[0], '1:466,678,4,2,1,8,9,59,58,0,0,0,0,84,82,34,1,2,3,4,5,6,7,8,1,7,9')
+        self.assertEqual(dp.corners({'display_corner_radius': 55}), [55] * 4)
+
+    def test_a_profile_that_says_half_of_it_is_refused(self):
+        def broken(change):
+            d = copy.deepcopy(self.open)
+            change(d)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'p.json'
+                path.write_text(json.dumps(d))
+                with self.assertRaises(ValueError) as e:
+                    dp.load(path)
+            return str(e.exception)
+        self.assertEqual(broken(lambda d: d.pop('postures')), 'postures.closed')
+        self.assertEqual(broken(lambda d: d['postures']['half'].update(panel=2)), 'postures.half')
+        self.assertEqual(broken(lambda d: d['postures']['half'].update(regions='division:1,2\nseq=9')), 'postures.half')
+        self.assertEqual(broken(lambda d: d['postures']['open']['hinge'].update(angle=7)), 'postures.open')
+        self.assertEqual(broken(lambda d: d.update(posture='closed')), 'posture is not the screen it starts with')
+        self.assertEqual(broken(lambda d: d['panels'][0].update(id=3)), 'panels are not two screens')
+        self.assertEqual(broken(lambda d: d['panels'][0]['chrome'].pop('status_bar_height')), 'panels[0].chrome.status_bar_height')
+        self.assertEqual(broken(lambda d: d['panels'][1]['chrome'].update(status_bar_height=20)), 'screen is not the panel it names')
+        self.assertEqual(broken(lambda d: d['panels'][1].update(upright='landscapeRight')), 'panels[1].upright')
+        self.assertEqual(broken(lambda d: d['panels'][0]['chrome']['clock'].pop('across')), 'panels[0].chrome.clock')
+        self.assertEqual(broken(lambda d: d['panels'][0]['chrome']['size_classes'].update(compact_width_to=-1)), 'panels[0].chrome.size_classes')
+        self.assertEqual(broken(lambda d: d['identity'].update(artwork_subtype=2853)), 'identity.artwork_subtype is not the pixel height')
 
 
 def _runtime(root, version):
@@ -266,6 +336,18 @@ class Capabilities(unittest.TestCase):
         old['identity']['home_button_type'] = 0
         has = dp.capabilities(copy.deepcopy(BASE17), old)['capabilities']
         self.assertEqual((has['pearl-id'], has['touch-id']), (False, True))
+
+    def test_the_folding_phone_has_no_action_button(self):
+        """Settings lists the button when MobileGestalt has it; Apple's iPhone Duo has no such row. Every other phone keeps the kit's word."""
+        for p in sorted(DEVICES.glob('iphone-*.json')):
+            has = dp.capabilities({'capabilities': {**BASE17['capabilities'], 'RingerButtonCapability': True}}, dp.load(p))['capabilities']
+            self.assertIs(has['RingerButtonCapability'], not p.stem.startswith('iphone-duo'), p.stem)
+        wrong = dp.load(DEVICES / 'iphone-duo.json')
+        wrong['identity']['action_button'] = 0
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / 'x.json').write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(ValueError, 'identity.action_button'):
+                dp.load(Path(t) / 'x.json')
 
     def test_other_size_takes_every_per_size_answer(self):
         c = dp.capabilities(BASE17, dp.load(DEVICES / 'iphone-air.json'))['capabilities']
