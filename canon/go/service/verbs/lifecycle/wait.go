@@ -658,6 +658,8 @@ func startFailed(s *waitSession) *waitStop {
 		return stop
 	}
 	switch exit, ended := s.doc["app_exit"].(map[string]any); {
+	case truthy(s.doc["touch_refused"]) && !ended: // it shows its picture and was refused its touches: only a new start helps
+		stop.extra["why"], stop.step = "no-touch", nextstep.Frostline("relaunch").Hint("a new start of the app asks again")
 	case truthy(s.doc["app_exited_before_ui"]):
 		stop.extra["why"], stop.step = "app-exited", nextstep.Frostline("autopsy")
 	case ended: // it drew nothing in its time and ended after that: the record's reason is still the first of the two
@@ -1056,7 +1058,7 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	switch why {
 	case "never-started", "down", "minutes", "app-ended", "launch-failed", "ended", "standby", "supervisor-gone", "relaunch-abandoned":
 		class = "no-session"
-	case "app-exited", "no-ui", "kit", "own-check":
+	case "app-exited", "no-ui", "kit", "own-check", "no-touch":
 		class = "launch-failed" // as `up` answers it
 	case "stalled":
 		class = "stalled"

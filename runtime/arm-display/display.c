@@ -33,6 +33,7 @@
 #include "bootstrap_wire.h"
 #include "bootstrap_evidence.h"
 #include "held_refusal.h"
+#include "touch_asker.h"
 
 /* The reserved MachService's owner is the spawned job; the process that actually
  * checks in is that job or a descendant of it (mldr execs the real binary), so
@@ -351,6 +352,7 @@ static int frontboard_xpc_peer_cancelled[FRONTBOARD_XPC_MAX_PEERS];
 static int uis_initialization;
 static void *uis_listener_owner;
 static _Atomic long uis_actual_child;
+static void touch_word_new_app(void);
 static _Atomic int uis_child_alive,uis_audit_state;
 static audit_token_t uis_expected_audit; /* immutable after release publication */
 static _Atomic unsigned uis_record_count;
@@ -882,6 +884,7 @@ void linux_display_publish_child(long child) {
  if(!uis_initialization)return;
  if(child<=0||child>INT32_MAX||atomic_load_explicit(&uis_actual_child,memory_order_relaxed))
   die("uis-child-publication",EINVAL);
+ touch_word_new_app();
  atomic_store_explicit(&uis_actual_child,child,memory_order_relaxed);
  IOHID_LEASE_STORE(uis_child_alive,1,memory_order_release);
  char record[256];int n=snprintf(record,sizeof(record),
@@ -1820,6 +1823,67 @@ static int ld_unknown_held(const char *name,mach_port_t reply,unsigned sender) {
  if(strcmp(asked[at].name,name)){ memset(&asked[at],0,sizeof(asked[at])); snprintf(asked[at].name,sizeof(asked[at].name),"%s",name); }
  return ld_answer_held(&asked[at].r,name,reply,sender);
 }
+#ifdef ARM_UIS_INITIALIZATION
+/* The number of an app that asked for touch and got no: its start has failed (frostline_runs.py deaf_app). One yes is enough and takes the word
+ * away for good, whichever question gets it and in whatever order the two answers go out. A new app begins without either. */
+#define TOUCH_REFUSED "/frames/touch-refused.txt"
+static pthread_mutex_t touch_word_lock=PTHREAD_MUTEX_INITIALIZER; static long touch_given;
+static void touch_word_new_app(void) { pthread_mutex_lock(&touch_word_lock); touch_given=0; unlink(TOUCH_REFUSED); pthread_mutex_unlock(&touch_word_lock); }
+#endif
+#ifdef ARM_IOHID_TRANSPORT
+static void touch_word(long pid,int yes) {
+ pthread_mutex_lock(&touch_word_lock);
+ if(pid==atomic_load_explicit(&uis_actual_child,memory_order_acquire)&&touch_given!=pid) {
+  if(yes){ touch_given=pid; unlink(TOUCH_REFUSED); }
+  else { int fd=open(TOUCH_REFUSED,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0644);
+   if(fd<0)fprintf(stderr,"linux-display touch-refused file errno=%d\n",errno); else { dprintf(fd,"%ld\n",pid); close(fd); } }
+ }
+ pthread_mutex_unlock(&touch_word_lock);
+}
+/* Questions for the touch service that came before the host knew the app (touch_asker.h). One thread looks at them while any waits; the
+ * bootstrap thread cannot wait itself, since the question that tells who the app is comes through it as well. */
+static struct touch_askers touch_waiting;
+static pthread_mutex_t touch_lock=PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t touch_more=PTHREAD_COND_INITIALIZER;
+static void touch_host_now(struct touch_host *h) {
+ audit_token_t known; memset(h,0,sizeof(*h)); h->self=(long)getpid();
+ h->app=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
+ h->ended=atomic_load_explicit(&uis_audit_state,memory_order_acquire)==2;
+ if(!uis_read_owned_child_audit(NULL,&known)){ h->is_known=1; memcpy(h->known,known.val,sizeof(h->known)); }
+}
+/* Whether PID can be an app whose number is not noted yet: this host's own child, and none of the jobs it started. */
+static int touch_own_child(long pid) {
+ long up[2]; return pid_chain(pid,up,2)==2&&up[1]==(long)getpid()&&!uis_sender_is_hosted_job(pid);
+}
+static void *touch_main(void *unused) {
+ (void)unused; pthread_mutex_lock(&touch_lock);
+ for(;;) {
+  if(!touch_waiting.n){ pthread_cond_wait(&touch_more,&touch_lock); continue; }
+  struct touch_host h; struct touch_asker a; touch_host_now(&h); enum touch_answer said=touch_asker_next(&touch_waiting,&h,ld_now_ms(),&a);
+  pthread_mutex_unlock(&touch_lock);
+  if(said==TOUCH_WAIT)usleep(1000);
+  else {
+   mach_port_t service=said==TOUCH_YES?cv_iohid_transport_service_port(iohid_transport):MACH_PORT_NULL; int error=service?0:45;
+   touch_word((long)a.words[5],!error);   /* before the answer goes out */
+   xpc_object_t reply=xpc_pipe_create_reply_from_port(a.reply); int rc=-1;
+   if(!reply)mach_port_deallocate(mach_task_self(),a.reply);
+   else { xpc_dictionary_set_int64(reply,"error",error); if(service)xpc_dictionary_set_mach_send(reply,"port",service); rc=xpc_pipe_routine_reply(reply); xpc_release(reply); }
+   fprintf(stderr,"linux-display iohid-lookup-waited audit-pid=%u waited_ms=%llu error=%d rc=%d\n",a.words[5],ld_now_ms()-a.since_ms,error,rc);
+  }
+  pthread_mutex_lock(&touch_lock);
+ }
+ return NULL;
+}
+/* What this question gets now; when it waits, REPLY is the list's from then on. The bootstrap thread alone calls it. */
+static enum touch_answer touch_asked(const audit_token_t *asker,mach_port_t reply) {
+ struct touch_host h; touch_host_now(&h); enum touch_answer said=touch_answer(asker->val,h.app>0||touch_own_child((long)asker->val[5]),&h,0);
+ if(said!=TOUCH_WAIT)return said;
+ static int started; pthread_t th;
+ if(!reply||(!started&&pthread_create(&th,NULL,touch_main,NULL)))return TOUCH_NO;
+ if(!started){ started=1; pthread_detach(th); }
+ pthread_mutex_lock(&touch_lock); int kept=touch_asker_add(&touch_waiting,reply,asker->val,ld_now_ms()); pthread_cond_signal(&touch_more); pthread_mutex_unlock(&touch_lock);
+ return kept?TOUCH_WAIT:TOUCH_NO;
+}
+#endif
 static void *registry_main(void *unused) {
  (void)unused;unsigned request_index=0;
  for (;;) {
@@ -2159,7 +2223,7 @@ static void *registry_main(void *unused) {
 #ifdef ARM_IOHID_TRANSPORT
   if(!error&&decoded&&!strcmp(request.name,"com.apple.iohideventsystem")) {
    /* Only the owned app child's frozen full audit gets the transport right;
-    * lookups by this provider (UIKit is loaded here) or before the freeze do not. */
+    * lookups by this provider (UIKit is loaded here) do not, and one before the freeze waits for it. */
    audit_token_t expected;mach_msg_audit_trailer_t trailer;
    memcpy(&trailer,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(trailer));
    if(uis_read_owned_child_audit(NULL,&expected)||trailer.msgh_trailer_type!=MACH_MSG_TRAILER_FORMAT_0||
@@ -2177,10 +2241,14 @@ static void *registry_main(void *unused) {
      service=iohid_injector_port;
      fprintf(stderr,"linux-display iohid-lookup-injector audit-pid=%u\n",trailer.msgh_audit.val[5]);
     } else {
-    error=45;
-    fprintf(stderr,"linux-display iohid-lookup-audit-refused audit-pid=%u\n",trailer.msgh_audit.val[5]);
+     /* the app may ask before the host knows it: that question waits (touch_asker.h). Anybody else gets no, as before. */
+     int kernels=trailer.msgh_trailer_type==MACH_MSG_TRAILER_FORMAT_0&&trailer.msgh_trailer_size>=sizeof(trailer);
+     enum touch_answer said=kernels?touch_asked(&trailer.msgh_audit,raw.h.msgh_remote_port):TOUCH_NO;
+     if(said==TOUCH_WAIT){ raw.h.msgh_remote_port=MACH_PORT_NULL; mach_msg_destroy(&raw.h); continue; }
+     if(said==TOUCH_NO){ error=45; if(kernels)touch_word((long)trailer.msgh_audit.val[5],0);
+      fprintf(stderr,"linux-display iohid-lookup-audit-refused audit-pid=%u\n",trailer.msgh_audit.val[5]); }
     }
-   }
+   } else touch_word((long)trailer.msgh_audit.val[5],1);
   }
 #endif
   /* lab 2 C55: a name nobody serves here is looked up in the other registry of the device (generation <-> device host) */

@@ -788,6 +788,25 @@ class Claim(unittest.TestCase):
             },
         )
 
+    def test_a_claimed_app_that_hears_no_touch_is_a_failed_start(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        real_write = ns["control_write"]
+
+        def write_then_deaf(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(
+                state="ready", ui=False, touch_refused=True, reason_ui="hears no touch"
+            )
+
+        ns["control_write"] = write_then_deaf
+        with self.assertRaises(Fail) as e:
+            ns["_up_warm"](warm_args())
+        self.assertIn("hears no touch", str(e.exception))
+        self.assertEqual(e.exception.extra["why"], "no-touch")
+        step: Any = e.exception.extra["next"]
+        self.assertEqual(step.said(None)["next"], "frostline relaunch")
+
     def test_a_standby_whose_launch_ended_is_refused_at_once(self) -> None:
         # a request to a runner that has exited would be answered only by the timeout
         box = Box(self)

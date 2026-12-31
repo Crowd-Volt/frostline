@@ -1107,6 +1107,9 @@ def _relaunch(
             if _past(host, end)
             else f"home not ready within {a.timeout:.0f} s of the relaunch",
         )
+    if deaf := FRU.deaf_app(s):  # it shows its picture and hears no touch: no start
+        out.update(why=deaf["why"], next=deaf["next"])
+        fail("launch-failed", deaf["what"])
     if (
         until_first and watch.ready() is None
     ):  # L4-0140: return at the first UI frame; `frostline wait --still` for the rest

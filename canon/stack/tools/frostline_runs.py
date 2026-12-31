@@ -929,6 +929,29 @@ def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') 
             'next': ERR.app_exited_next()}
 
 
+TOUCH_REFUSED = 'the app (pid %d) shows its picture and hears no touch: its question for touches got no answer, because this phone learned too late which process the app is'
+DEAF_SURE_S = 1.0
+
+
+def deaf_app(s: dict) -> dict | None:
+    """{pid, what, why, next} for an app that iOS refused its touches at its start (the device's note for this very process,
+    runtime/arm-display/touch_asker.h), or None. It never asks again, so nothing but a new start helps: such a start has failed.
+    iOS asks twice, and the note of the first refusal goes with the second one's yes: a note is believed only when it still stands DEAF_SURE_S later."""
+    until = None
+    while True:
+        try:
+            refused, pid = (int(read_guest_file(Path(s['frames']) / name, 64)) for name in ('touch-refused.txt', 'client-pid.txt'))
+        except (OSError, ValueError, KeyError):
+            return None
+        if refused != pid or pid <= 1:
+            return None
+        until = until or time.monotonic() + DEAF_SURE_S
+        if time.monotonic() >= until:
+            break
+        time.sleep(0.02)
+    return {'pid': pid, 'what': TOUCH_REFUSED % pid, **ERR.no_touch({'touch_refused': True})}
+
+
 def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=None, scrub=None):
     """one object for `frostline run show`. scrub = the log scrubber (bytes -> bytes) for the free-text fields: the launch
     line, the renderer line, the cache reason and the end cause"""
