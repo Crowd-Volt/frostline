@@ -35,7 +35,13 @@ case "$1 ${2:-}" in
   "--device "*)   # _forward-agent: the kit's end of a device forward, one connection from the app that asks for /ping
     [[ $* == *" _forward-agent "* ]] || exit 0
     exec python3 -I "$(dirname "$0")/fake-forward-agent" "$@" ;;
-  "record --stop") mkdir -p "$3"; echo video > "$3/video.mp4" ;;
+  "record --stop") grep -qxF -- "$3" "$FAKE_LOG.takes" || exit 2; mkdir -p "$3"; echo video > "$3/video.mp4" ;;
+  "record "*)   # as the real one: it refuses a folder it recorded into before, even once that is deleted
+    if [[ -n ${FAKE_RECORD_SAYS:-} ]]; then echo "$FAKE_RECORD_SAYS"; exit 1; fi
+    if grep -qsxF -- "$2" "$FAKE_LOG.takes"; then
+      echo '{"cmd":"record","error":"ownership","message":"recording evidence already exists; use a new output directory","ok":false}'; exit 1
+    fi
+    echo "$2" >> "$FAKE_LOG.takes" ;;
   "rn push")
     out=; prev=; for a in "$@"; do [[ $prev == --out ]] && out=$a; prev=$a; done
     [[ -n ${FAKE_RN_ANSWER:-} ]] && { echo "$FAKE_RN_ANSWER"; exit 1; }
@@ -402,7 +408,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(out['result'], 'passed')
         self.assertEqual(out['recording'], str(self.root / 'rec/frostline-ios-1.mp4'))
         self.assertTrue(Path(out['recording']).is_file())
-        self.assertFalse((self.root / 'results/recording').exists())   # the frames stay on the runner
+        self.assertEqual(list((self.root / 'results').glob('recording*')), [])   # the frames stay on the runner
         summary = (self.root / 'results/summary.md').read_text()
         self.assertIn('### ✅ iOS tests passed', summary)
         self.assertIn('| Flow login\\.yaml | passed | 1 / 1 |', summary)
@@ -475,6 +481,38 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             text = (ROOT / 'canon/ci/action' / name).read_text()
             line = next(x for x in text.splitlines() if up in x)
             self.assertIn('FROSTLINE_KEPT_SCENE=0 ', line.split('frostline up')[0], name)
+
+    def test_every_job_of_one_runner_has_its_recording(self):
+        """a self-hosted runner has one temp folder for all its jobs, emptied in between (0.5.1 and 0.6.0: the second job had none)"""
+        flow = self.root / 'login.yaml'
+        flow.touch()
+        app = self.app()
+        for job in ('ios', 'nightly', 'ios'):
+            shutil.rmtree(self.root / 'results', ignore_errors=True)
+            shutil.rmtree(self.root / 'rec', ignore_errors=True)
+            result = self.run_tests(FL_APP=app, FL_FLOWS=str(flow), FL_RECORD_SECONDS='20', FL_JOB=job)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.outputs()['recording'], str(self.root / f'rec/frostline-{job}-1.mp4'))
+            self.assertNotIn('recording', (self.root / 'results/summary.md').read_text())
+
+    def test_a_recording_that_does_not_start_says_why(self):
+        flow = self.root / 'login.yaml'
+        flow.touch()
+        app = self.app()
+        for says, line in (
+            ('{"cmd":"record","message":"there is no room for another recording of yours","ok":false}',
+             '- the recording did not start: there is no room for another recording of yours\n'),
+            ('{"cmd":"record","message":"[x](https://example.com)","ok":false}',
+             '- the recording did not start: \\[x\\]\\(https\\:\\/\\/example\\.com\\)\n'),
+            ('no JSON at all', '- the recording did not start\n'),
+        ):
+            result = self.run_tests(FL_APP=app, FL_FLOWS=str(flow), FL_RECORD_SECONDS='20', FAKE_RECORD_SAYS=says)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.outputs()['recording'], '')
+            self.assertEqual(self.outputs()['result'], 'passed')
+            self.assertIn(line, (self.root / 'results/summary.md').read_text())
+            self.assertIn(says, result.stderr)   # whole, in the step's log
+            self.assertEqual(list((self.root / 'results').glob('recording*')), [])
 
     def test_a_refused_launch_names_its_reason(self):
         # the reason was in up's JSON, which went to /dev/null: the job said only "failed" (onboarding-2 12-16)
