@@ -1,0 +1,272 @@
+accord: custom symbols keep what the template and the catalog say of their colors and direction.
+
+Render As with multicolor, hierarchical and palette counts, and a symbol for one direction of the language is turned around for the other. The colors
+and lines of a weight's own group hold, a shape takes the class of its group, and the rules of the colored layers are kept.
+
+diff --git a/src/catalog.rs b/src/catalog.rs
+index 1b2616c..6f3d045 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -1223,20 +1223,33 @@ impl AssetCatalog {
+         let ident = self.get_identifier(&facet_name);
+         let intent = match contents.pointer("/properties/symbol-rendering-intent").and_then(Value::as_str) {
+             Some("template") => 1,
+-            Some("original") => 2,
++            Some("original" | "multicolor") => 2,
++            Some("hierarchical") => 3,
++            Some("palette") => 4,
+             _ => 0,
+         };
+-        let mut idioms = HashSet::new();
++        // A symbol for one direction of the language is turned around for the other. Where one of the set is for
++        // any direction, those of the others do not count.
++        let direction = |entry: &Value| match entry.get("language-direction").and_then(Value::as_str) {
++            Some("left-to-right") => car::DIRECTION_LTR,
++            Some("right-to-left") => car::DIRECTION_RTL,
++            _ => car::DIRECTION_DEFAULT,
++        };
++        let directions: HashSet<u16> = contents["symbols"].as_array().into_iter().flatten().map(direction).collect();
++        let counts = !directions.contains(&car::DIRECTION_DEFAULT);
++        let mut seen = HashSet::new();
+         for (entry, filename) in entries {
+             let word = |key: &str| entry.get(key).and_then(Value::as_str);
+-            // Apple's compiler refuses a set with one drawing for each direction or language. Such a set keeps
+-            // the first one here, and says so.
++            // Apple's compiler refuses a set with a drawing for each language. Such a set keeps the one without
++            // a language here, and says so.
+             if let Some(locale) = word("locale") {
+                 left_out(&format!("{filename} is left out: a symbol for one language only ({locale}) is not supported"));
+                 continue;
+             }
+             let idiom = car::idiom_value(word("idiom").unwrap_or("universal"));
+-            if !idioms.insert(idiom) {
++            let direction = if counts { direction(entry) } else { car::DIRECTION_DEFAULT };
++            let flippable = counts && directions.len() == 1;
++            if !seen.insert((idiom, direction)) {
+                 left_out(&format!("{filename} is left out: the set has a symbol for the same kind of device already"));
+                 continue;
+             }
+@@ -1254,6 +1267,8 @@ impl AssetCatalog {
+                     part: car::PART_VECTOR_GLYPH,
+                     scale: 1,
+                     idiom,
++                    direction,
++                    flippable,
+                     layout: car::LAYOUT_VECTOR_GLYPH,
+                     pixel_format: *car::PIXELFMT_SVG,
+                     glyph_weight: glyph.weight,
+@@ -1275,6 +1290,8 @@ impl AssetCatalog {
+                         part: car::PART_REGULAR,
+                         scale: picture.scale,
+                         idiom,
++                        direction,
++                        flippable,
+                         dim2: picture.dim2,
+                         width: picture.width,
+                         height: picture.height,
+diff --git a/src/symbolset.rs b/src/symbolset.rs
+index 9f5689a..7847be4 100644
+--- a/src/symbolset.rs
++++ b/src/symbolset.rs
+@@ -24,8 +24,14 @@ const WEIGHTS: [&str; 9] =
+ const SIZES: [&str; 3] = ["S", "M", "L"];
+ /// The three drawings between which every other weight and size is interpolated.
+ const MASTERS: [&str; 3] = ["Ultralight-S", "Regular-S", "Black-S"];
+-/// The only class of the template that says how its picture looks in an editor.
+-const PREVIEW_CLASS: &str = "SFSymbolsPreviewWireframe";
++/// How the classes of the template begin that say how its picture looks in an editor.
++const PREVIEW_CLASS: &str = "SFSymbolsPreview";
++/// The order in which actool writes attributes. Others follow by their names.
++const ORDER: [&str; 36] = [
++    "class", "clip-path", "clip-rule", "cx", "cy", "d", "stroke-dasharray", "stroke-dashoffset", "fill", "fill-opacity", "fill-rule", "height", "id",
++    "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "opacity", "points", "r", "rx", "ry", "stroke", "stroke-opacity", "stroke-width", "style",
++    "transform", "width", "x", "x1", "x2", "y", "y1", "y2", "mask", "filter", "color",
++];
+ 
+ /// One weight and size of a symbol, as it is stored.
+ #[derive(Debug, Clone, PartialEq)]
+@@ -444,8 +450,8 @@ fn arc_points(
+     }
+ }
+ 
+-/// The rules of the template's `<style>` for plain class names. actool drops a rule whose name
+-/// holds an escape, which are the previews of the colored layers.
++/// The rules of the template's `<style>` for class names, those of the colored layers too. actool drops a
++/// rule whose name holds an escape (`.multicolor-0\:white`).
+ fn style_rules(document: &Document) -> BTreeMap<String, BTreeMap<String, String>> {
+     let mut rules: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+     let text: String = document
+@@ -462,7 +468,7 @@ fn style_rules(document: &Document) -> BTreeMap<String, BTreeMap<String, String>
+         let Some((selectors, body)) = rule.split_once('{') else { continue };
+         for selector in selectors.split(',') {
+             let Some(name) = selector.trim().strip_prefix('.') else { continue };
+-            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
++            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':')) {
+                 continue;
+             }
+             rules.entry(name.to_string()).or_default().extend(declarations(body));
+@@ -521,6 +527,7 @@ struct Writer<'a, 'input> {
+     bounds: Bounds,
+     classes: Vec<String>,
+     used: bool,
++    glyph: Node<'a, 'input>,
+ }
+ 
+ impl<'a, 'input: 'a> Writer<'a, 'input> {
+@@ -529,23 +536,27 @@ impl<'a, 'input: 'a> Writer<'a, 'input> {
+         for a in node.attributes().filter(|a| a.namespace().is_none() && is_look(a.name())) {
+             out.insert(a.name().to_string(), a.value().trim().to_string());
+         }
+-        if let Some(classes) = node.attribute("class") {
+-            let mut kept = vec![];
+-            for class in classes.split_ascii_whitespace() {
+-                if let Some(rule) = self.rules.get(class) {
+-                    out.extend(rule.iter().filter(|(k, _)| is_look(k)).map(|(k, v)| (k.clone(), v.clone())));
+-                }
+-                if class != PREVIEW_CLASS {
+-                    kept.push(class);
+-                    if !self.classes.iter().any(|c| c == class) {
+-                        self.classes.push(class.to_string());
+-                    }
+-                }
++        let own = node.attribute("class");
++        for class in own.unwrap_or_default().split_ascii_whitespace() {
++            if let Some(rule) = self.rules.get(class) {
++                out.extend(rule.iter().filter(|(k, _)| is_look(k)).map(|(k, v)| (k.clone(), v.clone())));
+             }
+-            if !kept.is_empty() {
+-                out.insert("class".into(), kept.join(" "));
++        }
++        // A shape without a class takes the one of the group around it. Only shapes need the rules.
++        let is_shape = !matches!(node.tag_name().name(), "g" | "use" | "svg");
++        let around = || node.ancestors().take_while(|n| *n != self.glyph).chain([self.glyph]).find_map(|n| n.attribute("class"));
++        let kept: Vec<&str> = own.or_else(|| if is_shape { around() } else { None }).unwrap_or_default()
++            .split_ascii_whitespace().filter(|class| !class.starts_with(PREVIEW_CLASS)).collect();
++        if is_shape {
++            for class in &kept {
++                if !self.classes.iter().any(|c| c == class) {
++                    self.classes.push(class.to_string());
++                }
+             }
+         }
++        if !kept.is_empty() {
++            out.insert("class".into(), kept.join(" "));
++        }
+         if let Some(style) = node.attribute("style") {
+             out.extend(declarations(style).filter(|(k, _)| is_look(k)));
+             out.insert("style".into(), style.trim().to_string());
+@@ -561,8 +572,11 @@ impl<'a, 'input: 'a> Writer<'a, 'input> {
+ 
+     fn put(&mut self, name: &str, attributes: &BTreeMap<String, String>, end: &str) {
+         let _ = write!(self.out, "<{name}");
+-        for (key, value) in attributes {
+-            let _ = write!(self.out, " {key}=\"{}\"", escape(value));
++        let place = |key: &str| ORDER.iter().position(|one| *one == key).unwrap_or(ORDER.len());
++        let mut keys: Vec<&String> = attributes.keys().collect();
++        keys.sort_by_key(|key| place(key));
++        for key in keys {
++            let _ = write!(self.out, " {key}=\"{}\"", escape(&attributes[key]));
+         }
+         self.out.push_str(end);
+     }
+@@ -698,12 +712,15 @@ impl<'a, 'input: 'a> Writer<'a, 'input> {
+         Ok(())
+     }
+ 
+-    /// The rules of the classes that were met, in the order of their names.
++    /// The rules of the classes that were met, in the order of their names, and the one that says how the
++    /// layers of an animation move, which no shape names.
+     fn style(&self) -> String {
+         let mut out = String::new();
+-        for (name, rule) in self.rules.iter().filter(|(name, _)| self.classes.contains(name)) {
++        for (name, rule) in self.rules.iter().filter(|(name, _)| *name == "defaults" || self.classes.contains(name)) {
+             let _ = write!(out, ".{name}{{");
+-            for (key, value) in rule {
++            // What CSS knows first, then the words of SF Symbols (`-sfsymbols-motion-group`)
++            let (own, known): (Vec<_>, Vec<_>) = rule.iter().partition(|(key, _)| key.starts_with('-'));
++            for (key, value) in known.into_iter().chain(own) {
+                 let _ = write!(out, "{key}:{value};");
+             }
+             out.push('}');
+@@ -801,7 +818,7 @@ pub fn glyphs(text: &str) -> Result<Vec<Glyph>> {
+             bail!("has glyph node {id} that is not a group");
+         }
+         let place = absolute(node)?;
+-        let writer = draw(&document, node)?;
++        let mut writer = draw(&document, node)?;
+         let area = writer.bounds;
+         if area.is_empty() {
+             bail!("has glyph node {id} that contains no content");
+@@ -826,18 +843,23 @@ pub fn glyphs(text: &str) -> Result<Vec<Glyph>> {
+         .map_or((DEFAULT_MARGIN, DEFAULT_MARGIN), |(left, right)| ((left * UNIT) as f32, (right * UNIT) as f32));
+         let matrix = multiply([UNIT, 0.0, 0.0, UNIT, -area.left * UNIT, -area.top * UNIT], place);
+         let matrix: Vec<_> = matrix.iter().map(|v| number(if v.abs() < 1e-9 { 0.0 } else { *v })).collect();
++        // The colors and lines of the glyph's own group hold for its shapes.
++        let mut own = writer.attributes(node);
++        own.insert("id".into(), "s".into());
++        own.insert("transform".into(), format!("matrix({})", matrix.join(" ")));
++        let shapes = std::mem::take(&mut writer.out);
++        writer.put("g", &own, ">");
++        let group = std::mem::replace(&mut writer.out, shapes);
+         let modes = |name: &str| writer.classes.iter().any(|c| c.starts_with(name));
+         out.push(Glyph {
+             weight: *weight,
+             size: *size,
+             svg: format!(
+-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg version=\"1.1\" viewBox=\"0 0 {} {}\">{}<g id=\"s\" \
+-                 transform=\"matrix({})\">{}</g></svg>\n",
++                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg version=\"1.1\" viewBox=\"0 0 {} {}\">{}{}</g></svg>\n",
+                 number((area.right - area.left) * UNIT),
+                 number((area.bottom - area.top) * UNIT),
+                 writer.style(),
+-                matrix.join(" "),
+-                writer.out
++                group + &writer.out
+             ),
+             box_size: ((area.right - area.left) * UNIT, (area.bottom - area.top) * UNIT),
+             baseline_offset: ((area.bottom - baseline) * UNIT) as f32,
+@@ -859,6 +881,7 @@ fn draw<'a, 'input>(document: &'a Document<'input>, glyph: Node<'a, 'input>) ->
+         bounds: Bounds::EMPTY,
+         classes: vec![],
+         used: false,
++        glyph,
+     };
+     let place = absolute(glyph)?;
+     let mut around: Vec<_> = glyph.ancestors().filter(Node::is_element).collect();
+@@ -872,7 +895,7 @@ fn draw<'a, 'input>(document: &'a Document<'input>, glyph: Node<'a, 'input>) ->
+ }
+ 
+ /// TLV 1018, the glyph's distances, and TLV 1019, how it may be colored. `intent` is 0 without a
+-/// word in the set, 1 for template and 2 for original.
++/// word in the set, 1 for template, 2 for multicolor, 3 for hierarchical and 4 for palette.
+ pub fn tlvs(glyph: &Glyph, intent: u32) -> Vec<u8> {
+     let mut metrics = vec![if glyph.interpolates { 7 } else { 3 }, POINT_SIZE];
+     metrics.extend([glyph.baseline_offset, glyph.cap_height, glyph.template_version].map(f32::to_bits));
+@@ -998,6 +1021,27 @@ mod tests {
+         assert!(refused(&loose).contains("not a group"), "{loose}");
+     }
+ 
++    #[test]
++    fn layers_keep_the_rules_of_their_colors() {
++        let style = "<style>.defaults {-sfsymbols-motion-group:0}.monochrome-0 {-sfsymbols-motion-group:1;fill:#000000}\n\
++                     .multicolor-0:tintColor {fill:#007AFF}.SFSymbolsPreview007AFF {fill:#007AFF}</style>";
++        let body = "<path class=\"monochrome-0 multicolor-0:tintColor SFSymbolsPreview007AFF\" d=\"M20 -50h60v50h-60z\"/>";
++        let text = template(&["Regular-M"], &["Regular-M"], "5.0", body).replacen("<g id=\"Guides\">", &format!("{style}<g id=\"Guides\">"), 1);
++        let svg = glyphs(&text).unwrap().remove(0).svg;
++        assert!(svg.contains("<style>.defaults{-sfsymbols-motion-group:0;}.monochrome-0{fill:#000000;-sfsymbols-motion-group:1;}\
++                              .multicolor-0:tintColor{fill:#007AFF;}</style>"), "{svg}");
++        assert!(svg.contains("<path class=\"monochrome-0 multicolor-0:tintColor\" d=\"M20-50h60v50h-60z\" fill=\"#007AFF\"/>"), "{svg}");
++    }
++
++    #[test]
++    fn the_looks_and_the_class_of_a_group_hold_for_its_shapes() {
++        let text = template(&["Regular-M"], &["Regular-M"], "5.0", "<g class=\"outer\"><g><path d=\"M20 -50h60v50h-60z\"/></g></g>")
++            .replace("<g id=\"Regular-M\"", "<g id=\"Regular-M\" fill=\"none\" stroke=\"black\"");
++        let svg = glyphs(&text).unwrap().remove(0).svg;
++        assert!(svg.contains("<g fill=\"none\" id=\"s\" stroke=\"black\" transform=\"matrix("), "{svg}");
++        assert!(svg.contains("<g class=\"outer\"><g><path class=\"outer\" d="), "{svg}");
++    }
++
+     #[test]
+     fn colored_layers_keep_their_classes_and_the_preview_becomes_attributes() {
+         let style = "<style>.monochrome-0 {-sfsymbols-motion-group:0}\n.multicolor-0\\:white {fill:#FFFFFF}\n\
