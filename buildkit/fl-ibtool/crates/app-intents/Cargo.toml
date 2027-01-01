@@ -1,0 +1,14 @@
+[package]
+name = "app-intents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The description of an app's App Intents. Taken over from another project: see buildkit/NOTICE."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"
+unicode-normalization = "0.1"

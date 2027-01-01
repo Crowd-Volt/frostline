@@ -1,13 +1,15 @@
 #!/usr/bin/env -S python3 -I -B
 """Three tools of Xcode for App Intents, as swift-build calls them; the name says which one.
 
-  appintentsmetadataprocessor      writes Metadata.appintents, from which Siri, Shortcuts and Spotlight know an app's intents (metadata.py). What is not translated is left out by name.
+  appintentsmetadataprocessor      writes Metadata.appintents, from which Siri, Shortcuts and Spotlight know an app's intents. fl-ibtool makes it from what the Swift compiler
+                                   says of the types. What it does not know is left out by name; what Xcode refuses is refused here too.
   appintentsnltrainingprocessor    trains the language models for an app's spoken phrases. Nobody but Apple can: the phrases of shortcuts work as they are written, others do not.
   appshortcutstringsprocessor      checks the phrases of shortcuts in AppShortcuts.strings and .xcstrings; swift-build reads its answer, a list of what is wrong."""
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,12 +18,22 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent / 'bin')]
 import left_out  # noqa: E402
 import publish  # noqa: E402
-from metadata import Translator, Unsupported, read_types  # noqa: E402
+
+COMPILER = HERE.parents[1] / 'bin/fl-ibtool'
+
+
+class Unsupported(ValueError):
+    pass
+
 
 APP_NAME = '${applicationName}'
 FLAGS = {'force', 'compile-time-extraction', 'deployment-aware-processing', 'validate-assistant-intents', 'no-app-shortcuts-localization', 'quiet-warnings', 'force-metadata-output', 'archive-ssu-assets',
-         'deployment-postprocessing', 'disable', 'app-name-override'}
-NAMES = ('extract.actionsdata', 'version.json')
+         'deployment-postprocessing', 'disable', 'app-name-override', 'app-shortcuts-app-name-override'}
+NAMES = ('extract.actionsdata', 'extract.packagedata', 'version.json')
+MADE_BY = {'name': 'frostline-appintents', 'version': '0.2'}
+# What a module without intents has, when the build asks for its description all the same
+EMPTY = {'actions': {}, 'assistantEntities': [], 'assistantIntentNegativePhrases': [], 'assistantIntents': [], 'autoShortcuts': [], 'entities': {}, 'enums': [], 'negativePhrases': [], 'queries': {},
+         'shortcutTileColor': 14, 'version': 1}
 
 
 def options(words):
@@ -51,24 +63,38 @@ def metadata(o):
     module, root = o['module-name'][0], Path(o['output'][0]) / 'Metadata.appintents'
     if 'compile-time-extraction' not in o:
         raise Unsupported('the App Intents of %s are to be read out of its program; only what the compiler says of them can be read here' % module)
-    translator = Translator(read_types(listed(o, 'swift-const-vals-list'), module), deployment_target=o.get('deployment-target', [None])[0], deployment_aware='deployment-aware-processing' in o)
-    result = translator.translate()
-    lacks = ['App Intents: Siri and Shortcuts do not offer %s: this form is not translated on Linux yet: %s' % (name.removeprefix(module + '.'), why) for name, why in translator.left_out.items()]
-    lacks += ['App Intents: Siri and Shortcuts do not offer what %s brings with it' % left_out.short(Path(file).parent.parent)
-              for name in ('metadata-file-list', 'static-metadata-file-list') for file in listed(o, name) if Path(file).exists()]
+    words = [COMPILER, 'appintents', '--deployment-target', o['deployment-target'][0]]
+    words += ['--app-name-optional'] if 'app-shortcuts-app-name-override' in o else []
+    words += [] if 'no-app-shortcuts-localization' in o else ['--phrases-translated']
+    # The code of a static library is in this module, so its intents are described here too. A framework has a description of its own, which this one refers to.
+    for option, name in (('--library', 'static-metadata-file-list'), ('--framework', 'metadata-file-list')):
+        words += [word for file in listed(o, name) if Path(file).exists() for word in (option, file)]
+    done = subprocess.run([str(word) for word in [*words, *dict.fromkeys(listed(o, 'swift-const-vals-list'))]], capture_output=True, text=True)
+    if done.returncode:
+        raise Unsupported(done.stderr.strip().removeprefix('fl-ibtool: ') or 'fl-ibtool ended with status %d' % done.returncode)
+    result = json.loads(done.stdout)
+    made = {}
+    if result['actions'] or 'force-metadata-output' in o:
+        made = {'extract.actionsdata': {**(result['actions'] or EMPTY), 'generator': MADE_BY}, 'version.json': {'version': '3.0', 'toolsVersion': 'frostline-' + MADE_BY['version']}}
+        if result['package']:
+            made['extract.packagedata'] = result['package']
+    lacks = []
+    for place, what in (one.split(': warning: ', 1) for one in result['warnings']):
+        lacks.append('App Intents: %s (%s)' % (what, os.path.basename(place)))
     for name in NAMES:
         (root / name).unlink(missing_ok=True)
-    something = any(result[part] for part in ('actions', 'entities', 'enums', 'queries'))
-    if something or lacks or 'force-metadata-output' in o:
+    if result['errors']:
+        print('\n'.join(result['errors']), file=sys.stderr)   # in Xcode's own words, with the place in the code: Xcode stops there too
+        return 1
+    if made or lacks:
         root.mkdir(parents=True, exist_ok=True)                 # the steps after this one read the folder, even an empty one
         publish.readable(str(root))
     elif root.is_dir() and not any(root.iterdir()):
         root.rmdir()                                            # it is called for every module, whether it has intents or not
-    if something or 'force-metadata-output' in o:
-        for name, content in zip(NAMES, (result, {'version': '3.0', 'toolsVersion': 'frostline-0.1'})):
-            with tempfile.TemporaryDirectory(prefix='.fl-', dir=root) as stage:
-                (Path(stage) / name).write_text(json.dumps(content, sort_keys=True, separators=(',', ':')))
-                publish.publish(str(Path(stage) / name), str(root / name))
+    for name, content in made.items():
+        with tempfile.TemporaryDirectory(prefix='.fl-', dir=root) as stage:
+            (Path(stage) / name).write_text(json.dumps(content, sort_keys=True, separators=(',', ':')))
+            publish.publish(str(Path(stage) / name), str(root / name))
     for file in o.get('stringsdata-file', []):
         mark(file)
     left_out.say(root, lacks)

@@ -2,7 +2,7 @@
 # The upstream files are in upstream/ (pristine, see UPSTREAM); build.sh applies patches/ to a scratch copy.
 [workspace]
 resolver = "2"
-members = ["crates/sweetpad-lib", "crates/fl-ibtool"]
+members = ["crates/sweetpad-lib", "crates/app-intents", "crates/fl-ibtool"]
 
 [workspace.package]
 version = "0.1.36"
