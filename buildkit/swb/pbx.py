@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 import xcproj
 
@@ -156,7 +157,9 @@ class Project:
 
 
 def on_disk(path):
-    """PATH, or the one path that differs from it only in upper and lower case, as a Mac's disk finds it. None when there is none, or several."""
+    """PATH, or the one path that differs from it only in upper and lower case or in how an accent is written (one character, or a letter and an accent of its own), as a Mac's
+    disk finds it. None when there is none, or several."""
+    def same(name): return unicodedata.normalize('NFD', name).lower()
     if os.path.exists(path):
         return path
     found = os.sep
@@ -165,7 +168,7 @@ def on_disk(path):
             found = os.path.join(found, part)
             continue
         try:
-            alike = [one for one in os.listdir(found) if one.lower() == part.lower()]
+            alike = [one for one in os.listdir(found) if same(one) == same(part)]
         except OSError:
             return None
         if len(alike) != 1:
