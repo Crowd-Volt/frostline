@@ -59,7 +59,39 @@ func TestAStopTakesTheSecretsNoRecordNames(t *testing.T) {
 	}
 }
 
-// Neither a link nor another name in a folder leads the stop anywhere else, and a folder that still holds something stays.
+// A process of the phone gave the payload another name, or copied it: the folder goes with all that is in it, and nothing that a link in it
+// names.
+func TestAStopTakesEveryCopyInTheSecretsFolder(t *testing.T) {
+	b := tdFixture(t)
+	b.build(t)
+	s, _, _ := b.stopper()
+	secrets, outside := filepath.Join(b.state, "secrets"), t.TempDir()
+	victim := filepath.Join(outside, "theirs", "launch.json")
+	mustWrite(t, victim, "{}")
+	own := filepath.Join(secrets, "s-1")
+	mustWrite(t, filepath.Join(own, "renamed"), "{}")
+	mustWrite(t, filepath.Join(own, "launch.json", "inside"), "{}")
+	mustWrite(t, filepath.Join(own, "deep", "er", ".copy"), "{}")
+	for name, to := range map[string]string{"folder": filepath.Dir(victim), "file": victim, "up": ".."} {
+		if err := os.Symlink(to, filepath.Join(own, "deep", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	others := filepath.Join(secrets, "s-2", "launch.json")
+	mustWrite(t, others, "{}")
+	b.record["id"] = "s-1"
+	s.dropSecrets(b.record)
+	if _, err := os.Lstat(own); !os.IsNotExist(err) {
+		t.Errorf("the folder is still there: %v", err)
+	}
+	for _, kept := range []string{victim, others} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("%s went: %v", kept, err)
+		}
+	}
+}
+
+// Neither a link nor another name in a record leads the stop anywhere else, and another session's folder stays.
 func TestAStopFollowsNothingToASecretsFile(t *testing.T) {
 	b := tdFixture(t)
 	b.build(t)

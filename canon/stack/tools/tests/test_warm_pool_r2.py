@@ -180,6 +180,7 @@ class Box:
         fakes: Record = dict(
             STATE=self.state,
             R=self.r,
+            SECRETS_DIR=self.r / "secrets",
             DEVICE=None,
             CANON=self.root,
             RELAUNCH_MIN_REMAINING_S=120,

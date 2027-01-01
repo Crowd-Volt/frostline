@@ -280,6 +280,7 @@ static void daemon_env_capture(void){ pthread_mutex_lock(&daemon_env_lock); daem
 #include "secondary_open_auth.h"   /* fl_job_is_view_service_kind (review of #1137) */
 #include "spawn_env.h"   /* struct denv, denv_init/get/set/unset/release, denv_add_uitarget_indium (lab 2 t70) */
 #include "job_idle.h"   /* jidle_*: the Metal daemons' idle exit (daemon_idle_main) */
+#include "secret_env_file.h"   /* fl_secret_env_load (up --secret-env values for the app child's environment) */
 #include "secret_args_file.h"   /* metal-16: fl_secret_args_load (up --secret-arg values for the app child's mldr) */
 #include "../arm-genuine-ca/dh_image.h"   /* fix-1215: dh_islands_ready before DisplayHost maps its hooks into the cache */
 /* lab 2 t65 (security review 4.35 F11): a per-DisplayHost random token, given only to view-service jobs (vs_ tags, not a UI
@@ -1832,15 +1833,13 @@ static int app_child_environment(void) {
      free(pending[i]); } }
  /* canon4.26: up --secret-env values come from a 0600 file in the prefix (run.py), never through this process's own
   * environment, which the hosted daemons inherit and dump to frames/<job>-spawn-env.txt. NAME<TAB>value lines; set in the
-  * app child only, then the file is removed. The values are never printed. (Not FROSTLINE_CHILD_ENV_*: the loop above would
+  * app child only, then the file is removed. The values are never printed. A file that is missing, or not the runner's own plain
+ * private one (secret_env_file.h), ends the launch: the app never runs without them. (Not FROSTLINE_CHILD_ENV_*: the loop above would
   * take the variable itself as a child variable; MEASURED r4: FILE=/frames/... in the app, the values never set.) */
  { const char *cf=getenv("FROSTLINE_SECRET_ENV_FILE");
-   if(cf&&*cf){ FILE *f=fopen(cf,"r");
-     if(f){ char line[8192]; int k=0;
-       while(fgets(line,sizeof(line),f)){ char *nl=strchr(line,'\n'); if(nl)*nl=0; char *tab=strchr(line,'\t');
-         if(!tab||tab==line)continue; *tab=0; if(setenv(line,tab+1,1)){fclose(f);return 16;} k++; memset(tab+1,0,strlen(tab+1)); }
-       fclose(f); unlink(cf); fprintf(stderr,"frostline-child-env-file vars=%d\n",k); }
-     else fprintf(stderr,"frostline-child-env-file unreadable errno=%d\n",errno); }
+   if(cf&&*cf){ int k=0; const char *why="";
+     if(fl_secret_env_load(cf,&k,&why)){ fprintf(stderr,"frostline-child-env-file refused reason=%s\n",why); return 16; }
+     fprintf(stderr,"frostline-child-env-file vars=%d\n",k); }
    unsetenv("FROSTLINE_SECRET_ENV_FILE"); }
  /* metal-16: up --secret-arg. Every Linux command line of the launch carries @fl-secret:<nonce>:<n> in place of each value
   * (/proc/<pid>/cmdline is readable by every account); run.py writes the values to a 0600 file. They go to the app child's exec
@@ -2093,7 +2092,8 @@ static int device_host_loop(int argc,char **argv) {
  * up; nothing that names the app has run (its identity keys are unset and argv[2] is a missing path). Tell the runner, then
  * block on the bind channel for the claimed app: one message "bind 1\n" + request lines in the device request grammar
  * (env/unset/argv; the same reserved keys refused), applied to this image's own environment and argv: 2 is the app's program, 5 and
- * up its arguments, named in order and all of them, since they take the place of the ones it was started with. The rest of main()
+ * up its arguments, named in order and all of them, since they take the place of the ones it was started with; the file of its
+ * --secret-env values by its one fixed name (app_child_environment reads it). The rest of main()
  * then runs exactly as in any device generation. Returns 0 (no channel, or bound), -1 (the runner closed it: no claim, end
  * without an app), or an exit code. */
 enum { BIND_ARGS_MAX=56 };   /* argv 5 to 60, what a generation's request carries too (device_host_loop) */
@@ -2128,8 +2128,8 @@ static int standby_bind(int *argcp,char ***argvp) {
    char *eq=unset?NULL:strchr(t,'=');
    if(!unset&&!eq){refused++;continue;}
    if(eq)*eq++=0;
-   int wait=!strcmp(t,"LINUX_DISPLAY_WAIT_READY");
-   if(device_key_reserved(t)||(unset&&!wait)||(!wait&&strcmp(t,"LINUX_DISPLAY_DAEMONS")&&strcmp(t,"LINUX_DISPLAY_JOB_PREWARM")&&
+   int wait=!strcmp(t,"LINUX_DISPLAY_WAIT_READY"),secret=!unset&&!strcmp(t,"FROSTLINE_SECRET_ENV_FILE")&&!strcmp(eq,SECRET_ENV_FILE);
+   if(device_key_reserved(t)||(unset&&!wait)||(!wait&&!secret&&strcmp(t,"LINUX_DISPLAY_DAEMONS")&&strcmp(t,"LINUX_DISPLAY_JOB_PREWARM")&&
       strcmp(t,"LINUX_DISPLAY_APP_BUNDLE_ID")&&strcmp(t,"LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME")&&
       strcmp(t,"LINUX_UI_OBSERVER_BUNDLE"))||(unset?unsetenv(t):setenv(t,eq,1))){refused++;continue;}
   } else {refused++;continue;}

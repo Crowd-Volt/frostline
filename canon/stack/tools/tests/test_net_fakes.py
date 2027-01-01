@@ -219,6 +219,7 @@ class WaitingFakes(unittest.TestCase):
         cli = mock.Mock(
             _warm_given=lambda _a, _dest: False,
             _claim_arguments_refused=lambda _a: None,
+            _claim_secrets_refused=lambda _a, _s: None,
             _net_fakes_waiting=fl._net_fakes_waiting,
         )
         (self.rows / "n1.json").write_text(BOOK)

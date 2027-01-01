@@ -1601,7 +1601,7 @@ def standby_wait(control, device, bound_s, server_dead, watch_mod, teardown=None
 STANDBY_EXPIRE = 'standby.expire'   # the supervisor's idle expiry of an unclaimed standby (host-owned CONTROL, like the claim)
 STANDBY_UNBOUND = '/frostline-standby-unbound'
 STANDBY_IDENTITY_KEYS = ('LINUX_DISPLAY_APP_BUNDLE_ID', 'LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME', 'LINUX_UI_OBSERVER_BUNDLE')
-STANDBY_BIND_ENV = frozenset(STANDBY_IDENTITY_KEYS) | {'LINUX_DISPLAY_DAEMONS', 'LINUX_DISPLAY_WAIT_READY', 'LINUX_DISPLAY_JOB_PREWARM'}
+STANDBY_BIND_ENV = frozenset(STANDBY_IDENTITY_KEYS) | {'LINUX_DISPLAY_DAEMONS', 'LINUX_DISPLAY_WAIT_READY', 'LINUX_DISPLAY_JOB_PREWARM', 'FROSTLINE_SECRET_ENV_FILE'}
 
 
 def standby_generation_supported(source_root):
@@ -1644,6 +1644,14 @@ def claimed_argument_lines(args, record):
     if len(words) > LAUNCH_ARGUMENTS_MAX:
         raise RuntimeError('the claim names %d launch arguments, %d fit' % (len(given), LAUNCH_ARGUMENTS_MAX - len(words) + len(given)))
     return ['argv\t%d\t%s' % (LAUNCH_ARGUMENTS_AT + i, x) for i, x in enumerate(words)]
+
+
+def claimed_secret_lines(args, launch_secrets):
+    """the request line that names the --secret-env file to every generation of a claimed phone: the device host has only what the phone
+    started with, and that was no file (a process of the waiting phone could have put one there)"""
+    if not args.standby_claim or not (launch_secrets or {}).get('env'):
+        return []
+    return ['env\tFROSTLINE_SECRET_ENV_FILE=' + CHILD_SECRET_ENV]
 
 
 def standby_bind_lines(lines):
@@ -7687,6 +7695,8 @@ def launch_parser(config):
     ap.add_argument('--launch-secrets', type=Path, help='canon4.26 goal 2: a 0600 JSON file {"env": {VAR: value}, "args": [..]} '
                     'from `frostline up --secrets`: read once and deleted; the values go to the app (environment, arguments) and are '
                     'replaced by <secret:NAME> in result.json')
+    ap.add_argument('--standby-secrets', type=Path, help='with --standby-claim: this phone\'s own folder, empty until a claim says that its '
+                    'app has secrets; then launch.json in it is read and deleted as --launch-secrets is')
     ap.add_argument('--app-data-store', type=Path, help='canon4.25 goal 1: the app\'s saved data on this device (<store>/home): '
                     'copied into the application home after the launch seeds it; frostline\'s run.sh saves the home back there when '
                     'the launch ends (PREFIX/.frostline-appdata.json says whether it may)')
@@ -7779,6 +7789,51 @@ def parse_launch_secrets(body):
                              key=lambda nv: -len(nv[1])),
             'secret_args': {int(i): str(n) for i, n in positions.items() if str(i).isdigit()},
             'net_fakes': body['net_fakes'] if isinstance(body.get('net_fakes'), str) else None}
+
+
+LAUNCH_SECRETS_BYTES = 64 << 20   # no start comes near it: launcher.c takes 2 MiB of values
+
+
+def read_launch_secrets(path):
+    """the launch's payload, read once: its file goes, whatever it held. The folder of a waiting phone is open to the phone's processes, which
+    run already, so the file is looked at through its descriptor before a byte of it is used: a regular file of this account that nobody else
+    may read, never through a link, and a pipe keeps nobody waiting. ValueError or OSError, whose words name no content."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+                raise ValueError('the launch secrets must be our own regular file, mode 0600')
+            text = f.read(LAUNCH_SECRETS_BYTES + 1)
+        if len(text) > LAUNCH_SECRETS_BYTES:
+            raise ValueError('the launch secrets are longer than %d bytes' % LAUNCH_SECRETS_BYTES)
+        return json.loads(text)
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def claim_launch_secrets(args, body, launch_secrets, record):
+    """the --secret-env values of the `up` that has claimed this waiting phone, into LAUNCH_SECRETS as it stands: the record's writer and
+    the parking hold that very table. This process writes no core file from here on, and the launcher gives them up before it reads the
+    values (secret_env_file.h): the call filter lets a process set limits for itself only. A claim with secrets whose file is not there
+    ends the launch: never the app without them."""
+    if not body.get('secrets'):
+        return
+    if args.standby_secrets is None:
+        raise RuntimeError('the claim has launch secrets and this phone was started without a folder for them')
+    try:
+        given = read_launch_secrets(args.standby_secrets / 'launch.json')
+    except (OSError, ValueError) as error:   # its words could quote the file
+        raise RuntimeError('the launch secrets of the claim are gone (%s); the app was not started without them'
+                           % type(error).__name__) from None
+    taken = parse_launch_secrets(given)
+    if taken['args'] is not None or not taken['env']:
+        raise RuntimeError('a claim carries --secret-env values only')
+    check_secret_env_names(taken)
+    launch_secrets.update(taken, net_fakes=None)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    record['launch_secrets'] = dict(launch_secrets_summary(given, launch_secrets), core_limit=0)
 
 
 def launch_secrets_summary(body, launch_secrets):
@@ -9018,6 +9073,7 @@ def _generations(S):
             sb['claim_taken_wall'] = round(claim['taken_wall'], 3)
             t_claim = time.monotonic()
             claim_mark = standby_claim_timeline(sb, body, claim['taken_wall'])
+            claim_launch_secrets(args, body, S.get('launch_secrets'), record)
             dev_app, rc_claim = relaunch_app_verify(body, record)   # its receipt and every byte, as `up` checks them
             claim_mark('receipt_verified')
             standby_check_cancelled(control)
@@ -9219,6 +9275,7 @@ def _generations(S):
                 if device is not None:   # lab 2 C55: the device host starts the generation; proc waits for its exit
                     gen_reg_key = device_reg_key(env, dev_app)
                     gen_lines = device_requests(prefix, env, generation, dev_app, dev_registered) + claimed_argument_lines(args, record)
+                    gen_lines += claimed_secret_lines(args, S.get('launch_secrets'))
                     if lsd_keep and generation == 1 and 'unset\tLINUX_DISPLAY_WAIT_READY' not in gen_lines:
                         gen_lines.append('env\tLINUX_DISPLAY_DAEMONS=' + lsd_keep[2])
                     if args.standby_claim:
@@ -9234,6 +9291,8 @@ def _generations(S):
                         bind_lines, why_fresh = standby_bind_lines(gen_lines)
                         if bind_lines is not None and standby_pre.poll() is None:
                             t_bind = time.monotonic()
+                            if (S.get('launch_secrets') or {}).get('env'):
+                                write_child_env(prefix, S['launch_secrets'])
                             claim_mark('bind_sent')
                             with standby_transition(control, claim_bound):
                                 applied, _ = standby_bind_send(device.bind, bind_lines)
@@ -9254,6 +9313,8 @@ def _generations(S):
                         S.pop('standby_pre', None)
                         standby_pre = None
                     if proc is None:
+                        if generation == 1 and args.standby_claim and (S.get('launch_secrets') or {}).get('env'):   # no reset of frames/ comes after this
+                            write_child_env(prefix, S['launch_secrets'])
                         transition = (standby_transition(control, claim_bound)
                                       if generation == 1 and args.standby_claim else contextlib.nullcontext())
                         with transition:
@@ -9964,13 +10025,7 @@ def main(config=DEFAULT_CONFIG):
 
     launch_secrets = {'env': {}, 'args': None, 'redact': [], 'secret_args': {}, 'net_fakes': None}
     if getattr(args, 'launch_secrets', None):   # canon4.26 goal 2: read once, then the file goes
-        try:
-            body = json.loads(args.launch_secrets.read_text())
-        finally:
-            try:
-                args.launch_secrets.unlink()
-            except OSError:
-                pass
+        body = read_launch_secrets(args.launch_secrets)
         launch_secrets = parse_launch_secrets(body)
         record['launch_secrets'] = launch_secrets_summary(body, launch_secrets)
         APP_LIMITS = app_limits_for(APP_LIMITS, launch_secrets)   # metal-16 SEC L3: no core file
@@ -12887,7 +12942,7 @@ def main(config=DEFAULT_CONFIG):
 
             objects = []
             record['display_provider'] = {'kind': 'experimental-software-display-host',
-                                          'sources': {name: sha(provider_sources / name) for name in ['bootstrap_wire.h', 'ca_display_wire.h', 'ca_display_info.h', 'screen_geometry.h', 'spawn_env.h', 'secret_args_file.h']}, 'ui_credit': False,
+                                          'sources': {name: sha(provider_sources / name) for name in ['bootstrap_wire.h', 'ca_display_wire.h', 'ca_display_info.h', 'screen_geometry.h', 'spawn_env.h', 'secret_env_file.h', 'secret_args_file.h']}, 'ui_credit': False,
                                           'simulator_screen_input': 'DisplayHost exports SIMULATOR_MAINSCREEN_WIDTH/HEIGHT/SCALE from its allocated framebuffer before child exec; inherited conflicts refuse. UIKit getters and app window geometry are not replaced.'}
             record['display_provider']['bootstrap_evidence'] = {
                 'raw_request_files_max': args.bootstrap_evidence_files,

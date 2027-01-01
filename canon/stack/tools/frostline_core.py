@@ -5005,10 +5005,16 @@ def _app_args_public(a: argparse.Namespace) -> list[str | _SecretRef]:
     return given
 
 
-def _launch_secrets(a, sid):
+@_cache
+def _secrets_stdin() -> str:
+    """--secrets -: read once, and for all of this `up`: a claim that is refused after it read them goes on as a plain start"""
+    return sys.stdin.read()
+
+
+def _launch_secrets(a, sid, nameless=False):
     """canon4.26 goal 2: --secret-env VAR=NAME / --secret-arg NAME from --secrets (a JSON object; - = stdin). Writes the values
     for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed. The fakes of
-    `net fake` that wait for this start go the same private way."""
+    `net fake` that wait for this start go the same private way. NAMELESS: _PendingSecrets.create's."""
     args_all = _app_args_public(a)
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
@@ -5020,7 +5026,7 @@ def _launch_secrets(a, sid):
     if not getattr(a, 'secrets', None):
         raise Fail('usage', '--secret-env / --secret-arg need --secrets FILE (a JSON object of name -> value; - = stdin)')
     try:
-        raw = sys.stdin.read() if a.secrets == '-' else Path(a.secrets).expanduser().read_text()
+        raw = _secrets_stdin() if a.secrets == '-' else Path(a.secrets).expanduser().read_text()
         table = json.loads(raw)
     except (OSError, ValueError) as error:
         raise Fail('usage', 'cannot read --secrets as a JSON object (%s)' % type(error).__name__)
@@ -5055,11 +5061,11 @@ def _launch_secrets(a, sid):
             body['redact'][str(x)] = value(x)
     if fakes := _net_fakes_text():
         body['net_fakes'] = fakes
-    pending = _private_launch_file(sid, body)
+    pending = _private_launch_file(sid, body, nameless)
     return pending, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(pending)}
 
 
-def _private_launch_file(sid: object, body: Mapping[str, object]) -> '_PendingSecrets':
+def _private_launch_file(sid: object, body: Mapping[str, object], nameless: bool = False) -> '_PendingSecrets':
     """BODY as the launch's private payload, not named yet"""
     SECRETS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SECRETS_DIR, 0o700)
@@ -5069,13 +5075,25 @@ def _private_launch_file(sid: object, body: Mapping[str, object]) -> '_PendingSe
     if folder.is_symlink() or not folder.is_dir():
         raise Fail('launch-failed', 'the launch secrets folder is not a directory')
     path = folder / 'launch.json'
-    pending = _PendingSecrets.create(path)
+    pending = _PendingSecrets.create(path, nameless)
     try:
         pending.write(body)
     except BaseException:
         pending.unlink()
         raise
     return pending
+
+
+def _claim_secrets(a: argparse.Namespace, s: Mapping[str, Any]) -> 'tuple[_PendingSecrets, dict[str, Any]]':
+    """the --secret-env values of an `up` that takes the waiting phone S, as _launch_secrets stages a plain start's: the payload, not named
+    yet, in the folder that the phone's tree was shown at its start, and what its record keeps (names only)"""
+    pending, kept = _launch_secrets(a, s['id'], nameless=True)
+    pending.folder_stays = True   # the phone sees this folder and no later one of its name
+    if _standby_secrets_id(s['id']) != (s.get('standby') or {}).get('secrets_dir'):
+        pending.unlink()
+        raise Fail('unsupported', "--secrets: the standby's folder for them is gone")
+    pending.take_fakes(None)   # a `net fake` of this moment is the next plain start's (_warm_mismatch); it waits on
+    return pending, kept
 
 
 LAUNCH_SECRETS_MAX_AGE_S = 600
@@ -5119,14 +5137,18 @@ class _PendingSecrets:
     def __init__(self, path: os.PathLike[str] | str, fd: int | None, named: bool) -> None:
         self.path, self.fd, self.named = Path(path), fd, named
         self.fakes: str | None = None   # the fakes of `net fake` that are in it
+        self.folder_stays = False
 
     @classmethod
-    def create(cls, path: os.PathLike[str] | str) -> '_PendingSecrets':
+    def create(cls, path: os.PathLike[str] | str, nameless: bool = False) -> '_PendingSecrets':
+        """NAMELESS: for the folder of a phone that waits, whose processes would see a named file before the phone is this `up`'s"""
         path = Path(path)
         try:
             fd = os.open(str(path.parent), os.O_WRONLY | os.O_TMPFILE | os.O_CLOEXEC, 0o600)
             return cls(path, fd, False)
         except (AttributeError, OSError):   # no O_TMPFILE on this file system: the named file, created exclusively
+            if nameless:
+                raise Fail('unsupported', '--secrets: this file system has no files without a name, which a standby needs for them') from None
             fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
             return cls(path, fd, True)
 
@@ -5160,10 +5182,13 @@ class _PendingSecrets:
             # linkat(AT_SYMLINK_FOLLOW) on /proc/self/fd names the unnamed file; a directory fd makes os.link use linkat
             parent = os.open(str(self.path.parent), os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
+                self.named = True   # before the link, so that unlink() takes it also when this process is interrupted here
                 os.link('/proc/self/fd/%d' % self.fd, self.path.name, dst_dir_fd=parent, follow_symlinks=True)
+            except OSError:
+                self.named = False   # there is no file of ours: what lies at the name is somebody else's
+                raise
             finally:
                 os.close(parent)
-            self.named = True
         self.close()
 
     def close(self) -> None:
@@ -5177,7 +5202,7 @@ class _PendingSecrets:
             with contextlib.suppress(OSError):
                 self.path.unlink()
             self.named = False
-        if self.path.parent.parent == SECRETS_DIR:   # its own folder, empty now
+        if self.path.parent.parent == SECRETS_DIR and not self.folder_stays:   # its own folder, empty now
             with contextlib.suppress(OSError):
                 self.path.parent.rmdir()
 
@@ -5453,9 +5478,11 @@ def _warm_cli():
         _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
         _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
         _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
-        _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
+        _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _standby_stop_now=_standby_stop_now, _up_warm=_up_warm,
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given, _net_fakes_waiting=_net_fakes_waiting,
         _app_args_public=_app_args_public, _SecretRef=_SecretRef,
+        SECRETS_DIR=SECRETS_DIR, _claim_secrets=_claim_secrets, _claim_secrets_refused=_claim_secrets_refused,
+        _standby_secrets_drop=_standby_secrets_drop, _standby_secrets_id=_standby_secrets_id,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
         app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_key=app_data_key, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
         show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, shown_for_its_app=shown_for_its_app, metal_refused=metal_refused,
@@ -5476,20 +5503,20 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 
 # the warm-pool module's functions as this CLI calls them (_warm_call binds the CLI)
-(_claim_arguments_refused, _claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
+(_claim_arguments_refused, _claim_bound_check, _claim_secrets_refused, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
  _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_line_why, _pool_lock, _pool_memory, _pool_psi_some10,
  _pool_reclaim_path, _pool_refill, _pool_refill_decision, _pool_refill_once, _pool_request_path, _pool_should_yield, _pool_staged_app,
  _pool_standbys, _pool_up, _pool_wait_gone, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
  _standby_decisions, _standby_expire, _standby_idle_s, _standby_lock, _standby_profile_decisions, _standby_refusal,
- _standby_rules_key, _standby_stop, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
+ _standby_rules_key, _standby_secrets_drop, _standby_secrets_id, _standby_stop, _standby_stop_now, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
  _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest) = (_warm_partial(_warm_call, n) for n in (
-    '_claim_arguments_refused', '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
+    '_claim_arguments_refused', '_claim_bound_check', '_claim_secrets_refused', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
     '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_line_why', '_pool_lock', '_pool_memory',
     '_pool_psi_some10', '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_refill_once', '_pool_request_path',
     '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_gone', '_pool_wait_standby',
     '_pool_withdraw', '_proc_start_wall', '_process_age_s', '_session_bound_end', '_standby_decisions', '_standby_expire',
     '_standby_idle_s', '_standby_lock', '_standby_profile_decisions', '_standby_refusal', '_standby_rules_key',
-    '_standby_stop', '_standby_variant_refused', '_supervise_standby', '_up_warm', '_warm_env_settings', '_warm_given',
+    '_standby_secrets_drop', '_standby_secrets_id', '_standby_stop', '_standby_stop_now', '_standby_variant_refused', '_supervise_standby', '_up_warm', '_warm_env_settings', '_warm_given',
     '_warm_kit_id', '_warm_mismatch', '_warm_pool_args', '_warm_trust_digest'))
 
 

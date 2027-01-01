@@ -1334,6 +1334,7 @@ def publish_session(
                 # lab 3 v197: what a claim must match (_warm_mismatch)
                 "settings": host._warm_env_settings(),
                 "given": getattr(a, "_standby_given", None) or [],
+                "secrets_dir": standby_secrets(host, s["id"]),
             }  # lab 3 v198 (REVIEW-1266 P2-5)
             if getattr(a, "_pool", None):
                 s["standby"]["pool"] = (
@@ -1349,6 +1350,16 @@ def publish_session(
     finally:
         if cpu_fd is not None:
             os.close(cpu_fd)
+
+
+def standby_secrets(host: Host, sid: str) -> list[int] | None:
+    """the empty folder that a waiting phone's tree is shown from its start: the `up` that takes the phone puts its secrets there, once
+    the phone is its own (_claim_secrets). Which folder it is, for the record; None: this phone can take none"""
+    try:
+        (host.SECRETS_DIR / sid).mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return cast("list[int] | None", host._standby_secrets_id(sid))
 
 
 def standby_store(a: argparse.Namespace, host: Host, s: dict[str, Any]) -> str | None:
@@ -1383,6 +1394,7 @@ def start_supervisor(
     env.pop("FROSTLINE_WEBGL_SAVED", None)
     env.pop("FROSTLINE_APP_DATA_STORE", None)
     env.pop("FROSTLINE_LAUNCH_SECRETS", None)
+    env.pop("FROSTLINE_STANDBY_SECRETS", None)
     # REVIEW-1561 P1: named only now, just before the supervisor starts
     launch_secrets_file, fakes = host._publish_launch_secrets(
         staged.launch_secrets_file, sid
@@ -1392,6 +1404,8 @@ def start_supervisor(
         env["FROSTLINE_LAUNCH_SECRETS"] = str(launch_secrets_file)
     if fakes:
         s["net_fakes"] = fakes
+    if (s.get("standby") or {}).get("secrets_dir"):
+        env["FROSTLINE_STANDBY_SECRETS"] = str(host.SECRETS_DIR / sid)
     env.pop("FROSTLINE_GEO_CACHE_DIR", None)
     env.pop("FROSTLINE_DEVICE_DATA", None)
     store = (s.get("app_data") or {}).get("store")

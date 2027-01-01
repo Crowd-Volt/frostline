@@ -49,6 +49,7 @@ HARNESS = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "secret_env_file.h"
 static int channel=3;
 static int linux_display_bind_channel(void){return channel;}
 static void linux_display_bind_channel_close(void){close(channel);channel=-1;}
@@ -61,6 +62,7 @@ int main(int argc,char **argv) {
  printf("%%d\n",rc);
  for(int i=0;i<argc;i++)printf("<%%s>\n",argv[i]);
  const char *early=getenv("LINUX_DISPLAY_JOB_PREWARM"); if(early)printf("early %%s\n",early);
+ const char *file=getenv("FROSTLINE_SECRET_ENV_FILE"); if(file)printf("secrets %%s\n",file);
  return argv[argc]!=NULL;
 }
 """
@@ -79,7 +81,7 @@ def bound(lines, argv=('mldr', '/none', '/sock', '/prefix', '-AppleLanguages', '
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with tempfile.TemporaryDirectory() as d, ours:
         (Path(d) / 't.c').write_text(source.replace('__attribute__((weak_import))', '__attribute__((weak))'))
-        subprocess.run([cc, '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-o', d + '/t', d + '/t.c'], check=True,
+        subprocess.run([cc, '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-I', str(SRC), '-fsanitize=address,undefined', '-o', d + '/t', d + '/t.c'], check=True,
                        capture_output=True, text=True)
         with theirs:
             child = subprocess.Popen([d + '/t', *argv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, pass_fds=(3,),
@@ -111,6 +113,14 @@ class BindRuns(unittest.TestCase):
         answer, rc, said = bound(APP + ['env\tLINUX_DISPLAY_JOB_PREWARM=pasted@0,lsd@+0'])
         self.assertEqual((answer, rc, said[-1]), ('B 3 0', 0, 'arly pasted@0,lsd@+'))   # its first and last letter are cut, as an argument's
         self.assertEqual(bound(APP + ['unset\tLINUX_DISPLAY_JOB_PREWARM'])[:2], ('B 2 1', 24))
+
+    def test_the_file_of_the_secrets_has_one_name(self):
+        name = 'env\tFROSTLINE_SECRET_ENV_FILE='
+        answer, rc, said = bound(APP + [name + '/frames/.fl-child-env'])
+        self.assertEqual((answer, rc, said[-1]), ('B 3 0', 0, 'ecrets /frames/.fl-child-en'))
+        for line in (name + '/frames/other', name, name + '/frames/.fl-child-env2', 'unset\tFROSTLINE_SECRET_ENV_FILE',
+                     'env\tFROSTLINE_SECRET_ARGS_FILE=/frames/.fl-child-args', 'env\tFROSTLINE_CHILD_ENV_KEY=value'):
+            self.assertEqual(bound(APP + [line])[:2], ('B 2 1', 24), line)
 
     def test_a_line_that_is_out_of_order_or_too_much_ends_the_bind(self):
         for lines in (['argv\t6\t-x'], ['argv\t5\t-x', 'argv\t5\t-y'], ['argv\t5\t-x', 'argv\t7\t-y'], ['argv\t3\t/other'], ['argv\t5'],
