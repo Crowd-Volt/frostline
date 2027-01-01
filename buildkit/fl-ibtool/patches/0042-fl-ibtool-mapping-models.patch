@@ -1,0 +1,1845 @@
+fix(buildkit): mapping models keep what was typed, and take parents
+
+A value expression that somebody typed in a mapping model was lost
+without a word: after the migration the property had its old value, or
+none. It is kept now, and so are
+- the condition for the old objects, and the name of another mapping or
+  another path for a relationship
+- the user info, and the order of the mappings
+
+Mapping models whose entities have a parent or uniqueness constraints
+were refused. They compile now, and the kind of each mapping (add,
+remove, copy, transform) follows Xcode's rule.
+
+What is not known in a mapping model is told. A broken one is refused.
+
+diff --git a/sweetpad-cli/src/cli/keyed_archive.rs b/sweetpad-cli/src/cli/keyed_archive.rs
+index 30b7067..7c608e1 100644
+--- a/sweetpad-cli/src/cli/keyed_archive.rs
++++ b/sweetpad-cli/src/cli/keyed_archive.rs
+@@ -323,105 +323,116 @@ fn uint(n: u64, size: usize, out: &mut Vec<u8>) {
+     out.extend_from_slice(&n.to_be_bytes()[8 - size..]);
+ }
+ 
+-#[cfg(test)]
+ pub(crate) mod read {
+-    //! A reader for the binary property lists this module writes, and
+-    //! Xcode's momc, for the tests.
++    //! A reader for binary property lists. Frostline: it also reads the ones inside a mapping
++    //! model, so one that is broken gives nothing.
+ 
+     use super::Plist;
+ 
+-    pub fn parse(data: &[u8]) -> Plist {
+-        assert!(data.starts_with(b"bplist00"), "not a binary plist");
+-        let trailer = &data[data.len() - 32..];
+-        let offset_size = usize::from(trailer[6]);
+-        let ref_size = usize::from(trailer[7]);
+-        let count = be(&trailer[8..16]);
+-        let top = be(&trailer[16..24]);
+-        let table = be(&trailer[24..32]);
+-        let offsets: Vec<usize> = (0..count)
+-            .map(|i| be(&data[table + i * offset_size..table + (i + 1) * offset_size]))
+-            .collect();
+-        object(data, &offsets, ref_size, top)
++    /// Deeper than any archive, whose objects stand side by side.
++    const DEEPEST: usize = 64;
++
++    pub fn parse(data: &[u8]) -> Option<Plist> {
++        if !data.starts_with(b"bplist00") {
++            return None;
++        }
++        let trailer = data.get(data.len().checked_sub(32)?..)?;
++        let (offset_size, size) = (usize::from(trailer[6]), usize::from(trailer[7]));
++        let (count, top, table) = (be(&trailer[8..16])?, be(&trailer[16..24])?, be(&trailer[24..32])?);
++        let offsets = numbers(data, table, count, offset_size)?;
++        File { data, offsets, size }.object(top, 0)
+     }
+ 
+-    fn be(bytes: &[u8]) -> usize {
+-        bytes.iter().fold(0usize, |n, &b| (n << 8) | usize::from(b))
++    fn be(bytes: &[u8]) -> Option<usize> {
++        let number = bytes.iter().try_fold(0u64, |n, &b| Some(n.checked_mul(256)? | u64::from(b)));
++        usize::try_from(number?).ok()
+     }
+ 
+-    fn length(data: &[u8], at: usize) -> (usize, usize) {
+-        let low = usize::from(data[at] & 0xf);
+-        if low < 15 {
+-            return (low, at + 1);
++    fn slice(data: &[u8], start: usize, length: usize) -> Option<&[u8]> {
++        data.get(start..start.checked_add(length)?)
++    }
++
++    fn numbers(data: &[u8], start: usize, count: usize, size: usize) -> Option<Vec<usize>> {
++        let bytes = slice(data, start, count.checked_mul(size)?)?;
++        if size == 0 {
++            return None;
+         }
+-        let size = 1 << (data[at + 1] & 0xf);
+-        (be(&data[at + 2..at + 2 + size]), at + 2 + size)
++        bytes.chunks(size).map(be).collect()
+     }
+ 
+-    fn object(data: &[u8], offsets: &[usize], ref_size: usize, index: usize) -> Plist {
+-        let at = offsets[index];
+-        let marker = data[at];
+-        let refs = |start: usize, n: usize| -> Vec<usize> {
+-            (0..n)
+-                .map(|i| be(&data[start + i * ref_size..start + (i + 1) * ref_size]))
+-                .collect()
+-        };
+-        match marker >> 4 {
+-            0x0 => Plist::Bool(marker == 0x09),
+-            0x1 => {
+-                let size = 1 << (marker & 0xf);
+-                let bytes = &data[at + 1..at + 1 + size];
+-                if size == 8 {
+-                    Plist::Int(i64::from_be_bytes(bytes.try_into().unwrap()))
+-                } else {
+-                    Plist::Int(i64::try_from(be(bytes)).unwrap())
+-                }
+-            }
+-            0x2 if marker & 0xf == 2 => {
+-                Plist::Real32(f32::from_be_bytes(data[at + 1..at + 5].try_into().unwrap()))
+-            }
+-            0x2 | 0x3 => Plist::Real(f64::from_be_bytes(data[at + 1..at + 9].try_into().unwrap())),
+-            0x4 => {
+-                let (n, start) = length(data, at);
+-                Plist::Data(data[start..start + n].to_vec())
+-            }
+-            0x5 => {
+-                let (n, start) = length(data, at);
+-                Plist::String(String::from_utf8(data[start..start + n].to_vec()).unwrap())
+-            }
+-            0x6 => {
+-                let (n, start) = length(data, at);
+-                let units: Vec<u16> = (0..n)
+-                    .map(|i| u16::from_be_bytes([data[start + 2 * i], data[start + 2 * i + 1]]))
+-                    .collect();
+-                Plist::String(String::from_utf16(&units).unwrap())
+-            }
+-            0x8 => Plist::Uid(be(&data[at + 1..at + 2 + usize::from(marker & 0xf)]) as u64),
+-            0xa | 0xc => {
+-                let (n, start) = length(data, at);
+-                Plist::Array(
+-                    refs(start, n)
+-                        .into_iter()
+-                        .map(|i| object(data, offsets, ref_size, i))
+-                        .collect(),
+-                )
++    struct File<'a> {
++        data: &'a [u8],
++        offsets: Vec<usize>,
++        size: usize,
++    }
++
++    impl File<'_> {
++        /// The length of an object at `at`, and where its content starts.
++        fn length(&self, at: usize) -> Option<(usize, usize)> {
++            let low = usize::from(self.data.get(at)? & 0xf);
++            if low < 15 {
++                return Some((low, at + 1));
+             }
+-            0xd => {
+-                let (n, start) = length(data, at);
+-                let keys = refs(start, n);
+-                let values = refs(start + n * ref_size, n);
+-                Plist::Dict(
+-                    keys.into_iter()
+-                        .zip(values)
+-                        .map(|(k, v)| {
+-                            let Plist::String(key) = object(data, offsets, ref_size, k) else {
+-                                panic!("a dictionary key that isn't a string");
+-                            };
+-                            (key, object(data, offsets, ref_size, v))
+-                        })
+-                        .collect(),
+-                )
++            let size = 1 << (self.data.get(at + 1)? & 0x7);
++            Some((be(slice(self.data, at + 2, size)?)?, at + 2 + size))
++        }
++
++        fn object(&self, index: usize, depth: usize) -> Option<Plist> {
++            if depth > DEEPEST {
++                return None;
+             }
+-            kind => panic!("unexpected object kind {kind:#x}"),
++            let at = *self.offsets.get(index)?;
++            let marker = *self.data.get(at)?;
++            let small = usize::from(marker & 0xf);
++            let many = |at, count| {
++                let members = numbers(self.data, at, count, self.size)?;
++                members.into_iter().map(|one| self.object(one, depth + 1)).collect::<Option<Vec<_>>>()
++            };
++            Some(match marker >> 4 {
++                0x0 => Plist::Bool(marker == 0x09),
++                0x1 if small <= 4 => {
++                    // One of 16 bytes has the number in its second half.
++                    let bytes = slice(self.data, at + 1, 1 << small)?;
++                    let bytes = &bytes[bytes.len().saturating_sub(8)..];
++                    let number = bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b));
++                    Plist::Int(number.cast_signed())
++                }
++                0x2 if small == 2 => {
++                    Plist::Real32(f32::from_be_bytes(slice(self.data, at + 1, 4)?.try_into().ok()?))
++                }
++                0x2 | 0x3 => {
++                    Plist::Real(f64::from_be_bytes(slice(self.data, at + 1, 8)?.try_into().ok()?))
++                }
++                0x4 => {
++                    let (length, start) = self.length(at)?;
++                    Plist::Data(slice(self.data, start, length)?.to_vec())
++                }
++                0x5 => {
++                    let (length, start) = self.length(at)?;
++                    Plist::String(String::from_utf8(slice(self.data, start, length)?.to_vec()).ok()?)
++                }
++                0x6 => {
++                    let (length, start) = self.length(at)?;
++                    let bytes = slice(self.data, start, length.checked_mul(2)?)?;
++                    let units = bytes.chunks(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
++                    Plist::String(char::decode_utf16(units).collect::<Result<_, _>>().ok()?)
++                }
++                0x8 => Plist::Uid(be(slice(self.data, at + 1, small + 1)?)? as u64),
++                0xa | 0xc => {
++                    let (count, start) = self.length(at)?;
++                    Plist::Array(many(start, count)?)
++                }
++                0xd => {
++                    let (count, start) = self.length(at)?;
++                    let values = many(start.checked_add(count.checked_mul(self.size)?)?, count)?;
++                    let keys = many(start, count)?.into_iter().map(|key| match key {
++                        Plist::String(key) => Some(key),
++                        _ => None,
++                    });
++                    Plist::Dict(keys.collect::<Option<Vec<_>>>()?.into_iter().zip(values).collect())
++                }
++                _ => return None,
++            })
+         }
+     }
+ }
+@@ -450,7 +461,7 @@ mod tests {
+                 Plist::Array((0..20).map(|_| Plist::Int(3)).collect()),
+             ),
+         ]);
+-        assert_eq!(read::parse(&write(&value)), value);
++        assert_eq!(read::parse(&write(&value)), Some(value));
+     }
+ 
+     #[test]
+@@ -459,7 +470,7 @@ mod tests {
+         let name = archiver.string("Item");
+         assert_eq!(archiver.string("Item"), name);
+         let root = archiver.object(None, &["Thing", "NSObject"], vec![("name", name)]);
+-        let Plist::Dict(top) = read::parse(&archiver.finish(root)) else {
++        let Some(Plist::Dict(top)) = read::parse(&archiver.finish(root)) else {
+             panic!("not a dictionary");
+         };
+         let objects = &top.iter().find(|(k, _)| k == "$objects").unwrap().1;
+diff --git a/sweetpad-cli/src/cli/mapc.rs b/sweetpad-cli/src/cli/mapc.rs
+index 70d6667..77ad3cc 100644
+--- a/sweetpad-cli/src/cli/mapc.rs
++++ b/sweetpad-cli/src/cli/mapc.rs
+@@ -2,15 +2,10 @@
+ //! NSMappingModel keyed archive used by Core Data's migration manager.
+ #![allow(clippy::print_stderr)]
+ 
+-use std::collections::BTreeMap;
+ use std::path::Path;
+ use std::process::ExitCode;
+ 
+-use base64::Engine as _;
+-use sweetpad_lib::pbxproj::Value;
+-use sweetpad_lib::xcscheme::Element;
+-
+-use super::keyed_archive::{ARRAY, Archiver, MUTABLE_ARRAY, NULL, Plist};
++use super::momc::mapping;
+ 
+ #[must_use]
+ pub fn main(args: &[String]) -> ExitCode {
+@@ -25,11 +20,11 @@ pub fn main(args: &[String]) -> ExitCode {
+ }
+ 
+ fn run(args: &[String]) -> Result<(), String> {
+-    let mut paths = Vec::new();
++    let (mut paths, mut quiet) = (Vec::new(), false);
+     let mut args = args.iter();
+     while let Some(arg) = args.next() {
+         match arg.as_str() {
+-            "--mapc-no-warnings" => {}
++            "--mapc-no-warnings" => quiet = true,
+             "--sdkroot" | "--module" => {
+                 args.next()
+                     .ok_or_else(|| format!("'{arg}' takes a value"))?;
+@@ -47,680 +42,12 @@ fn run(args: &[String]) -> Result<(), String> {
+     };
+     let root = sweetpad_lib::xcscheme::parse_file(&source.join("xcmapping.xml"))
+         .map_err(|e| e.to_string())?;
+-    let compiled = compile(&root)?;
++    let (compiled, warnings) = mapping::compile(&root).map_err(|e| format!("{}: {e}", source.display()))?;
++    for warning in warnings.iter().filter(|_| !quiet) {
++        eprintln!("{}: warning: {warning}", source.display());
++    }
+     if let Some(parent) = output.parent() {
+         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+     }
+     std::fs::write(output, compiled).map_err(|e| e.to_string())
+ }
+-
+-fn attribute<'a>(object: &'a Element, name: &str) -> Option<&'a str> {
+-    object
+-        .children_named("attribute")
+-        .find(|a| a.attr("name") == Some(name))
+-        .map(|a| a.text.as_str())
+-}
+-
+-fn relation<'a>(object: &'a Element, name: &str) -> Vec<&'a str> {
+-    object
+-        .children_named("relationship")
+-        .find(|a| a.attr("name") == Some(name))
+-        .and_then(|a| a.attr("idrefs"))
+-        .unwrap_or_default()
+-        .split_whitespace()
+-        .collect()
+-}
+-
+-fn compile(root: &Element) -> Result<Vec<u8>, String> {
+-    let objects: BTreeMap<&str, &Element> = root
+-        .children_named("object")
+-        .filter_map(|o| Some((o.attr("id")?, o)))
+-        .collect();
+-    let model = objects
+-        .values()
+-        .find(|o| o.attr("type") == Some("XDDEVMAPPINGMODEL"))
+-        .ok_or("no mapping model in xcmapping.xml")?;
+-    let snapshots = |name| {
+-        attribute(model, name)
+-            .map(parse_snapshot)
+-            .transpose()
+-            .map(Option::unwrap_or_default)
+-    };
+-    let source = snapshots("sourcemodeldata")?;
+-    let destination = snapshots("destinationmodeldata")?;
+-    let mut a = Archiver::new();
+-    let mut entities = Vec::new();
+-    let mut by_name = Vec::new();
+-    for id in relation(model, "entitymappings") {
+-        let mapping = objects
+-            .get(id)
+-            .ok_or_else(|| format!("missing entity mapping '{id}'"))?;
+-        for name in ["userinfo", "userInfo"] {
+-            if !relation(mapping, name).is_empty() {
+-                return Err("mapping userInfo is not supported yet".into());
+-            }
+-        }
+-        let src = attribute(mapping, "sourcename");
+-        let dst = attribute(mapping, "destinationname");
+-        let policy = attribute(mapping, "migrationpolicyclassname")
+-            .or_else(|| attribute(mapping, "entitymigrationpolicyclassname"))
+-            .filter(|s| !s.is_empty());
+-        let kind = mapping_kind(mapping, &source, &destination)?;
+-        let name = attribute(mapping, "name").map_or_else(
+-            || format!("{}To{}", src.unwrap_or_default(), dst.unwrap_or_default()),
+-            str::to_string,
+-        );
+-        let name_ref = a.string(&name);
+-        let source_name = a.optional_string(src);
+-        let destination_name = a.optional_string(dst);
+-        let source_hash = model_hash(&mut a, src, &source.hashes)?;
+-        let destination_hash = model_hash(&mut a, dst, &destination.hashes)?;
+-        if let Some(expression) = attribute(mapping, "sourceexpression").filter(|e| !e.is_empty()) {
+-            return Err(format!(
+-                "custom source expression is not supported yet: {expression}"
+-            ));
+-        }
+-        let expression = src.map_or(NULL, |name| source_fetch(&mut a, name));
+-        let attributes = property_mappings(
+-            &mut a,
+-            &objects,
+-            mapping,
+-            "attributemappings",
+-            &source,
+-            &destination,
+-        )?;
+-        let relationships = property_mappings(
+-            &mut a,
+-            &objects,
+-            mapping,
+-            "relationshipmappings",
+-            &source,
+-            &destination,
+-        )?;
+-        let policy = a.optional_string(policy);
+-        let entity = a.object(
+-            None,
+-            &["NSEntityMapping", "NSObject"],
+-            vec![
+-                ("NSDestinationEntityName", destination_name),
+-                ("NSSourceEntityName", source_name),
+-                ("NSMappingName", name_ref.clone()),
+-                ("NSDestinationEntityVersionHash", destination_hash),
+-                ("NSUserInfo", NULL),
+-                ("NSSourceEntityVersionHash", source_hash),
+-                ("NSSourceExpression", expression),
+-                ("NSRelationshipMappings", relationships),
+-                ("NSMappingType", Plist::Int(kind)),
+-                ("NSEntityMigrationPolicyClassName", policy),
+-                ("NSAttributeMappings", attributes),
+-            ],
+-        );
+-        entities.push(entity.clone());
+-        by_name.push((name_ref, entity));
+-    }
+-    let entities = a.collection(ARRAY, entities);
+-    let by_name = a.dictionary(true, by_name);
+-    let root = a.object(
+-        None,
+-        &["NSMappingModel", "NSObject"],
+-        vec![
+-            ("NSEntityMappingsByName", by_name),
+-            ("NSEntityMappings", entities),
+-        ],
+-    );
+-    Ok(a.finish(root))
+-}
+-
+-fn model_hash(
+-    a: &mut Archiver,
+-    name: Option<&str>,
+-    hashes: &BTreeMap<String, Vec<u8>>,
+-) -> Result<Plist, String> {
+-    name.map(|n| {
+-        hashes
+-            .get(n)
+-            .map(|h| a.value(Plist::Data(h.clone())))
+-            .ok_or_else(|| format!("model snapshot has no entity '{n}'"))
+-    })
+-    .transpose()
+-    .map(|v| v.unwrap_or(NULL))
+-}
+-
+-fn mapping_kind(
+-    mapping: &Element,
+-    source: &ModelSnapshot,
+-    destination: &ModelSnapshot,
+-) -> Result<i64, String> {
+-    let src = attribute(mapping, "sourcename");
+-    let dst = attribute(mapping, "destinationname");
+-    let policy = attribute(mapping, "migrationpolicyclassname")
+-        .or_else(|| attribute(mapping, "entitymigrationpolicyclassname"))
+-        .filter(|s| !s.is_empty());
+-    let kind = match attribute(mapping, "mappingtypename").unwrap_or("Undefined") {
+-        "Undefined" if policy.is_some() => 1,
+-        "Undefined"
+-            if src.zip(dst).is_some_and(|(src, dst)| {
+-                source
+-                    .attribute_shapes
+-                    .get(src)
+-                    .is_some_and(|shape| destination.attribute_shapes.get(dst) == Some(shape))
+-            }) =>
+-        {
+-            4
+-        }
+-        "Undefined" | "Transform" => 5,
+-        other => return Err(format!("unsupported entity mapping kind '{other}'")),
+-    };
+-    Ok(kind)
+-}
+-
+-fn property_mappings(
+-    a: &mut Archiver,
+-    objects: &BTreeMap<&str, &Element>,
+-    mapping: &Element,
+-    relationship: &str,
+-    source: &ModelSnapshot,
+-    destination: &ModelSnapshot,
+-) -> Result<Plist, String> {
+-    let mut out = Vec::new();
+-    let mut properties = relation(mapping, relationship)
+-        .into_iter()
+-        .map(|id| {
+-            objects
+-                .get(id)
+-                .copied()
+-                .ok_or_else(|| format!("missing property mapping '{id}'"))
+-        })
+-        .collect::<Result<Vec<_>, _>>()?;
+-    properties.sort_by_key(|p| attribute(p, "name").unwrap_or_default());
+-    for p in properties {
+-        let name = attribute(p, "name").ok_or("property mapping has no name")?;
+-        let explicit = attribute(p, "valueexpression").filter(|e| !e.is_empty());
+-        let expression = explicit
+-            .filter(|e| !e.is_empty())
+-            .map_or_else(|| format!("$source.{name}"), str::to_string);
+-        if attribute(p, "valueexpression").is_none()
+-            && attribute(mapping, "autogenerateexpression") != Some("1")
+-        {
+-            return Err(format!(
+-                "property '{name}' has no automatic or explicit mapping expression"
+-            ));
+-        }
+-        let Some(path) = expression.strip_prefix("$source.") else {
+-            return Err(format!("unsupported mapping expression '{expression}'"));
+-        };
+-        let property = attribute(mapping, "sourcename")
+-            .and_then(|entity| source.properties.get(entity))
+-            .and_then(|p| p.get(name));
+-        let value = if explicit.is_none() && property.is_none() {
+-            NULL
+-        } else if explicit.is_none() && relationship == "relationshipmappings" {
+-            let source_entity = property
+-                .and_then(Option::as_deref)
+-                .ok_or("source relationship has no destination")?;
+-            let destination_entity = attribute(mapping, "destinationname")
+-                .and_then(|entity| destination.properties.get(entity))
+-                .and_then(|p| p.get(name))
+-                .and_then(Option::as_deref)
+-                .ok_or("destination relationship has no destination")?;
+-            let candidates: Vec<_> = objects
+-                .values()
+-                .filter(|m| {
+-                    m.attr("type") == Some("XDDEVENTITYMAPPING")
+-                        && attribute(m, "sourcename") == Some(source_entity)
+-                        && attribute(m, "destinationname") == Some(destination_entity)
+-                })
+-                .collect();
+-            if candidates.len() != 1 {
+-                return Err(format!(
+-                    "relationship '{name}' needs one mapping from {source_entity} to {destination_entity}"
+-                ));
+-            }
+-            let target = attribute(candidates[0], "name").map_or_else(
+-                || format!("{source_entity}To{destination_entity}"),
+-                str::to_string,
+-            );
+-            relationship_expression(a, &target, path)
+-        } else {
+-            key_path(a, "source", path)
+-        };
+-        let name = a.string(name);
+-        out.push(a.object(
+-            None,
+-            &["NSPropertyMapping", "NSObject"],
+-            vec![
+-                ("NSValueExpression", value),
+-                ("NSUserInfo", NULL),
+-                ("NSPropertyTransforms", NULL),
+-                ("NSDestinationPropertyName", name),
+-            ],
+-        ));
+-    }
+-    Ok(a.collection(ARRAY, out))
+-}
+-
+-fn relationship_expression(a: &mut Archiver, mapping: &str, path: &str) -> Plist {
+-    let manager = variable(a, "manager");
+-    let mapping = constant(a, mapping);
+-    let source = key_path(a, "source", path);
+-    let arguments = a.collection(MUTABLE_ARRAY, vec![mapping, source]);
+-    let selector = a.string("destinationInstancesForEntityMappingNamed:sourceInstances:");
+-    a.object(
+-        None,
+-        &["NSFunctionExpression", "NSExpression", "NSObject"],
+-        vec![
+-            ("NSOperand", manager),
+-            ("NSSelectorName", selector),
+-            ("NSExpressionType", Plist::Int(4)),
+-            ("NSArguments", arguments),
+-        ],
+-    )
+-}
+-
+-fn variable(a: &mut Archiver, name: &str) -> Plist {
+-    let name = a.string(name);
+-    a.object(
+-        None,
+-        &["NSVariableExpression", "NSExpression", "NSObject"],
+-        vec![("NSVariable", name), ("NSExpressionType", Plist::Int(2))],
+-    )
+-}
+-
+-fn constant(a: &mut Archiver, value: &str) -> Plist {
+-    let value = a.string(value);
+-    a.object(
+-        None,
+-        &["NSConstantValueExpression", "NSExpression", "NSObject"],
+-        vec![
+-            ("NSConstantValue", value),
+-            ("NSExpressionType", Plist::Int(0)),
+-        ],
+-    )
+-}
+-
+-fn key_path(a: &mut Archiver, owner: &str, path: &str) -> Plist {
+-    let owner = variable(a, owner);
+-    let path = a.string(path);
+-    let path = a.object(
+-        None,
+-        &["NSKeyPathSpecifierExpression", "NSExpression", "NSObject"],
+-        vec![("NSExpressionType", Plist::Int(10)), ("NSKeyPath", path)],
+-    );
+-    let arguments = a.collection(MUTABLE_ARRAY, vec![path]);
+-    let selector = a.string("valueForKeyPath:");
+-    a.object(
+-        None,
+-        &[
+-            "NSKeyPathExpression",
+-            "NSFunctionExpression",
+-            "NSExpression",
+-            "NSObject",
+-        ],
+-        vec![
+-            ("NSOperand", owner),
+-            ("NSSelectorName", selector),
+-            ("NSExpressionType", Plist::Int(4)),
+-            ("NSArguments", arguments),
+-        ],
+-    )
+-}
+-
+-fn source_fetch(a: &mut Archiver, name: &str) -> Plist {
+-    let owner = variable(a, "manager");
+-    let entity = constant(a, name);
+-    let predicate = constant(a, "TRUEPREDICATE");
+-    let arguments = a.collection(ARRAY, vec![entity, predicate]);
+-    let selector = a.string("fetchRequestForSourceEntityNamed:predicateString:");
+-    let request = a.object(
+-        None,
+-        &["NSFunctionExpression", "NSExpression", "NSObject"],
+-        vec![
+-            ("NSOperand", owner),
+-            ("NSSelectorName", selector),
+-            ("NSExpressionType", Plist::Int(4)),
+-            ("NSArguments", arguments),
+-        ],
+-    );
+-    let context = key_path(a, "manager", "sourceContext");
+-    a.object(
+-        None,
+-        &["NSFetchRequestExpression", "NSExpression", "NSObject"],
+-        vec![
+-            ("NSMOCExpression", context),
+-            ("NSCountOnlyFlag", Plist::Bool(false)),
+-            ("NSExpressionType", Plist::Int(50)),
+-            ("NSFRExpression", request),
+-        ],
+-    )
+-}
+-
+-struct Snapshot {
+-    objects: Vec<Value>,
+-}
+-
+-impl Snapshot {
+-    fn field<'a>(object: &'a Value, name: &str) -> Option<&'a Value> {
+-        object.as_dict()?.get(name)
+-    }
+-    fn reference<'a>(&'a self, value: &Value) -> Option<&'a Value> {
+-        self.objects.get(value.as_str()?.parse::<usize>().ok()?)
+-    }
+-    fn text<'a>(&'a self, object: &Value, name: &str) -> Option<&'a str> {
+-        self.reference(Snapshot::field(object, name)?)?
+-            .as_str()
+-            .filter(|s| *s != "$null")
+-    }
+-    fn dictionary<'a>(&'a self, value: &Value) -> Vec<(&'a str, &'a Value)> {
+-        let Some(object) = self.reference(value) else {
+-            return Vec::new();
+-        };
+-        let keys = Snapshot::field(object, "NS.keys")
+-            .and_then(Value::as_array)
+-            .unwrap_or_default();
+-        let values = Snapshot::field(object, "NS.objects")
+-            .and_then(Value::as_array)
+-            .unwrap_or_default();
+-        keys.iter()
+-            .zip(values)
+-            .filter_map(|(k, v)| Some((self.reference(k)?.as_str()?, self.reference(v)?)))
+-            .collect()
+-    }
+-    fn defaults<'a>(&'a self, object: &Value) -> BTreeMap<&'a str, &'a Value> {
+-        let mut result = BTreeMap::new();
+-        if let Some(stereotypes) = Snapshot::field(object, "XDBucketForStereotypesstorage") {
+-            for (_, stereotype) in self.dictionary(stereotypes) {
+-                if let Some(properties) =
+-                    Snapshot::field(stereotype, "XDBucketForOwnedAttributesstorage")
+-                {
+-                    for (name, property) in self.dictionary(properties) {
+-                        if let Some(value) =
+-                            Snapshot::field(property, "_default").and_then(|v| self.reference(v))
+-                        {
+-                            result.insert(name, value);
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-        result
+-    }
+-
+-    fn properties(&self, object: &Value) -> BTreeMap<String, String> {
+-        self.defaults(object)
+-            .into_iter()
+-            .filter_map(|(name, value)| {
+-                Some((
+-                    name.to_string(),
+-                    value.as_str().filter(|s| *s != "$null")?.to_string(),
+-                ))
+-            })
+-            .collect()
+-    }
+-
+-    fn collection_is_empty(value: &Value) -> bool {
+-        Snapshot::field(value, "NS.objects")
+-            .and_then(Value::as_array)
+-            .is_some_and(<[Value]>::is_empty)
+-    }
+-}
+-
+-#[derive(Default)]
+-struct ModelSnapshot {
+-    hashes: BTreeMap<String, Vec<u8>>,
+-    properties: BTreeMap<String, BTreeMap<String, Option<String>>>,
+-    attribute_shapes: BTreeMap<String, Vec<Element>>,
+-}
+-
+-fn parse_snapshot(encoded: &str) -> Result<ModelSnapshot, String> {
+-    let encoded: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+-    let bytes = base64::engine::general_purpose::STANDARD
+-        .decode(encoded)
+-        .map_err(|e| e.to_string())?;
+-    let archive = sweetpad_lib::bplist::parse(&bytes).map_err(|e| e.to_string())?;
+-    let objects = archive
+-        .as_dict()
+-        .and_then(|d| d.get("$objects"))
+-        .and_then(Value::as_array)
+-        .ok_or("model snapshot has no objects")?;
+-    let snapshot = Snapshot {
+-        objects: objects.to_vec(),
+-    };
+-    let mut model = Element {
+-        name: "model".into(),
+-        attributes: Vec::new(),
+-        children: Vec::new(),
+-        text: String::new(),
+-    };
+-    for object in &snapshot.objects {
+-        let class = Snapshot::field(object, "$class")
+-            .and_then(|v| snapshot.reference(v))
+-            .and_then(|c| Snapshot::field(c, "$classname"))
+-            .and_then(Value::as_str);
+-        if class != Some("XDPMEntity") {
+-            continue;
+-        }
+-        model.children.push(snapshot_entity(&snapshot, object)?);
+-    }
+-    let properties = model
+-        .children
+-        .iter()
+-        .map(|entity| {
+-            let properties = entity
+-                .children
+-                .iter()
+-                .filter_map(|property| {
+-                    Some((
+-                        property.attr("name")?.to_string(),
+-                        property.attr("destinationEntity").map(str::to_string),
+-                    ))
+-                })
+-                .collect();
+-            (
+-                entity.attr("name").unwrap_or_default().to_string(),
+-                properties,
+-            )
+-        })
+-        .collect();
+-    let attribute_shapes = model
+-        .children
+-        .iter()
+-        .map(|entity| {
+-            let mut attributes: Vec<_> = entity
+-                .children
+-                .iter()
+-                .filter(|p| p.name == "attribute")
+-                .cloned()
+-                .collect();
+-            attributes.sort_by(|a, b| a.attr("name").cmp(&b.attr("name")));
+-            (
+-                entity.attr("name").unwrap_or_default().to_string(),
+-                attributes,
+-            )
+-        })
+-        .collect();
+-    super::momc::entity_version_hashes(&model).map(|hashes| ModelSnapshot {
+-        hashes: hashes
+-            .into_iter()
+-            .map(|(name, hash)| (name, hash.to_vec()))
+-            .collect(),
+-        properties,
+-        attribute_shapes,
+-    })
+-}
+-
+-fn snapshot_entity(snapshot: &Snapshot, object: &Value) -> Result<Element, String> {
+-    let name = snapshot
+-        .text(object, "_name")
+-        .ok_or("snapshot entity has no name")?;
+-    if let Some(parents) = Snapshot::field(object, "XDBucketForGeneralizationsstorage")
+-        .and_then(|v| snapshot.reference(v))
+-        && !Snapshot::collection_is_empty(parents)
+-    {
+-        return Err(format!(
+-            "mapping snapshots with entity inheritance are not supported yet: {name}"
+-        ));
+-    }
+-    if let Some(constraints) = snapshot.defaults(object).get("XDPMUniquenessConstraints")
+-        && !Snapshot::collection_is_empty(constraints)
+-    {
+-        return Err(format!(
+-            "mapping snapshots with uniqueness constraints are not supported yet: {name}"
+-        ));
+-    }
+-    let properties = snapshot.properties(object);
+-    let mut entity = Element {
+-        name: "entity".into(),
+-        attributes: vec![("name".into(), name.into())],
+-        children: Vec::new(),
+-        text: String::new(),
+-    };
+-    for (key, xml) in [
+-        ("XD_PSK_isAbstract", "isAbstract"),
+-        ("XD_PSK_versionHashModifier", "versionHashModifier"),
+-    ] {
+-        if let Some(value) = properties.get(key) {
+-            entity.attributes.push((xml.into(), value.clone()));
+-        }
+-    }
+-    if let Some(attributes) = Snapshot::field(object, "XDBucketForOwnedAttributesstorage") {
+-        for (name, value) in snapshot.dictionary(attributes) {
+-            if Snapshot::field(value, "$class")
+-                .and_then(|v| snapshot.reference(v))
+-                .and_then(|v| Snapshot::field(v, "$classname"))
+-                .and_then(Value::as_str)
+-                == Some("XDPMRelationship")
+-            {
+-                entity
+-                    .children
+-                    .push(snapshot_relationship(snapshot, name, value)?);
+-                continue;
+-            }
+-            let properties = snapshot.properties(value);
+-            let kind = properties.get("XD_PAttK_attributeType").ok_or_else(|| {
+-                format!("snapshot property '{name}' is not a supported attribute")
+-            })?;
+-            let kind = match kind.as_str() {
+-                "100" => "Integer 16",
+-                "200" => "Integer 32",
+-                "300" => "Integer 64",
+-                "400" => "Decimal",
+-                "500" => "Double",
+-                "600" => "Float",
+-                "700" => "String",
+-                "800" => "Boolean",
+-                "900" => "Date",
+-                "1000" => "Binary",
+-                "1100" => "UUID",
+-                "1200" => "URI",
+-                "1800" => "Transformable",
+-                "2000" => "ObjectID",
+-                _ => return Err(format!("unsupported snapshot attribute type '{kind}'")),
+-            };
+-            let mut attribute = Element {
+-                name: "attribute".into(),
+-                attributes: vec![
+-                    ("name".into(), name.into()),
+-                    ("attributeType".into(), kind.into()),
+-                ],
+-                children: Vec::new(),
+-                text: String::new(),
+-            };
+-            for (key, xml) in [
+-                ("XD_PPSK_isOptional", "optional"),
+-                ("XD_PPSK_isTransient", "transient"),
+-                ("XD_PPSK_versionHashModifier", "versionHashModifier"),
+-                (
+-                    "XD_PAttK_allowsExternalBinaryDataStorage",
+-                    "allowsExternalBinaryDataStorage",
+-                ),
+-                (
+-                    "XD_PAttK_preservesValueInHistoryOnDeletion",
+-                    "preserveAfterDeletion",
+-                ),
+-            ] {
+-                if let Some(value) = properties.get(key) {
+-                    attribute.attributes.push((xml.into(), value.clone()));
+-                }
+-            }
+-            entity.children.push(attribute);
+-        }
+-    }
+-    Ok(entity)
+-}
+-
+-fn snapshot_relationship(
+-    snapshot: &Snapshot,
+-    name: &str,
+-    object: &Value,
+-) -> Result<Element, String> {
+-    let defaults = snapshot.defaults(object);
+-    let mut relationship = Element {
+-        name: "relationship".into(),
+-        attributes: vec![("name".into(), name.into())],
+-        children: Vec::new(),
+-        text: String::new(),
+-    };
+-    for (key, xml) in [
+-        ("XD_PPSK_isOptional", "optional"),
+-        ("XD_PPSK_isTransient", "transient"),
+-        ("XD_PPSK_versionHashModifier", "versionHashModifier"),
+-        ("XD_PRK_isToMany", "toMany"),
+-        ("XD_PRK_ordered", "ordered"),
+-        ("XD_PRK_minCount", "minCount"),
+-        ("XD_PRK_maxCount", "maxCount"),
+-    ] {
+-        if let Some(value) = defaults
+-            .get(key)
+-            .and_then(|v| v.as_str())
+-            .filter(|s| *s != "$null")
+-        {
+-            relationship.attributes.push((xml.into(), value.into()));
+-        }
+-    }
+-    for (key, xml) in [
+-        ("XD_PRK_destination", "destinationEntity"),
+-        ("XD_PRK_inverseRelationship", "inverseName"),
+-    ] {
+-        if let Some(value) = defaults.get(key) {
+-            let name = snapshot
+-                .text(value, "_name")
+-                .ok_or_else(|| format!("relationship '{name}' has no {xml}"))?;
+-            relationship.attributes.push((xml.into(), name.into()));
+-        }
+-    }
+-    Ok(relationship)
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    #[test]
+-    fn the_mapping_archive_matches_xcodes_capture() {
+-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/mapc");
+-        for name in ["Users", "Relationships"] {
+-            let root = sweetpad_lib::xcscheme::parse_file(
+-                &dir.join(format!("{name}.xcmappingmodel/xcmapping.xml")),
+-            )
+-            .unwrap();
+-            let got = compile(&root).unwrap();
+-            let want = std::fs::read(dir.join(format!("{name}.cdm"))).unwrap();
+-            let got = super::super::momc::tests::canonical(&got);
+-            let want = super::super::momc::tests::canonical(&want);
+-            let difference = got
+-                .lines()
+-                .zip(want.lines())
+-                .enumerate()
+-                .find(|(_, (a, b))| a != b);
+-            assert!(
+-                got == want,
+-                "{name}: first difference {difference:?}; line counts {} vs {}",
+-                got.lines().count(),
+-                want.lines().count()
+-            );
+-        }
+-    }
+-    #[test]
+-    fn invalid_snapshot_data_is_an_error() {
+-        assert!(parse_snapshot("bad base64").is_err());
+-    }
+-}
+diff --git a/sweetpad-cli/src/cli/momc/compile.rs b/sweetpad-cli/src/cli/momc/compile.rs
+index 22a4816..4842177 100644
+--- a/sweetpad-cli/src/cli/momc/compile.rs
++++ b/sweetpad-cli/src/cli/momc/compile.rs
+@@ -1229,7 +1229,7 @@ pub(super) fn checksum(hashes: &[(String, [u8; 32])]) -> String {
+ /// the hashes of the properties it stores, its own and inherited, in name
+ /// order, its version hash modifier, and its own uniqueness constraints:
+ /// each one's properties joined with dots, in sorted order.
+-fn entity_hash(model: &Model, entity: &Entity) -> [u8; 32] {
++pub(super) fn entity_hash(model: &Model, entity: &Entity) -> [u8; 32] {
+     let mut out = entity.name.as_bytes().to_vec();
+     out.push(u8::from(entity.is_abstract));
+     let lineage: Vec<&Entity> = std::iter::once(entity)
+diff --git a/sweetpad-cli/src/cli/momc/mapping.rs b/sweetpad-cli/src/cli/momc/mapping.rs
+new file mode 100644
+index 0000000..4a42c4a
+--- /dev/null
++++ b/sweetpad-cli/src/cli/momc/mapping.rs
+@@ -0,0 +1,469 @@
++//! Frostline: a mapping model, which says how a store moves from one version of a data
++//! model to another one. Core Data does most of it while the app runs; what is decided
++//! here is what happens to each entity, and the expression that gives each property its
++//! new value. The rules are those of `mapping.rs` in Paron
++//! (<https://github.com/matinzd/paron>), Copyright (c) 2026 Matin Zadeh Dolatabad, MIT;
++//! the code is written anew.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use sweetpad_lib::xcscheme::Element;
++
++use super::compile::entity_hash;
++use super::model::{self, Attribute, Entity, Model, Property, Relationship};
++use super::names::editor_order;
++use super::parts::Part;
++use super::predicate::expression;
++use crate::cli::keyed_archive::{ARRAY, Archiver, Class, MUTABLE_ARRAY, NULL, Plist};
++
++const FUNCTION: Class = &["NSFunctionExpression", "NSExpression", "NSObject"];
++const KEY_PATH: Class =
++    &["NSKeyPathExpression", "NSFunctionExpression", "NSExpression", "NSObject"];
++
++/// Words that have a meaning of their own in a condition, so none of them is a name in the text
++/// of a path.
++const WORDS: &str = " ALL AND ANY ANYKEY BEGINSWITH BETWEEN CAST CONTAINS ENDSWITH FALSE \
++    FALSEPREDICATE FETCH FIRST FUNCTION IN LAST LIKE MATCHES NIL NO NONE NOT NULL OR SELF SIZE \
++    SOME SUBQUERY TERNARY TRUE TRUEPREDICATE YES ";
++
++/// The settings that are read here, or that say nothing.
++const KNOWN: &str = " autogenerateexpression destinationmodeldata destinationmodelpath \
++    destinationname entitymigrationpolicyclassname mappingnumber mappingtypename \
++    migrationpolicyclassname name sourcefilterpredicatestring sourcekeypath sourcemappingname \
++    sourcemodeldata sourcemodelpath sourcename userinfodata valueexpression valueexpressiondata ";
++
++type Objects<'a> = BTreeMap<&'a str, &'a Element>;
++
++fn get<'a>(object: &'a Element, name: &str) -> Option<&'a str> {
++    let mut settings = object.children_named("attribute");
++    settings.find(|one| one.attr("name") == Some(name)).map(|one| one.text.as_str())
++}
++
++fn others<'a>(
++    objects: &Objects<'a>,
++    object: &Element,
++    name: &str,
++) -> Result<Vec<&'a Element>, String> {
++    let found = object.children_named("relationship").find(|one| one.attr("name") == Some(name));
++    let ids = found.and_then(|one| one.attr("idrefs")).unwrap_or_default().split_whitespace();
++    ids.map(|id| objects.get(id).copied().ok_or_else(|| format!("there is no object {id}")))
++        .collect()
++}
++
++/// Whether Xcode makes the expression of an entity or of a relationship.
++fn automatic(object: &Element) -> bool {
++    get(object, "autogenerateexpression") == Some("1")
++}
++
++/// What becomes of the objects of one entity.
++struct Move<'a> {
++    object: &'a Element,
++    name: String,
++    source: Option<&'a str>,
++    destination: Option<&'a str>,
++}
++
++struct Mapping<'a> {
++    objects: Objects<'a>,
++    moves: Vec<Move<'a>>,
++    source: Model,
++    destination: Model,
++}
++
++/// The mapping model in `root` as a `.cdm` file, and what is to be said about it.
++pub(crate) fn compile(root: &Element) -> Result<(Vec<u8>, Vec<String>), String> {
++    let mut warnings = BTreeSet::new();
++    let objects: Objects = root
++        .children_named("object")
++        .filter_map(|object| Some((object.attr("id")?, object)))
++        .collect();
++    for object in objects.values() {
++        for setting in object.children_named("attribute").filter(|one| !one.text.is_empty()) {
++            let name = setting.attr("name").unwrap_or_default();
++            if !KNOWN.contains(&format!(" {name} ")) {
++                let kind = object.attr("type").unwrap_or_default();
++                warnings.insert(format!("the setting {name} of a {kind} is not known here"));
++            }
++        }
++    }
++    let mut kinds = objects.values();
++    let top = *kinds
++        .find(|one| one.attr("type") == Some("XDDEVMAPPINGMODEL"))
++        .ok_or("the document has no mapping model")?;
++    let mut version = |name: &str| {
++        let text = get(top, name).ok_or_else(|| format!("the document has no {name}"))?;
++        let (model, said) = Part::read(text)
++            .and_then(|part| part.model())
++            .map_err(|why| format!("{name}: {why}"))?;
++        warnings.extend(said);
++        model::parse(&model).map_err(|why| format!("{name}: {why}"))
++    };
++    let (source, destination) = (version("sourcemodeldata")?, version("destinationmodeldata")?);
++    let mut moves = others(&objects, top, "entitymappings")?;
++    moves.sort_by_key(|one| {
++        let number = get(one, "mappingnumber").and_then(|number| number.trim().parse::<i64>().ok());
++        number.unwrap_or(0)
++    });
++    let moves = moves.into_iter().map(|object| {
++        let (source, destination) = (get(object, "sourcename"), get(object, "destinationname"));
++        let name = match (get(object, "name"), source, destination) {
++            (Some(name), ..) => name.to_string(),
++            (None, Some(source), Some(destination)) => format!("{source}To{destination}"),
++            (None, one, other) => one.or(other).ok_or("a mapping has no entity")?.to_string(),
++        };
++        Ok(Move { object, name, source, destination })
++    });
++    let moves = moves.collect::<Result<Vec<_>, String>>()?;
++    let mut seen = BTreeSet::new();
++    if let Some(twice) = moves.iter().find(|one| !seen.insert(&one.name)) {
++        return Err(format!("two mappings have the name {}", twice.name));
++    }
++    let data = Mapping { objects, moves, source, destination }.write()?;
++    Ok((data, warnings.into_iter().collect()))
++}
++
++/// The entity and the ones above it, nearest first.
++fn lineage<'a>(model: &'a Model, entity: &'a Entity) -> impl Iterator<Item = &'a Entity> {
++    std::iter::once(entity).chain(model.ancestors(entity))
++}
++
++enum Kind<'a> {
++    Attribute(&'a Attribute),
++    Relationship(&'a Relationship),
++}
++
++impl<'a> Kind<'a> {
++    fn property(&self) -> &'a Property {
++        match self {
++            Kind::Attribute(one) => &one.property,
++            Kind::Relationship(one) => &one.property,
++        }
++    }
++}
++
++/// The properties that the entity has or inherits.
++fn properties<'a>(model: &'a Model, entity: &'a Entity) -> impl Iterator<Item = Kind<'a>> {
++    lineage(model, entity).flat_map(|one| {
++        let attributes = one.attributes.iter().map(Kind::Attribute);
++        attributes.chain(one.relationships.iter().map(Kind::Relationship))
++    })
++}
++
++fn property<'a>(model: &'a Model, entity: Option<&'a Entity>, name: &str) -> Option<Kind<'a>> {
++    properties(model, entity?).find(|one| one.property().name == name)
++}
++
++fn relationship<'a>(
++    model: &'a Model,
++    entity: Option<&'a Entity>,
++    name: &str,
++) -> Option<&'a Relationship> {
++    match property(model, entity, name)? {
++        Kind::Relationship(found) => Some(found),
++        Kind::Attribute(_) => None,
++    }
++}
++
++/// Whether the objects of an entity must be made again. Otherwise they are copied, and that is
++/// also so for new properties and for changes that a store does not have.
++fn changed(from: (&Model, &Entity), to: (&Model, &Entity)) -> bool {
++    // A new modifier alone changes nothing, but one that was there must stay.
++    let loses = |old: &Option<String>, new: &Option<String>| old.is_some() && old != new;
++    // Neither does a new parent, but the ones that were there must stay.
++    let old: Vec<&Entity> = lineage(from.0, from.1).collect();
++    let new: Vec<&Entity> = lineage(to.0, to.1).collect();
++    if old.len() > new.len() {
++        return true;
++    }
++    let other_family = old.iter().zip(&new).any(|(old, new)| {
++        old.name != new.name
++            || old.is_abstract != new.is_abstract
++            || loses(&old.version_hash_modifier, &new.version_hash_modifier)
++    });
++    other_family
++        || properties(from.0, from.1).any(|old| {
++            let was = old.property();
++            let Some(new) = property(to.0, Some(to.1), &was.name) else {
++                return !was.transient;
++            };
++            let is = new.property();
++            let same = match (&old, &new) {
++                (Kind::Attribute(old), Kind::Attribute(new)) => {
++                    old.kind == new.kind && old.external_storage == new.external_storage
++                }
++                (Kind::Relationship(old), Kind::Relationship(new)) => {
++                    old.destination == new.destination
++                        && (old.inverse.is_none() || old.inverse == new.inverse)
++                }
++                _ => false,
++            };
++            !was.transient
++                && (is.transient
++                    || was.optional != is.optional
++                    || loses(&was.version_hash_modifier, &is.version_hash_modifier)
++                    || !same)
++        })
++}
++
++/// The names after `$source` in the text of a path.
++fn keys(path: &str) -> Option<Vec<&str>> {
++    let mut keys = path.trim().split('.');
++    let plain = |key: &&str| {
++        let name = key.strip_prefix('@').unwrap_or(key);
++        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
++            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
++            && !WORDS.contains(&format!(" {} ", key.to_ascii_uppercase()))
++    };
++    (keys.next() == Some("$source") && keys.clone().all(|key| plain(&key))).then(|| keys.collect())
++}
++
++impl Mapping<'_> {
++    fn write(&self) -> Result<Vec<u8>, String> {
++        let mut a = Archiver::new();
++        let (mut all, mut by_name) = (Vec::new(), Vec::new());
++        for one in &self.moves {
++            let made = self.write_move(&mut a, one);
++            let made = made.map_err(|why| format!("{}: {why}", one.name))?;
++            all.push(made.clone());
++            by_name.push((a.string(&one.name), made));
++        }
++        let all = a.collection(ARRAY, all);
++        let by_name = a.dictionary(true, by_name);
++        let fields = vec![("NSEntityMappingsByName", by_name), ("NSEntityMappings", all)];
++        let root = a.object(None, &["NSMappingModel", "NSObject"], fields);
++        Ok(a.finish(root))
++    }
++
++    /// The number of `NSEntityMappingType`.
++    fn kind(&self, policy: bool, source: Option<&Entity>, destination: Option<&Entity>) -> i64 {
++        match (source, destination) {
++            _ if policy => 1,
++            (None, _) => 2,
++            (_, None) => 3,
++            (Some(source), Some(destination)) => {
++                4 + i64::from(changed((&self.source, source), (&self.destination, destination)))
++            }
++        }
++    }
++
++    fn write_move(&self, a: &mut Archiver, one: &Move) -> Result<Plist, String> {
++        let object = one.object;
++        let source = one.source.and_then(|name| self.source.entity(name));
++        let destination = one.destination.and_then(|name| self.destination.entity(name));
++        let mut lists = Vec::new();
++        for list in ["attributemappings", "relationshipmappings"] {
++            let mut properties = others(&self.objects, object, list)?;
++            properties.sort_by_cached_key(|one| editor_order(get(one, "name").unwrap_or_default()));
++            let mut made = Vec::new();
++            for property in properties {
++                let name = get(property, "name").ok_or("the mapping of a property has no name")?;
++                let value = self.value(a, property, name, source, destination);
++                let value = value.map_err(|why| format!("{name}: {why}"))?;
++                let name = a.string(name);
++                let fields = vec![
++                    ("NSValueExpression", value),
++                    ("NSUserInfo", NULL),
++                    ("NSPropertyTransforms", NULL),
++                    ("NSDestinationPropertyName", name),
++                ];
++                made.push(a.object(None, &["NSPropertyMapping", "NSObject"], fields));
++            }
++            lists.push(a.collection(ARRAY, made));
++        }
++        let [attributes, relationships] = <[Plist; 2]>::try_from(lists).unwrap_or([NULL, NULL]);
++        let mut hash = |model: &Model, entity: Option<&Entity>| {
++            entity.map_or(NULL, |one| a.value(Plist::Data(entity_hash(model, one).to_vec())))
++        };
++        let source_hash = hash(&self.source, source);
++        let destination_hash = hash(&self.destination, destination);
++        let user_info = match get(object, "userinfodata") {
++            Some(text) => {
++                let texts = Part::read(text).and_then(|part| part.texts());
++                let texts = texts.map_err(|why| format!("its user info: {why}"))?;
++                let texts = texts.iter().map(|(key, text)| (a.string(key), a.string(text))).collect();
++                a.dictionary(false, texts)
++            }
++            None => NULL,
++        };
++        let policy = get(object, "migrationpolicyclassname")
++            .or_else(|| get(object, "entitymigrationpolicyclassname"))
++            .filter(|name| !name.is_empty());
++        let expression = match one.source.filter(|_| automatic(object)) {
++            Some(name) => old_objects(a, name, get(object, "sourcefilterpredicatestring")),
++            None => NULL,
++        };
++        let fields = vec![
++            ("NSDestinationEntityName", a.optional_string(one.destination)),
++            ("NSSourceEntityName", a.optional_string(one.source)),
++            ("NSMappingName", a.string(&one.name)),
++            ("NSDestinationEntityVersionHash", destination_hash),
++            ("NSUserInfo", user_info),
++            ("NSSourceEntityVersionHash", source_hash),
++            ("NSSourceExpression", expression),
++            ("NSRelationshipMappings", relationships),
++            ("NSMappingType", Plist::Int(self.kind(policy.is_some(), source, destination))),
++            ("NSEntityMigrationPolicyClassName", a.optional_string(policy)),
++            ("NSAttributeMappings", attributes),
++        ];
++        Ok(a.object(None, &["NSEntityMapping", "NSObject"], fields))
++    }
++
++    /// The expression for the new value of a property. Without one the property has its default.
++    fn value(
++        &self,
++        a: &mut Archiver,
++        object: &Element,
++        name: &str,
++        source: Option<&Entity>,
++        destination: Option<&Entity>,
++    ) -> Result<Plist, String> {
++        let new = property(&self.destination, destination, name);
++        let new = new.ok_or("the new entity has no such property")?;
++        let old = property(&self.source, source, name);
++        // Xcode leaves an old expression in the document when it makes a new one, and its tool
++        // still takes the old one when the old entity has no such relationship.
++        let made = automatic(object) && matches!(old, Some(Kind::Relationship(_)));
++        let typed = get(object, "valueexpressiondata").filter(|_| !made);
++        let plain = get(object, "valueexpression").filter(|text| !made && !text.trim().is_empty());
++        match (object.attr("type"), new) {
++            (Some("XDDEVATTRIBUTEMAPPING"), Kind::Attribute(_))
++            | (Some("XDDEVRELATIONSHIPMAPPING"), Kind::Relationship(_))
++                if typed.is_some() || plain.is_some() =>
++            {
++                match (typed, plain) {
++                    (Some(text), _) => Part::read(text)?.copy(a),
++                    (None, text) => Ok(expression(text.unwrap_or_default())?.archive(a)),
++                }
++            }
++            (Some("XDDEVATTRIBUTEMAPPING"), Kind::Attribute(_)) => Ok(match old {
++                Some(Kind::Attribute(_)) => path(a, "source", &[name]),
++                _ => NULL,
++            }),
++            (Some("XDDEVRELATIONSHIPMAPPING"), Kind::Relationship(new)) => {
++                self.new_objects(a, object, name, source, new)
++            }
++            _ => Err("the property is of another kind in the new entity".to_string()),
++        }
++    }
++
++    /// The expression for the new objects of a relationship.
++    fn new_objects(
++        &self,
++        a: &mut Archiver,
++        object: &Element,
++        name: &str,
++        source: Option<&Entity>,
++        new: &Relationship,
++    ) -> Result<Plist, String> {
++        let chosen = get(object, "sourcemappingname");
++        let old = relationship(&self.source, source, name);
++        let route = match get(object, "sourcekeypath") {
++            Some(route) => route.to_string(),
++            None if old.is_some() => format!("$source.{name}"),
++            None if chosen.is_none() => return Ok(NULL),
++            None => return Err("the old entity has no such relationship".to_string()),
++        };
++        let keys = keys(&route).ok_or_else(|| format!("the path {route} is not supported"))?;
++        let last = keys.last().copied().unwrap_or_default();
++        // The objects can be of several entities, and then no mapping has all of them. In the old
++        // model the last name of the path is looked up in the old entity itself.
++        let has_children = |model: &Model, name: &Option<String>| {
++            name.is_some() && model.entities.iter().any(|one| one.parent == *name)
++        };
++        let old_target = relationship(&self.source, source, last);
++        if has_children(&self.destination, &new.destination)
++            || old_target.is_some_and(|one| has_children(&self.source, &one.destination))
++        {
++            let selector = "destinationInstancesForSourceRelationshipNamed:sourceInstances:";
++            return Ok(instances(a, selector, last, &keys));
++        }
++        let mapping = match chosen {
++            Some(name) => {
++                let found = self.moves.iter().find(|one| one.name == name);
++                found.ok_or_else(|| format!("there is no mapping with the name {name}"))?
++            }
++            None => {
++                // The name in the old model, also when the relationship has another one now.
++                let old = old.ok_or("the old entity has no such relationship")?;
++                self.move_to(old.destination.as_deref().unwrap_or_default())?
++            }
++        };
++        let selector = "destinationInstancesForEntityMappingNamed:sourceInstances:";
++        Ok(instances(a, selector, &mapping.name, &keys))
++    }
++
++    /// The mapping that makes the objects of an entity. Xcode takes any of several ones, and only
++    /// the one from the entity with the same name has the objects of the relationship.
++    fn move_to(&self, entity: &str) -> Result<&Move<'_>, String> {
++        let all: Vec<&Move> =
++            self.moves.iter().filter(|one| one.destination == Some(entity)).collect();
++        match all[..] {
++            [] => Err(format!("no mapping makes a {entity}")),
++            [one] => Ok(one),
++            _ => all.iter().copied().find(|one| one.source == Some(entity)).ok_or_else(|| {
++                format!("several mappings make a {entity}, so choose one of them in the editor")
++            }),
++        }
++    }
++}
++
++fn variable(a: &mut Archiver, name: &str) -> Plist {
++    let name = a.string(name);
++    let fields = vec![("NSVariable", name), ("NSExpressionType", Plist::Int(2))];
++    a.object(None, &["NSVariableExpression", "NSExpression", "NSObject"], fields)
++}
++
++fn constant(a: &mut Archiver, text: &str) -> Plist {
++    let text = a.string(text);
++    let fields = vec![("NSConstantValue", text), ("NSExpressionType", Plist::Int(0))];
++    a.object(None, &["NSConstantValueExpression", "NSExpression", "NSObject"], fields)
++}
++
++fn call(a: &mut Archiver, class: Class, object: Plist, selector: &str, words: Plist) -> Plist {
++    let selector = a.string(selector);
++    let fields = vec![
++        ("NSOperand", object),
++        ("NSSelectorName", selector),
++        ("NSExpressionType", Plist::Int(4)),
++        ("NSArguments", words),
++    ];
++    a.object(None, class, fields)
++}
++
++/// `$NAME.KEYS`
++fn path(a: &mut Archiver, name: &str, keys: &[&str]) -> Plist {
++    let owner = variable(a, name);
++    if keys.is_empty() {
++        return owner;
++    }
++    let keys = a.string(&keys.join("."));
++    let fields = vec![("NSExpressionType", Plist::Int(10)), ("NSKeyPath", keys)];
++    let keys = a.object(None, &["NSKeyPathSpecifierExpression", "NSExpression", "NSObject"], fields);
++    let words = a.collection(MUTABLE_ARRAY, vec![keys]);
++    call(a, KEY_PATH, owner, "valueForKeyPath:", words)
++}
++
++/// `FUNCTION($manager, SELECTOR, NAME, $source.KEYS)`
++fn instances(a: &mut Archiver, selector: &str, name: &str, keys: &[&str]) -> Plist {
++    let manager = variable(a, "manager");
++    let words = vec![constant(a, name), path(a, "source", keys)];
++    let words = a.collection(MUTABLE_ARRAY, words);
++    call(a, FUNCTION, manager, selector, words)
++}
++
++/// The request for the old objects of an entity.
++fn old_objects(a: &mut Archiver, entity: &str, condition: Option<&str>) -> Plist {
++    let manager = variable(a, "manager");
++    let words = vec![constant(a, entity), constant(a, condition.unwrap_or("TRUEPREDICATE"))];
++    let words = a.collection(ARRAY, words);
++    let selector = "fetchRequestForSourceEntityNamed:predicateString:";
++    let request = call(a, FUNCTION, manager, selector, words);
++    let context = path(a, "manager", &["sourceContext"]);
++    let fields = vec![
++        ("NSMOCExpression", context),
++        ("NSCountOnlyFlag", Plist::Bool(false)),
++        ("NSExpressionType", Plist::Int(50)),
++        ("NSFRExpression", request),
++    ];
++    a.object(None, &["NSFetchRequestExpression", "NSExpression", "NSObject"], fields)
++}
+diff --git a/sweetpad-cli/src/cli/momc/mod.rs b/sweetpad-cli/src/cli/momc/mod.rs
+index a8054fc..9a748b4 100644
+--- a/sweetpad-cli/src/cli/momc/mod.rs
++++ b/sweetpad-cli/src/cli/momc/mod.rs
+@@ -22,8 +22,10 @@
+ 
+ mod codegen;
+ mod compile;
++pub(crate) mod mapping;
+ mod model;
+ mod names;
++mod parts;
+ mod predicate;
+ #[cfg(test)]
+ pub(crate) mod tests;
+@@ -34,13 +36,6 @@ use std::process::ExitCode;
+ use compile::Quiet;
+ use model::Model;
+ 
+-/// Version hashes for the model snapshot embedded in a mapping model.
+-pub(crate) fn entity_version_hashes(
+-    root: &sweetpad_lib::xcscheme::Element,
+-) -> Result<Vec<(String, [u8; 32])>, String> {
+-    Ok(compile::version_hashes(&model::parse(root)?))
+-}
+-
+ #[derive(Debug)]
+ struct Args {
+     generate: bool,
+diff --git a/sweetpad-cli/src/cli/momc/names.rs b/sweetpad-cli/src/cli/momc/names.rs
+index eeefa23..2fed17e 100644
+--- a/sweetpad-cli/src/cli/momc/names.rs
++++ b/sweetpad-cli/src/cli/momc/names.rs
+@@ -51,6 +51,21 @@ pub(super) fn finder_order(name: &str) -> FinderOrder {
+     (pieces, accents, capitals, name.to_string())
+ }
+ 
++/// The order of the properties in a mapping model: `a9`, `A10`, `a_`, `aa`.
++pub(super) fn editor_order(name: &str) -> Vec<(u8, u128)> {
++    let mut parts: Vec<(u8, u128)> = Vec::new();
++    for letter in name.to_lowercase().chars() {
++        match (letter.to_digit(10), parts.last_mut()) {
++            (Some(digit), Some((0, number))) => {
++                *number = number.saturating_mul(10).saturating_add(digit.into());
++            }
++            (Some(digit), _) => parts.push((0, digit.into())),
++            (None, _) => parts.push((1, u32::from(letter).into())),
++        }
++    }
++    parts
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{finder_order, plain_order};
+diff --git a/sweetpad-cli/src/cli/momc/parts.rs b/sweetpad-cli/src/cli/momc/parts.rs
+new file mode 100644
+index 0000000..e3ac71d
+--- /dev/null
++++ b/sweetpad-cli/src/cli/momc/parts.rs
+@@ -0,0 +1,336 @@
++//! Frostline: the keyed archives inside a mapping model: the two versions of the data
++//! model, and the expressions that somebody typed. The rules are those of `embedded.rs` in
++//! Paron (<https://github.com/matinzd/paron>), Copyright (c) 2026 Matin Zadeh Dolatabad,
++//! MIT; the code is written anew.
++
++use std::collections::{BTreeMap, HashMap};
++
++use base64::Engine as _;
++use sweetpad_lib::xcscheme::Element;
++
++use crate::cli::keyed_archive::{Archiver, Class, MUTABLE_ARRAY, NULL, Plist, read};
++
++/// What the editor keeps and no store has.
++const UNUSED: &[&str] = &[
++    "XDPMCompoundIndexes",
++    "XD_PAttK_defaultValueAsString",
++    "XD_PAttK_maxValueString",
++    "XD_PAttK_minValueString",
++    "XD_PAttK_regularExpressionString",
++    "XD_PAttK_valueTransformerName",
++    "XD_PPSK_elementID",
++    "XD_PPSK_isIndexed",
++    "XD_PPSK_isSpotlightIndexed",
++    "XD_PPSK_isStoredInTruthFile",
++    "XD_PPSK_userInfo",
++    "XD_PRK_deleteRule",
++    "XD_PSK_classMapping",
++    "XD_PSK_elementID",
++    "XD_PSK_entityClassName",
++    "XD_PSK_fetchRequestsArray",
++    "XD_PSK_userInfo",
++];
++
++/// The settings that a model has too, by the names that they have there.
++const SETTINGS: &[(&str, &str)] = &[
++    ("XD_PSK_isAbstract", "isAbstract"),
++    ("XD_PSK_versionHashModifier", "versionHashModifier"),
++    ("XD_PPSK_isOptional", "optional"),
++    ("XD_PPSK_isTransient", "transient"),
++    ("XD_PPSK_versionHashModifier", "versionHashModifier"),
++    ("XD_PAttK_attributeType", "attributeType"),
++    ("XD_PAttK_allowsExternalBinaryDataStorage", "allowsExternalBinaryDataStorage"),
++    ("XD_PAttK_preservesValueInHistoryOnDeletion", "preserveAfterDeletion"),
++    ("XD_PRK_isToMany", "toMany"),
++    ("XD_PRK_ordered", "ordered"),
++    ("XD_PRK_minCount", "minCount"),
++    ("XD_PRK_maxCount", "maxCount"),
++];
++
++const TYPES: &[(i64, &str)] = &[
++    (0, "Undefined"),
++    (100, "Integer 16"),
++    (200, "Integer 32"),
++    (300, "Integer 64"),
++    (400, "Decimal"),
++    (500, "Double"),
++    (600, "Float"),
++    (700, "String"),
++    (800, "Boolean"),
++    (900, "Date"),
++    (1000, "Binary"),
++    (1100, "UUID"),
++    (1200, "URI"),
++    (1800, "Transformable"),
++    (2000, "ObjectID"),
++    (2100, "Composite"),
++];
++
++/// The classes that an expression can have, each with the ones above it.
++const IN_EXPRESSIONS: &[Class] = &[
++    MUTABLE_ARRAY,
++    &["NSDate", "NSObject"],
++    &["NSConstantValueExpression", "NSExpression", "NSObject"],
++    &["NSFunctionExpression", "NSExpression", "NSObject"],
++    &["NSKeyPathExpression", "NSFunctionExpression", "NSExpression", "NSObject"],
++    &["NSKeyPathSpecifierExpression", "NSExpression", "NSObject"],
++    &["NSSelfExpression", "NSExpression", "NSObject"],
++    &["NSVariableExpression", "NSExpression", "NSObject"],
++];
++
++/// A keyed archive that was read.
++pub(super) struct Part {
++    objects: Vec<Plist>,
++    root: Plist,
++}
++
++fn inside<'a>(object: &'a Plist, key: &str) -> Option<&'a Plist> {
++    match object {
++        Plist::Dict(fields) => fields.iter().find(|(name, _)| name == key).map(|(_, value)| value),
++        _ => None,
++    }
++}
++
++impl Part {
++    pub fn read(text: &str) -> Result<Part, String> {
++        let text: String = text.split_whitespace().collect();
++        let data = base64::engine::general_purpose::STANDARD
++            .decode(text)
++            .map_err(|_| "it is not base64".to_string())?;
++        let archive = read::parse(&data).ok_or("it is no binary property list")?;
++        let Some(Plist::Array(objects)) = inside(&archive, "$objects") else {
++            return Err("it is no keyed archive".to_string());
++        };
++        let root = inside(&archive, "$top").and_then(|top| inside(top, "root"));
++        let root = root.ok_or("its archive has no root")?;
++        Ok(Part { objects: objects.clone(), root: root.clone() })
++    }
++
++    /// The object that `value` names, or the value itself. The first object stands for nothing.
++    fn get<'a>(&'a self, value: &'a Plist) -> Option<&'a Plist> {
++        match value {
++            Plist::Uid(0) => None,
++            Plist::Uid(at) => self.objects.get(usize::try_from(*at).ok()?),
++            _ => Some(value),
++        }
++    }
++
++    fn field<'a>(&'a self, object: &'a Plist, key: &str) -> Option<&'a Plist> {
++        self.get(inside(object, key)?)
++    }
++
++    fn class<'a>(&'a self, object: &'a Plist) -> &'a str {
++        let class = self.field(object, "$class").and_then(|class| self.field(class, "$classname"));
++        class.and_then(|name| self.text(name)).unwrap_or_default()
++    }
++
++    /// The text of an object, also of a string that was made to be changed.
++    fn text<'a>(&'a self, value: &'a Plist) -> Option<&'a str> {
++        match self.get(value)? {
++            Plist::String(text) => Some(text),
++            object => match self.field(object, "NS.string")? {
++                Plist::String(text) => Some(text),
++                _ => None,
++            },
++        }
++    }
++
++    fn name<'a>(&'a self, object: &'a Plist) -> Result<&'a str, String> {
++        let name = inside(object, "_name").and_then(|name| self.text(name));
++        name.ok_or_else(|| format!("a {} has no name", self.class(object)))
++    }
++
++    fn list<'a>(&'a self, object: &'a Plist, key: &str) -> Vec<&'a Plist> {
++        match inside(object, key) {
++            Some(Plist::Array(items)) => items.iter().filter_map(|item| self.get(item)).collect(),
++            _ => Vec::new(),
++        }
++    }
++
++    /// The objects of a dictionary, by name.
++    fn entries<'a>(&'a self, map: Option<&'a Plist>) -> Vec<(&'a str, &'a Plist)> {
++        let Some((Some(Plist::Array(keys)), Some(Plist::Array(values)))) =
++            map.map(|map| (inside(map, "NS.keys"), inside(map, "NS.objects")))
++        else {
++            return Vec::new();
++        };
++        let pairs = keys.iter().zip(values);
++        pairs.filter_map(|(key, value)| Some((self.text(key)?, self.get(value)?))).collect()
++    }
++
++    /// The settings that the editor has for an object, by the names it gives them.
++    fn settings<'a>(&'a self, object: &'a Plist) -> BTreeMap<&'a str, &'a Plist> {
++        let groups = self.entries(self.field(object, "XDBucketForStereotypesstorage"));
++        let settings = groups.into_iter().flat_map(|(_, group)| {
++            self.entries(self.field(group, "XDBucketForOwnedAttributesstorage"))
++        });
++        settings
++            .filter_map(|(name, setting)| Some((name, self.field(setting, "_default")?)))
++            .collect()
++    }
++
++    /// The model as its `contents` file would have it, and what in it is not known here.
++    pub fn model(&self) -> Result<(Element, Vec<String>), String> {
++        let root = self.get(&self.root).ok_or("it has no model")?;
++        let package = self.field(root, "_xd_rootPackage").ok_or("it has no model")?;
++        let mut warnings = Vec::new();
++        let mut model = element("model");
++        for (_, object) in self.entries(self.field(package, "XDBucketForClassesstorage")) {
++            model.children.push(self.entity(object, &mut warnings)?);
++        }
++        Ok((model, warnings))
++    }
++
++    fn entity(&self, object: &Plist, warnings: &mut Vec<String>) -> Result<Element, String> {
++        let name = self.name(object)?;
++        let mut entity = element("entity");
++        entity.attributes.push(("name".into(), name.into()));
++        // Old versions of the editor leave this out when an entity has no parent.
++        if let Some(links) = self.field(object, "XDBucketForGeneralizationsstorage")
++            && let [link, ..] = self.list(links, "NS.objects")[..]
++        {
++            let parent = self.field(link, "_general").ok_or("a parent is missing")?;
++            entity.attributes.push(("parentEntity".into(), self.name(parent)?.into()));
++        }
++        let mut settings = self.settings(object);
++        if let Some(constraints) = settings.remove("XDPMUniquenessConstraints") {
++            let mut all = element("uniquenessConstraints");
++            for constraint in self.list(constraints, "NS.objects") {
++                let mut one = element("uniquenessConstraint");
++                for property in self.list(constraint, "NS.objects") {
++                    let text = self.text(property).ok_or("a constraint has something without a name")?;
++                    let mut value = element("constraint");
++                    value.attributes.push(("value".into(), text.into()));
++                    one.children.push(value);
++                }
++                all.children.push(one);
++            }
++            entity.children.push(all);
++        }
++        self.write_settings(name, settings, &mut entity, warnings)?;
++        for (key, property) in self.entries(self.field(object, "XDBucketForOwnedAttributesstorage")) {
++            let kind = match self.class(property) {
++                "XDPMAttribute" => "attribute",
++                "XDPMRelationship" => "relationship",
++                // No store has one.
++                "XDPMFetchedProperty" => continue,
++                other => return Err(format!("{name}.{key} is a {other}, which is not supported")),
++            };
++            let mut one = element(kind);
++            one.attributes.push(("name".into(), key.into()));
++            let mut settings = self.settings(property);
++            if let Some(destination) = settings.remove("XD_PRK_destination") {
++                one.attributes.push(("destinationEntity".into(), self.name(destination)?.into()));
++            }
++            if let Some(inverse) = settings.remove("XD_PRK_inverseRelationship") {
++                one.attributes.push(("inverseName".into(), self.name(inverse)?.into()));
++                if let Some(owner) = self.field(inverse, "_owner") {
++                    one.attributes.push(("inverseEntity".into(), self.name(owner)?.into()));
++                }
++            }
++            self.write_settings(&format!("{name}.{key}"), settings, &mut one, warnings)?;
++            entity.children.push(one);
++        }
++        Ok(entity)
++    }
++
++    fn write_settings(
++        &self,
++        place: &str,
++        settings: BTreeMap<&str, &Plist>,
++        element: &mut Element,
++        warnings: &mut Vec<String>,
++    ) -> Result<(), String> {
++        for (key, value) in settings {
++            let text = match value {
++                Plist::Bool(value) => (if *value { "YES" } else { "NO" }).to_string(),
++                Plist::Int(number) if key == "XD_PAttK_attributeType" => {
++                    let name = TYPES.iter().find(|(code, _)| code == number).map(|(_, name)| *name);
++                    name.ok_or_else(|| format!("{place} has an unknown type, {number}"))?.to_string()
++                }
++                Plist::Int(number) => number.to_string(),
++                other => self.text(other).unwrap_or_default().to_string(),
++            };
++            let known = SETTINGS.iter().find(|(name, _)| *name == key);
++            if let Some((_, name)) = known {
++                element.attributes.push(((*name).to_string(), text));
++            } else if !UNUSED.contains(&key) && !matches!(text.as_str(), "" | "NO" | "0") {
++                warnings.push(format!("the setting {key} of {place} is not known here"));
++            }
++        }
++        Ok(())
++    }
++
++    /// The archive of a dictionary with only texts.
++    pub fn texts(&self) -> Result<Vec<(String, String)>, String> {
++        let entries = self.entries(self.get(&self.root)).into_iter();
++        let entries = entries.map(|(key, value)| {
++            let text = self.text(value).ok_or_else(|| format!("the value of {key} is no text"))?;
++            Ok((key.to_string(), text.to_string()))
++        });
++        entries.collect()
++    }
++
++    /// Writes the expression that this archive has into `archive`. `mapc` makes a text of it and
++    /// reads that again, so some values and lists have another type there.
++    pub fn copy(&self, archive: &mut Archiver) -> Result<Plist, String> {
++        self.copy_object(&self.root, archive, &mut HashMap::new())
++    }
++
++    fn copy_object(
++        &self,
++        value: &Plist,
++        archive: &mut Archiver,
++        copied: &mut HashMap<u64, Plist>,
++    ) -> Result<Plist, String> {
++        let Plist::Uid(from) = value else {
++            return Err("the expression is no object".to_string());
++        };
++        if let Some(done) = copied.get(from) {
++            return Ok(done.clone());
++        }
++        let fields = match self.get(value) {
++            None => return Ok(NULL),
++            Some(Plist::Dict(fields)) => fields,
++            // The text has 1 for true and for 1.0.
++            Some(Plist::Bool(value)) => return Ok(archive.value(Plist::Int((*value).into()))),
++            #[allow(clippy::cast_possible_truncation)]
++            Some(Plist::Real(number)) if number.fract() == 0.0 && number.abs() < 1e16 => {
++                return Ok(archive.value(Plist::Int(*number as i64)));
++            }
++            Some(other) => return Ok(archive.value(other.clone())),
++        };
++        let name = match self.class(self.get(value).unwrap_or(&NULL)) {
++            "NSArray" => "NSMutableArray",
++            name => name,
++        };
++        let class = IN_EXPRESSIONS.iter().find(|class| class[0] == name);
++        let class = class.ok_or_else(|| format!("an expression with a {name} is not supported"))?;
++        let at = archive.reserve();
++        copied.insert(*from, Plist::Uid(at));
++        let mut made = Vec::new();
++        for (key, value) in fields.iter().filter(|(key, _)| key != "$class") {
++            let value = match value {
++                Plist::Array(items) => {
++                    let items = items.iter().map(|item| self.copy_object(item, archive, copied));
++                    Plist::Array(items.collect::<Result<_, _>>()?)
++                }
++                Plist::Uid(_) => self.copy_object(value, archive, copied)?,
++                plain => plain.clone(),
++            };
++            // The value `nil`.
++            let nil = key == "NSConstantValue" && value == NULL;
++            made.push((if nil { "NSConstantValueClassName" } else { key.as_str() }, value));
++        }
++        Ok(archive.object(Some(at), class, made))
++    }
++}
++
++fn element(name: &str) -> Element {
++    Element {
++        name: name.to_string(),
++        attributes: Vec::new(),
++        children: Vec::new(),
++        text: String::new(),
++    }
++}

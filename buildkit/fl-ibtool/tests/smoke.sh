@@ -43,7 +43,14 @@ for name in 'a/b' 'a\b'; do
   no_file_name "$bin" momc --action generate --module Smoke "$out/Names.xcdatamodel" "$out/classes"
 done
 # Models with rare words, and the hashes by which Core Data finds the model that a store was written with, beside what Xcode wrote (patch 0041).
-python3 -I "$here/models.py" "$bin" >&2 || fail "a model is another one than Xcode's (patch 0041)"
+python3 -I "$here/models.py" "$bin" >&2 || fail "a model or a mapping model is another one than Xcode's (patches 0041 and 0042)"
+# A mapping model that is broken, or that leads nowhere, is refused with words, and what is not known is told (patch 0042).
+for change in 's/>CustomerToAddress</>Nowhere</ there.is.no.mapping.with.the.name.Nowhere' 's/"binary">YnBs/"binary">YnBz/ it.is.no.binary.property.list' 's/>fullName</>nothing</ the.new.entity.has.no.such.property'; do
+  rm -rf "$out/Bad.xcmappingmodel"; mkdir "$out/Bad.xcmappingmodel"; sed "${change% *}" "$here/models/Shop.xcmappingmodel/xcmapping.xml" > "$out/Bad.xcmappingmodel/xcmapping.xml"
+  ! said=$("$bin" mapc "$out/Bad.xcmappingmodel" "$out/Bad.cdm" 2>&1) && grep -q "${change##* }" <<< "$said" || fail "a mapping model that says nothing is taken, or refused without a reason: $said (patch 0042)"
+done
+sed 's/"mappingtypename"/"newword"/' "$here/models/Shop.xcmappingmodel/xcmapping.xml" > "$out/Bad.xcmappingmodel/xcmapping.xml"
+said=$("$bin" mapc "$out/Bad.xcmappingmodel" "$out/Bad.cdm" 2>&1) && [[ $said == *'warning: the setting newword of a XDDEVENTITYMAPPING is not known here'* ]] || fail "a setting of a mapping model is lost without a word: $said (patch 0042)"
 # What a model says with predicates and expressions (patch 0011): each one read back out of the compiled file, beside what it has to be.
 "$bin" momc --module Smoke "$files/Shelf.xcdatamodel" "$out/Shelf.mom" || fail "a model with fetch requests does not compile (patch 0011)"
 python3 -I "$here/model.py" "$out/Shelf.mom" | diff "$files/Shelf.txt" - >&2 || fail "a model says something else than its source (patch 0011)"
