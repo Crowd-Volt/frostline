@@ -11427,7 +11427,7 @@
      "nargs": null,
      "default": [],
      "required": false,
-     "help": "run only this test class or test (repeatable), as xcodebuild -only-testing; in place of the tests the .xctestrun names. A Swift Testing test cannot be named",
+     "help": "run only this test class or test (repeatable), as xcodebuild -only-testing; in place of the tests the .xctestrun names. A Swift Testing test is 'SUITE/TEST(LABEL:)', as summary.json writes it",
      "metavar": "CLASS[/TEST]",
      "const": null,
      "reach": "none"

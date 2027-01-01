@@ -67,14 +67,14 @@ ST_START = re.compile(r"Test run started\.")
 # lab 3 v46: Swift Testing prints "◇ Test name() started." for each test (hosted runs too); a started test with no result line
 # is open. Activity = any XCTest case/suite line or Swift Testing test line (the hang stop's clock).
 ST_TEST_START = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r" started\.$", re.M)
-ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test (?:\S.*?\)|\"[^\n]*?\") (?:started\.|passed|failed|skipped|recorded an issue|with \d+ test cases?))", re.M)
+ACTIVITY = re.compile(r"^(?:frostline-swift \{|Test Case '|Test Suite '|\S* ?Test (?:\S.*?\)|\"[^\n]*?\") (?:started\.|passed|failed|skipped|recorded an issue|with \d+ test cases?))", re.M)
 # lab 3 v62 (L3-0336): a result line glued to text the test process wrote without a newline (ImageIO's
 # `sysctlbyname for kern.hv_vmm_present failed with status -1✔ Test x() passed after 0.140 seconds.`, MEASURED in NetNewsWire
 # RSCore and Images) did not start a line, so the test counted as started without a result (crashed). logs() puts a newline
 # before every Swift Testing symbol + " Test " and every "Test Case '-[" / "Test Suite '" that does not start a line. The
 # symbols are swift-testing's Event.Symbol (Unicode forms, plus the SF Symbols private-use plane): ◇ ➜ ✔ ✘ ⚠ ↳ ⎙ ±.
 ST_SYMBOL = '[\u25C7\u279C\u2714\u2718\u26A0\u21B3\u2399\u00B1\U00100000-\U0010FFFF]\uFE0E?'
-GLUED = re.compile(r"(?<=[^\n])(?=" + ST_SYMBOL + r" Test |Test Case '-\[|Test Suite '[^'\n]+' (?:started|passed|failed) at)")
+GLUED = re.compile(r"(?<=[^\n])(?=" + ST_SYMBOL + r" Test |frostline-swift \{|Test Case '-\[|Test Suite '[^'\n]+' (?:started|passed|failed) at)")
 
 
 def test_plan_env(t: Mapping[str, Any]) -> dict[str, str]:
@@ -113,14 +113,147 @@ def open_class(txt):
     return None
 
 
+SWIFT = re.compile(r'^frostline-swift (\{.*\})$', re.M)   # xctconfig2.m, 4.
+
+
+class SwiftTest:
+    """one Swift test in one start of the app: its lines and those of its cases put together"""
+
+    def __init__(self, cls: str, name: str) -> None:
+        self.cls, self.name = cls, name
+        self.open: set[int] = set()   # the numbers that began and did not end
+        self.cases = self.known = 0
+        self.seconds = 0.0
+        self.skipped, self.failures, self.warnings = '', list[str](), list[str]()
+        self.ended = False
+        self.suite = ''   # set for a suite that was left out as a whole: its full name
+
+    @property
+    def id(self) -> str:
+        """as XCTest takes it in a list of tests: Module.Suite/test(), and a test in no suite by its name alone"""
+        return f'{self.cls}/{self.name}' if '.' in self.cls else self.name
+
+    @property
+    def result(self) -> str:
+        if self.failures:
+            return 'failed'
+        return 'skipped' if self.skipped else 'expected_failure' if self.known and not self.cases else 'passed'
+
+    def row(self, it: Mapping[str, Any], result: str) -> dict[str, Any]:
+        return {'class': self.cls, 'name': self.name, 'result': result, 'seconds': None if result == 'crashed' else round(self.seconds, 6), 'iteration': it['name'],
+                'stop': it.get('stop'), 'framework': 'swift-testing', **({'known_issues': self.known} if self.known else {}),
+                **({'failures': self.failures[:8]} if self.failures else {}), **({'warnings': self.warnings[:8]} if self.warnings else {}), **({'skipped_why': self.skipped} if self.skipped.strip() else {})}
+
+
+class SwiftRun:
+    """What XCTest told of the Swift tests of one start, by their full names. None of it is there when this XCTest has no such reports: the console's lines count then."""
+
+    def __init__(self, txt: str) -> None:
+        self.tests: dict[tuple[str, str], SwiftTest] = {}
+        self.outside: list[str] = []   # issues of no test: a detached task's
+        self.begun = self.done = self.lost = 0
+        self.refused, self.share, self.module = '', None, ''
+        self.known_elsewhere: list[str] = []   # names of the console with a known issue that no one test here has
+        numbers: dict[int, SwiftTest] = {}
+        for line in SWIFT.findall(txt):
+            try:
+                said = json.loads(line)
+                self._take(said, said['e'], numbers)
+            except (ValueError, KeyError, TypeError, AttributeError):   # a test may print such a line too
+                self.lost += 1
+        suites = {t.cls for t in self.tests.values() if not t.suite}
+        for key, one in list(self.tests.items()):   # its tests have rows of their own
+            if one.suite and any(x == one.suite or x.startswith(one.suite + '/') for x in suites):
+                del self.tests[key]
+        for name, _, result, _, known in ST_CASE.findall(txt):   # XCTest hands no known issue on (MEASURED): the console alone has them, by the function's name or the title
+            if known and result == 'passed':
+                named = [t for t in self.tests.values() if t.name == name]
+                if len(named) == 1:
+                    named[0].known = named[0].known or int(known)
+                else:
+                    self.known_elsewhere.append(name)
+
+    def _take(self, said: dict[str, Any], event: str, numbers: dict[int, SwiftTest]) -> None:
+        if event == 'names':
+            self.module = str(said['module'])
+        elif event == 'run':
+            self.begun += 1
+        elif event == 'ran':
+            self.done += 1
+            self.refused = self.refused or ('' if said['ok'] or not said['text'] else str(said['text']))
+        elif event == 'part':
+            self.share = self.share or {'of': int(said['of']), 'mine': int(said['mine'])}
+        elif event == 'lost':
+            self.lost += 1
+        elif event == 'test' or event == 'skip' and not said['n']:
+            path = '/'.join(map(str, said['in']))
+            name = str(said.get('name') or '')
+            if not name:   # a whole suite is left out
+                outer, _, name = path.rpartition('/')
+                path = outer
+            cls = '.'.join(filter(None, (self.module, path))) or 'SwiftTesting'
+            test = self.tests.setdefault((cls, name), SwiftTest(cls, name))
+            if event == 'skip':
+                test.suite = '.'.join(filter(None, (self.module, '/'.join(map(str, said['in'])))))
+                test.skipped, test.ended = str(said['text']) or ' ', True
+                return
+            numbers[int(said['n'])] = test
+            test.open.add(int(said['n']))
+            test.cases += bool(said['case'])
+        elif event == 'end':
+            test = numbers[int(said['n'])]
+            test.open.discard(int(said['n']))
+            test.ended, test.seconds = True, max(test.seconds, float(said['s']))
+        elif event in ('issue', 'known', 'skip', 'warning'):
+            text = ' '.join(filter(None, map(str.strip, str(said['text']).splitlines())))   # a reason is one line of the JUnit file
+            if said.get('file'):
+                text = f"{said['file']}:{int(said['line'])}: {text}"
+            if not said['n']:
+                if event == 'issue':
+                    self.outside.append(text)
+                return
+            test = numbers[int(said['n'])]
+            if event == 'issue':
+                test.failures.append(text)
+            elif event == 'warning':   # no failure, as in Xcode: a failed XCTAssert in a Swift test is one, unless SWIFT_TESTING_XCTEST_INTEROP_MODE says otherwise
+                test.warnings.append(text)
+            elif event == 'known':
+                test.known += 1
+            else:
+                test.skipped = text or ' '
+
+    def open(self) -> list[SwiftTest]:
+        return [t for t in self.tests.values() if t.open]
+
+    def finished(self) -> bool:
+        return self.done >= self.begun
+
+
+def swift_run(txt: str) -> SwiftRun | None:
+    """the reports of this start, or None when there are none (or none of a test, although the console has some: this XCTest reports in another way)"""
+    if 'frostline-swift {' not in txt:
+        return None
+    run = SwiftRun(txt)
+    return run if run.begun and (run.tests or run.outside or run.refused or not ST_CASE.search(txt)) else None
+
+
+def st_begun(txt: str) -> bool:
+    run = swift_run(txt)
+    return bool(run.tests or not run.finished()) if run else bool(ST_START.search(txt))
+
+
 def st_open(txt):
     """lab 3 v46: Swift Testing tests that started and have no result line yet, in start order."""
+    if run := swift_run(txt):
+        return [t.id for t in run.open()]
     done = {m[0] for m in ST_CASE.findall(txt)}
     return [nm for nm in dict.fromkeys(ST_TEST_START.findall(txt)) if nm not in done]
 
 
 def st_incomplete(txt):
     """lab 3 v46: a Swift Testing run started and its "Test run with N tests" line never came."""
+    if run := swift_run(txt):
+        return not run.finished()
     return bool(ST_START.search(txt)) and not ST_RUN.search(txt)
 
 
@@ -714,7 +847,8 @@ def list_tests(xctestrun: str | Path, target: str | None = None, named: Iterable
         raise TestProductError('invalid test executable name')
     exe = bundle / leaf
     kinds = ClassKinds()
-    found, swift_testing = _test_binary(_read_product(root, exe, MAX_TEST_BINARY), kinds)
+    data = _read_product(root, exe, MAX_TEST_BINARY)
+    found, swift_testing = _test_binary(data, kinds)
     ids = []
     remaining = 8 * MAX_TEST_PLIST
     for c in sorted(found):
@@ -730,7 +864,10 @@ def list_tests(xctestrun: str | Path, target: str | None = None, named: Iterable
     known = set(ids) | set(found)
     unknown = [x for x in only if without_module(x) not in known]
     if named and (wrong := [x for x in unknown if without_module(x).split('/', 1)[0] not in kinds.open_ended]):
-        raise TestProductError(f"--only names no test of this bundle: {', '.join(wrong)[:300]} (--list shows them)")
+        # Swift tests are listed only when they run: a test's name is taken as it is (no_such_swift_test looks afterwards), a suite's must be a type of the bundle
+        wrong = [x for x in wrong if not (swift_testing and (x.endswith(')') or b'\0' + without_module(x).rsplit('/', 1)[-1].encode() + b'\0' in data))]
+        if wrong:
+            raise TestProductError(f"--only names no test of this bundle: {', '.join(wrong)[:300]} (--list shows them)")
     if named and (two := [x for x in only if without_module(x).split('/', 1)[0] in kinds.same_name]):
         # MEASURED on a device: Other.CartTests/testTotal ran the CartTests of the bundle's own module, and the run was green
         raise TestProductError(f"--only cannot tell two classes of one name apart, whatever module is named: {', '.join(two)[:300]}. Leave --only out")
@@ -745,6 +882,7 @@ def list_tests(xctestrun: str | Path, target: str | None = None, named: Iterable
 
 # no Swift Testing test is called this: with a Swift Testing name in the list, Testing.framework runs only what is named, which is none
 NO_SWIFT_TESTING = 'FrostlineNoSuite/none()'
+NO_XCTEST = 'FrostlineNoSuite/none'   # and no XCTest class this, for a part that has a share of the Swift tests alone
 
 
 def classes_digest(listed: Mapping[str, Any]) -> str:
@@ -767,9 +905,15 @@ def take_part(cfg: dict[str, Any], listed: Mapping[str, Any], part: str) -> list
     """Narrows cfg's selection to one part of the bundle, and answers its tests of the static list. PART is DIGEST:only:NUMBERS or
     DIGEST:not:NUMBERS, the numbers being places in the sorted classes of listed['selected'] (names would not fit into one call to the core for
     a bundle of a thousand classes). `only` runs these classes. `not` runs everything but these, so what the static list cannot name (Swift
-    Testing, a class whose parent is in another library) runs there, and there alone."""
+    Testing, a class whose parent is in another library) runs there, and there alone. With :swift:K/N behind it the part runs the K-th of N
+    shares of the Swift tests, and no other of them."""
     digest, _, rest = part.partition(':')
     kind, _, numbers = rest.partition(':')
+    numbers, _, share = numbers.partition(':swift:')
+    if share and not re.fullmatch(r'\d{1,3}/\d{1,3}', share):
+        raise TestProductError('--part names no share of the Swift tests')
+    if share:
+        cfg['swift_part'] = share
     if digest != classes_digest(listed) or kind not in ('only', 'not'):
         raise TestProductError('--part is a part of other test products than these: run the whole split again on one build')
     methods: dict[str, list[str]] = {}
@@ -786,12 +930,12 @@ def take_part(cfg: dict[str, Any], listed: Mapping[str, Any], part: str) -> list
             if not cfg['only_identifiers']:
                 raise TestProductError('--part leaves no test of the .xctestrun')
         return [t for name in names if name not in chosen for t in methods[name]]
-    if not chosen:
+    if not chosen and not share:
         raise TestProductError('--part names no class')
     picked: list[str] = []
     for name in sorted(chosen):
         picked += [name] if not only or name in only else methods[name]
-    cfg['only_identifiers'] = [*picked, NO_SWIFT_TESTING]
+    cfg['only_identifiers'] = (picked or [NO_XCTEST]) if share else [*picked, NO_SWIFT_TESTING]
     return [t for name in sorted(chosen) for t in methods[name]]
 
 
@@ -1088,6 +1232,18 @@ def for_xctest(cfg: dict[str, Any], key: str) -> list[str]:
     return [x for one in names for x in ([one, f'{module}.{one}'] if module and one and '.' not in one.split('/')[0] and not (once and once.fullmatch(one)) else [one])]
 
 
+SWIFT_SERIAL = {'FROSTLINE_XCT_SWIFT_SERIAL': '1', 'SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH': '1'}   # Swift tests one after the other
+
+
+def shares_swift(platform: Path | None) -> bool:
+    """whether this XCTest reports Swift tests by name, so that xctconfig2.m can share them out"""
+    try:
+        core = (Path(platform or '') / 'Developer/Library/PrivateFrameworks/XCTestCore.framework/XCTestCore').read_bytes()
+    except OSError:
+        return False
+    return b'XCTReportingSessionTestReporter' in core and b'XCTTestEnumerationOptions' in core
+
+
 def configure(cfg, skip_file):
     """lab 3 0174 xct_hostcfg + loop4 env: the configuration helper (sha-pinned) and the relaunch skip list."""
     helper = json.loads(HELPER_JSON.read_text())
@@ -1099,10 +1255,13 @@ def configure(cfg, skip_file):
     if DARWIN + str(path) not in ins:
         ins.append(DARWIN + str(path))
     e['DYLD_INSERT_LIBRARIES'] = ':'.join(ins)
-    if cfg['mode'] == 'hosted':
-        e.setdefault('FROSTLINE_XCT_MODULE', cfg.get('module') or '')
+    e.setdefault('FROSTLINE_XCT_MODULE', cfg.get('module') or '')
     e['NSUnbufferedIO'] = 'YES'
     e['FROSTLINE_XCT_SKIP_FILE'] = DARWIN + str(skip_file)
+    if cfg.get('swift_serial'):
+        e.update(SWIFT_SERIAL)
+    if cfg.get('swift_part'):
+        e['FROSTLINE_XCT_SWIFT_PART'] = cfg['swift_part']
     if cfg.get('ui_target'):
         e['FROSTLINE_XCT_SCREENS'] = '@RUN@/' + SCREENS   # xctconfig2.m, 3.
     if cfg.get('only_identifiers'):
@@ -1185,6 +1344,8 @@ def logs(app_run):
 def st_seen(txt):
     """lab 3 v62 (L3-0337): Swift Testing tests that started or reported in one iteration (relaunch progress: Swift Testing
     tests are not in the skip list, so a relaunch that reached tests no earlier iteration reached made progress)."""
+    if run := swift_run(txt):
+        return {t.id for t in run.tests.values()}
     return set(ST_TEST_START.findall(txt)) | {m[0] for m in ST_CASE.findall(txt)}
 
 
@@ -1218,7 +1379,7 @@ def _selected_cases(expect: list[str] | None) -> set[tuple[str, str]] | None:
 def cases_done(txt: str, wanted: set[tuple[str, str]] | None) -> bool:
     """every case of `wanted` has a passed/failed/skipped line, and none is open (REVIEW r8: a UI test passed and its
     screenshot was captured, but no `Test Suite 'All tests' passed` line came, so the run waited out its bound)"""
-    if not wanted or ST_START.search(txt):
+    if not wanted or st_begun(txt):
         return False
     done = {(c.rsplit('.', 1)[-1], m) for c, m, state, _ in CASE.findall(txt) if state != 'started'}
     return wanted <= done
@@ -1244,12 +1405,12 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
         txt = logs(app_run)
         if launched is None and 'launched actual-child' in txt:
             launched = time.time()
-        if launch_failed and launched is None and not (CASE.search(txt) or ST_START.search(txt) or SUITE_DONE.search(txt)):
+        if launch_failed and launched is None and not (CASE.search(txt) or st_begun(txt) or SUITE_DONE.search(txt)):
             if launch_failed():
                 return 'launch-failed'
         if not alive():
             return 'exit'
-        if SUITE_DONE.search(txt) and (not ST_START.search(txt) or ST_RUN.search(txt)):
+        if SUITE_DONE.search(txt) and not st_incomplete(txt):
             time.sleep(8)
             # lab 3 v46: a hosted bundle's Swift Testing run starts right after the XCTest suite line (MEASURED: 12 lines later
             # on lab 3); stopping without looking again cut it off and its results vanished. Keep watching if it started.
@@ -1303,7 +1464,30 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
 
 
 def started(app_run):
-    return ['%s/%s' % (c, m) for c, m, r, _ in CASE.findall(logs(app_run)) if r == 'started']
+    """the tests that a relaunch leaves out: every XCTest case that began, and the Swift tests that ended or, when it was the only one open, stopped the run"""
+    txt = logs(app_run)
+    run = swift_run(txt)
+    still = run.open() if run else []
+    return ['%s/%s' % (c, m) for c, m, r, _ in CASE.findall(txt) if r == 'started'] + [
+        t.id for t in (run.tests.values() if run else ()) if t not in still or len(still) == 1]
+
+
+def no_such_swift_test(summary: dict[str, Any], named: Iterable[str]) -> None:
+    """A Swift test that --only names and that did not run is told as one that did not pass: nothing else would say that the name is wrong."""
+    ran = [(str(t['class']), str(t['name'])) for t in summary['tests'] if t.get('framework')]
+    ids = {without_module(f'{c}/{n}' if '.' in c else n) for c, n in ran} | {n for c, n in ran if c == 'SwiftTesting'}
+    for name in dict.fromkeys(named):
+        if name.endswith(')') and without_module(name) not in ids and name.rsplit('/', 1)[-1] not in {n for c, n in ran if c == 'SwiftTesting'}:
+            cls, _, test = name.rpartition('/')
+            summary['tests'].append({'class': cls or 'SwiftTesting', 'name': test, 'result': 'crashed', 'seconds': None, 'iteration': None, 'stop': None,
+                                     'framework': 'swift-testing', 'failures': ['--only names this test, and the bundle has no Swift test of that name (Suite/test(label:), as the summary writes it)']})
+            summary['run'], summary['crashed'] = summary['run'] + 1, summary['crashed'] + 1
+
+
+def one_at_a_time(app_run) -> bool:
+    """Swift tests run side by side. When a run stops with several of them open, any of them may be why: those left run once more, one after the other."""
+    run = swift_run(logs(app_run))
+    return bool(run and len(run.open()) > 1)
 
 
 def started_all(iterations):
@@ -1326,10 +1510,61 @@ def xctest_failures(txt):
             yield case, '%s: %s' % (loc, message), step if case == active else None
 
 
+class Swift:
+    """The rows of the Swift tests over all starts of one run. A start that was cut short with several open says of none of them that it is to blame."""
+
+    def __init__(self, seen: dict[Any, dict[str, Any]], counts: dict[str, int]) -> None:
+        self.seen, self.counts = seen, counts
+        self.cut: list[tuple[Mapping[str, Any], str, list[SwiftTest]]] = []
+
+    def add(self, cls: str, name: str, row: dict[str, Any]) -> None:
+        if (key := ('SwiftTesting', cls, name)) not in self.seen:
+            self.seen[key] = row
+            self.counts[row['result']] += 1
+
+    def fault(self, cls: str, name: str, it: Mapping[str, Any], *why: str) -> None:
+        """a row for what no test can answer for: it must not be a green run"""
+        test = SwiftTest(cls, name)
+        test.failures = list(why)
+        self.add(cls, name, test.row(it, 'crashed'))
+
+    def take(self, run: SwiftRun, it: Mapping[str, Any]) -> None:
+        still, module = run.open(), run.module or 'SwiftTesting'
+        for test in run.tests.values():
+            if test not in still:
+                self.add(test.cls, test.name, test.row(it, test.result))
+        if len(still) == 1:
+            self.add(still[0].cls, still[0].name, still[0].row(it, 'crashed'))
+        elif still:
+            self.cut.append((it, module, still))
+        elif not run.finished() and it.get('stop') in ('exit', 'test-hang'):
+            self.fault(module, '(between two Swift tests)', it, f"the run ended ({it['stop']}) while no Swift test was open")
+        if run.outside:
+            self.fault(module, '(outside every test)', it, *run.outside)
+        if run.lost:
+            self.fault(module, '(reports that cannot be read)', it, f'{run.lost} of the lines that tell of the Swift tests are broken: a failure may be among them')
+        if run.refused:
+            self.fault(module, '(the Swift tests did not run)', it, run.refused)
+
+    def close(self, share: Mapping[str, int] | None) -> None:
+        for it, module, still in self.cut:
+            ends = [self.seen.get(('SwiftTesting', t.cls, t.name)) for t in still]
+            for test, row in zip(still, ends, strict=True):
+                if row is None:   # it was never reached again
+                    self.add(test.cls, test.name, test.row(it, 'crashed'))
+            if all(row and row['result'] != 'crashed' for row in ends):
+                names = ', '.join(t.id for t in still[:12]) + (f' and {len(still) - 12} more' if len(still) > 12 else '')
+                self.fault(module, '(the tests side by side)', it, f"the run ended ({it.get('stop')}) with {len(still)} Swift tests open, and one after the other each of them came to its end: {names}")
+        if share and (few := share['mine'] - sum(len(k) == 3 and not k[2].startswith('(') for k in self.seen)) > 0:
+            self.fault('SwiftTesting', '(tests without a result)', {'name': 'share', 'stop': None}, f"{few} of this device's {share['mine']} Swift tests have no result")
+
+
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
     seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0, 'expected_failure': 0}
     failures, steps, st_runs, nf, st_incomplete_its, twice = {}, {}, [], 0, [], False
+    known_elsewhere: list[str] = []
+    swift, share = Swift(seen, res), None
     for it in iterations:
         txt = logs(it['app_run']) if it.get('app_run') else ''
         done, secs, still = {}, {}, None
@@ -1353,6 +1588,15 @@ def aggregate(iterations):
         st_runs += ST_RUN.findall(txt)
         if st_incomplete(txt):   # lab 3 v46: report a cut-off Swift Testing run instead of losing it silently
             st_incomplete_its.append(it['name'])
+        nf += len(re.findall(r'darling: native-fault tid=', txt))
+        run = swift_run(txt)
+        if it.get('swift_part') and not (run and (run.share or run.refused)) and (run or ST_CASE.search(txt)):
+            swift.fault('SwiftTesting', '(the Swift tests were not shared out)', it, 'every device ran all of them: this XCTest told nothing of its share')
+        if run:
+            twice, share = twice or run.begun > 1, share or run.share
+            known_elsewhere += run.known_elsewhere
+            swift.take(run, it)
+            continue
         # Swift Testing results (no per-test start line without --verbose: a test counts when its result line appears)
         issues = {}
         for nm, loc, msg in ST_ISSUE.findall(txt):
@@ -1385,7 +1629,7 @@ def aggregate(iterations):
             seen[k] = {'class': 'SwiftTesting', 'name': nm if nth[nm] == 1 else '%s #%d' % (nm, nth[nm]), 'result': 'crashed',
                        'seconds': None, 'iteration': it['name'], 'stop': it.get('stop'), 'framework': 'swift-testing'}
             res['crashed'] += 1
-        nf += len(re.findall(r'darling: native-fault tid=', txt))
+    swift.close(share)
     for k, v in seen.items():
         if k in failures:
             v['failures'] = failures[k][:8]
@@ -1396,6 +1640,8 @@ def aggregate(iterations):
             # lab 3 v46: iterations whose Swift Testing run never printed its "Test run with N tests" line; the Swift tests
             # that did not start there are not counted anywhere (run is a lower bound)
             'swift_testing_incomplete': st_incomplete_its,
+            **({'swift_testing_share': share} if share else {}),
+            **({'known_issues_of': known_elsewhere} if known_elsewhere else {}),   # passed with a known issue, by the title that the console has: their rows say passed alone
             'started_twice': twice}   # one start of the app ran the tests twice
 
 
@@ -1485,10 +1731,13 @@ def junit(summary, suite_name):
             elif t['result'] == 'expected_failure':   # no JUnit verdict: a pass that says so
                 out.append('    <testcase %s><system-out>expected failure: %d known issue(s)</system-out></testcase>' % (attrs, t.get('known_issues', 0)))
             elif t['result'] == 'skipped':
-                out.append('    <testcase %s><skipped/></testcase>' % attrs)
+                out.append('    <testcase %s><skipped%s/></testcase>' % (attrs, ' message=' + quoteattr(t['skipped_why'][:300]) if t.get('skipped_why') else ''))
             elif t['result'] == 'failed':
                 msg = '\n'.join(t.get('failures') or ['failed'])
                 out.append('    <testcase %s><failure message=%s>%s</failure></testcase>' % (attrs, quoteattr(msg.splitlines()[0][:300]), escape(msg)))
+            elif t.get('framework') and t.get('failures'):   # what it said before it ended the process, or why a run without a culprit is not green
+                said = '\n'.join(t['failures'])
+                out.append(f'    <testcase {attrs}><error message={quoteattr(said.splitlines()[0][:300])}>{escape(said)}</error></testcase>')
             else:
                 out.append('    <testcase %s><error message=%s>started in %s, no result line (the process exited, '
                            'hung or was stopped: %s)</error></testcase>' % (attrs, quoteattr('crashed'), escape(t['iteration']), escape(str(t.get('stop')))))

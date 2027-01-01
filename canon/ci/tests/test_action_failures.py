@@ -64,6 +64,17 @@ class Failures(unittest.TestCase):
         self.put('Other/Sums.swift', SUMS)   # two files of that name: no line rather than a wrong one
         self.assertEqual(self.said(one), ['::error title=SwiftTesting/adds(n%3A)::Sums.swift:5: Expectation failed: (n → 1) == 2'])
 
+    def test_a_swift_test_with_its_full_name_is_found_by_its_suite(self):
+        begin = '%0A(this is where the test begins: the line that failed is not known)'
+        self.put('Packages/Sums/Tests/Other.swift', 'import Testing\n\n@Suite struct Other {\n    @Suite struct Inner {\n        @Test func adds() {}\n    }\n}\n')
+        self.put('Packages/Sums/Tests/Alone.swift', 'import Testing\n\n@Test func alone() {}\n')
+        for group, name, place in (('Shop.Sums', 'adds(n:)', 'Sums.swift,line=4'), ('Shop.Other/Inner', 'adds()', 'Other.swift,line=5'), ('Shop', 'alone()', 'Alone.swift,line=3')):
+            with self.subTest(name=name):
+                crashed = '<testcase classname="%s" name="%s"><error message="crashed">it hung</error></testcase>' % (group, name)
+                self.assertEqual(self.said(crashed), ['::error file=Packages/Sums/Tests/%s,title=%s/%s::it hung%s' % (place, group, name.replace(':', '%3A'), begin)])
+        self.assertEqual(self.said('<testcase classname="Shop" name="(outside every test)"><error message="late">late</error></testcase>'),
+                         ['::error title=Shop/(outside every test)::late'])
+
     def test_a_failure_without_a_line_stands_where_its_test_begins(self):
         begin = '%0A(this is where the test begins: the line that failed is not known)'
         for case, text in ((CASE.format('ShopUITests.CartTests', 'testTaps', '&lt;unknown&gt;:0: Failed to tap "Buy" Button: No matches found'), 'Failed to tap "Buy" Button: No matches found'),

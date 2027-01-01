@@ -182,7 +182,7 @@ def markdown(suites: list[dict[str, Any]], checkout: Checkout) -> str:
             said.append('- and %d more: the JUnit file has them all' % (len(bad) - SHOWN))
         said += ['- %s: %s' % (md_text(s['target']), md_text(n)) for n in s['notes']]
     for s in suites:
-        # a Swift Testing test has no name for --only, and by the name of two classes XCTest takes one of them; past 20 names their classes are
+        # by the name of two classes XCTest takes one of them, and some of its versions tell a Swift test by its function alone; past 20 names their classes are
         of = defaultdict(set)
         for t in s['tests']:
             of[t['class'].rsplit('.', 1)[-1]].add(t['class'])
@@ -190,12 +190,14 @@ def markdown(suites: list[dict[str, Any]], checkout: Checkout) -> str:
         for t in s['tests']:
             if t['result'] in ('failed', 'crashed', 'no-result'):
                 last = t['class'].rsplit('.', 1)[-1]
-                if t.get('framework') or len(of[last]) > 1:
+                if t.get('framework') and t['class'] != 'SwiftTesting' and t['name'].endswith(')') and not t['name'].startswith('('):
+                    names.append('%s/%s' % (last, t['name']) if '.' in t['class'] else t['name'])
+                elif t.get('framework') or len(of[last]) > 1:
                     unnamed.append('%s/%s' % (t['class'], t['name']))
                 else:
                     names.append('%s/%s' % (last, t['name']))
         names = list(dict.fromkeys(names))   # a test that ran in two shards is named once
-        names = names if len(names) <= 20 else sorted({n.split('/')[0] for n in names})
+        names = names if len(names) <= 20 else sorted({n if n.endswith(')') else n.split('/')[0] for n in names})
         if 0 < len(names) <= 20:
             said += ['', 'To run the failed ones again, alone, on one phone:', '', '```sh', shlex.join(
                 ['frostline', 'test', 'xctest', 'PRODUCTS', '--target', s['target'], *('--only=' + n for n in names)]).replace('`', ''), '```']

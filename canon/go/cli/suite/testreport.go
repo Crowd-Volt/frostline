@@ -250,11 +250,19 @@ func (s *TestSummary) explain(r *testRun) {
 	s.Message = s.FailedStep + ": " + s.FailureText
 }
 
+// swiftID is a Swift test as --only takes it: Suite/test(), and test() alone when it is in no suite.
+func (t *TestRow) swiftID() string {
+	if strings.Contains(t.Class, ".") {
+		return t.ID()
+	}
+	return t.Name
+}
+
 // maxRerun is how many names the command to run the failed tests again carries: past it, it names their classes.
 const maxRerun = 20
 
-// rerun is that command, "" when nothing failed that can be named, and what it leaves out because no name reaches it: a Swift Testing test (the
-// console says its function alone), a test of two classes with one name.
+// rerun is that command, "" when nothing failed that can be named, and what it leaves out because no name reaches it: a Swift Testing test of
+// an XCTest that says its function alone, a test of two classes with one name.
 func (s *TestSummary) rerun(command []string) (typed string, unnamed []string) {
 	var tests, classes []string
 	of := map[string]string{} // the class of a last name, "" when two classes have it: XCTest takes the bundle's own by that name, whatever module stands before it
@@ -270,7 +278,15 @@ func (s *TestSummary) rerun(command []string) (typed string, unnamed []string) {
 		if t.Result != "failed" && t.Result != "crashed" && t.Result != noResult {
 			continue
 		}
-		if t.Framework != "" || of[key(t.Class)] == "" {
+		if t.Framework != "" { // its suite and its function are its name, whatever class of XCTest is called the same
+			if t.Class == "SwiftTesting" || !strings.HasSuffix(t.Name, ")") || strings.HasPrefix(t.Name, "(") {
+				unnamed = append(unnamed, t.Class+"/"+t.Name)
+			} else if id := t.swiftID(); !slices.Contains(tests, id) {
+				tests, classes = append(tests, id), append(classes, id)
+			}
+			continue
+		}
+		if of[key(t.Class)] == "" {
 			unnamed = append(unnamed, t.Class+"/"+t.Name)
 			continue
 		}
@@ -369,11 +385,15 @@ func TestLines(s *TestSummary) []string {
 type testCase struct {
 	Failure   *junitFailure `xml:"failure,omitempty"`
 	Error     *junitFailure `xml:"error,omitempty"`
-	Skipped   *struct{}     `xml:"skipped,omitempty"`
+	Skipped   *junitSkipped `xml:"skipped,omitempty"`
 	Out       string        `xml:"system-out,omitempty"`
 	Classname string        `xml:"classname,attr"`
 	Name      string        `xml:"name,attr"`
 	Time      string        `xml:"time,attr,omitempty"`
+}
+
+type junitSkipped struct {
+	Why string `xml:"message,attr,omitempty"`
 }
 
 type testClass struct {
@@ -422,10 +442,13 @@ func testJUnit(s *TestSummary) ([]byte, error) {
 			}
 			tc.Failure, c.Failures = &junitFailure{Message: clip(first, 300), Type: "failed", Text: text}, c.Failures+1
 		case "skipped":
-			tc.Skipped, c.Skipped = &struct{}{}, c.Skipped+1
+			tc.Skipped, c.Skipped = &junitSkipped{Why: clip(t.SkippedWhy, 300)}, c.Skipped+1
 		case "crashed":
 			tc.Error, c.Errors = &junitFailure{Message: "crashed", Type: "crashed",
 				Text: fmt.Sprintf("started in %s, no result line (the process exited, hung or was stopped: %s)", t.Iteration, t.Stop)}, c.Errors+1
+			if t.Framework != "" && first != "" { // what it said before that, or why a run that no test can answer for is not good
+				tc.Error.Message, tc.Error.Text = clip(first, 300), text
+			}
 		case noResult:
 			tc.Error, c.Errors = &junitFailure{Message: "no result", Type: noResult, Text: "it was to run, and nothing says that it did"}, c.Errors+1
 		case "expected_failure":

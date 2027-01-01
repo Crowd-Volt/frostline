@@ -27,6 +27,7 @@ type Listing struct {
 	Unmatched    []string `json:"only_identifiers_unmatched"`
 	OnlyNamed    bool     `json:"only_named"` // the .xctestrun names the tests to run
 	SwiftTesting bool     `json:"swift_testing"`
+	SwiftShares  bool     `json:"swift_shares"` // the XCTest of this device host tells of Swift tests by name: each part can run a share of them
 }
 
 // class is one test class: the smallest thing a split moves, so what its class-level setUp made is there for all of its tests.
@@ -46,11 +47,15 @@ type testPlan struct {
 	id     string          // the whole plan's: two shards belong together when it is the same
 	shards [][]int         // the classes of each shard, by place
 	all    []class
-	// looseWeight is what that took in the earlier run.
+	// looseWeight is what that took in the earlier run, swiftWeight what the Swift tests took that are shared out.
 	looseWeight int64
+	swiftWeight int64
 	// loose says that something may run that no class of the list names (Swift Testing, a class whose parent is in another library, one
 	// that chooses its tests itself). It runs in the one part that is told what not to run, on shard 1.
 	loose bool
+	// swift says that the Swift tests are shared out over all shards and devices. How many there are only a device can tell, so a part names
+	// no test: it asks for every so-and-so-many-th of them.
+	swift bool
 	timed bool
 }
 
@@ -60,7 +65,8 @@ func key(class string) string { return class[strings.LastIndexByte(class, '.')+1
 // newTestPlan shares the listing's classes out over n shards: the heaviest first, each to the shard with the least so far.
 func newTestPlan(l *Listing, n int, times map[string]float64) *testPlan {
 	sum := sha256.Sum256([]byte(strings.Join(l.Selected, "\n")))
-	p := &testPlan{digest: hex.EncodeToString(sum[:])[:16], shards: make([][]int, n), loose: !l.OnlyNamed || len(l.Unmatched) != 0}
+	p := &testPlan{digest: hex.EncodeToString(sum[:])[:16], shards: make([][]int, n), loose: !l.OnlyNamed || len(l.Unmatched) != 0,
+		swift: l.SwiftTesting && l.SwiftShares && !l.OnlyNamed}
 	byName := map[string][]string{}
 	for _, test := range l.Selected {
 		name, _, _ := strings.Cut(test, "/")
@@ -78,7 +84,11 @@ func newTestPlan(l *Listing, n int, times map[string]float64) *testPlan {
 		name, _, _ := strings.Cut(test, "/")
 		ms := int64(math.Round(s * 1000))
 		if _, ours := byName[name]; !ours {
-			p.looseWeight += ms
+			if p.swift && strings.HasSuffix(test, ")") {
+				p.swiftWeight += ms
+			} else {
+				p.looseWeight += ms
+			}
 			continue
 		}
 		perClass[name] += ms
@@ -132,7 +142,11 @@ func newTestPlan(l *Listing, n int, times map[string]float64) *testPlan {
 	for _, s := range p.shards {
 		slices.Sort(s)
 	}
-	whole, _ := json.Marshal([]any{p.digest, p.shards})
+	of := []any{p.digest, p.shards}
+	if p.swift { // a machine whose XCTest cannot share them out runs all of them on shard 1: its plan is another one
+		of = append(of, "swift")
+	}
+	whole, _ := json.Marshal(of)
 	sum = sha256.Sum256(whole)
 	p.id = hex.EncodeToString(sum[:])[:16]
 	return p
@@ -165,11 +179,11 @@ const (
 func (p *testPlan) parts(s, devices int) []part {
 	mine := p.shards[s]
 	loose := p.loose && s == 0
-	if len(mine) == 0 && !loose {
+	if len(mine) == 0 && !loose && !p.swift {
 		return nil
 	}
 	if devices == 1 {
-		return []part{p.part(mine, loose)}
+		return []part{p.part(mine, loose, p.share(s, 0, 1))}
 	}
 	var pinned []int // the classes that no name can send away stay with the part that is told what not to run
 	total := int64(0)
@@ -184,6 +198,11 @@ func (p *testPlan) parts(s, devices int) []part {
 	}
 	if loose && p.timed {
 		total += p.looseWeight
+	}
+	swift := int64(0)
+	if p.timed {
+		swift = p.share(s, 0, devices).weight
+		total += swift * int64(devices)
 	}
 	share, second := firstShare, true
 	if p.timed {
@@ -211,6 +230,9 @@ func (p *testPlan) parts(s, devices int) []part {
 	if loose && p.timed {
 		room[0] -= float64(p.looseWeight)
 	}
+	for d := range devices {
+		room[d] -= float64(swift)
+	}
 	p.heavyFirst(free)
 	for _, i := range free {
 		most := 0
@@ -224,8 +246,12 @@ func (p *testPlan) parts(s, devices int) []part {
 	}
 	var out []part
 	for b, places := range bins {
-		if len(places) != 0 || b == 0 && loose {
-			out = append(out, p.part(places, b == 0 && loose))
+		var of swiftShare
+		if b < devices {
+			of = p.share(s, b, devices)
+		}
+		if len(places) != 0 || b == 0 && loose || of.spec != "" {
+			out = append(out, p.part(places, b == 0 && loose, of))
 		}
 	}
 	slices.SortStableFunc(out, func(a, b part) int { return cmp.Compare(b.weight, a.weight) })
@@ -235,15 +261,31 @@ func (p *testPlan) parts(s, devices int) []part {
 // isOwn is whether class i chooses its own tests.
 func (p *testPlan) isOwn(i int) bool { return p.own[p.all[i].name] }
 
-func (p *testPlan) part(places []int, loose bool) part {
+// swiftShare is which of the bundle's Swift tests a part runs.
+type swiftShare struct {
+	spec   string // the runner's words behind --part
+	weight int64
+}
+
+// share is what device d of shard s gets of them: of the shard's tests, which are every n-th for n shards, every devices-th. So no shard has
+// to know how many devices another one has.
+func (p *testPlan) share(s, d, devices int) swiftShare {
+	n := len(p.shards)
+	if !p.swift || n*devices == 1 {
+		return swiftShare{}
+	}
+	return swiftShare{spec: fmt.Sprintf(":swift:%d/%d", s+n*d, n*devices), weight: p.swiftWeight / int64(n*devices)}
+}
+
+func (p *testPlan) part(places []int, loose bool, swift swiftShare) part {
 	places = slices.Clone(places)
 	slices.Sort(places)
-	out := part{classes: places, loose: loose}
+	out := part{classes: places, loose: loose, weight: swift.weight}
 	for _, i := range places {
 		out.weight += p.all[i].weight
 	}
 	if !loose {
-		out.spec = p.digest + ":only:" + numbers(places)
+		out.spec = p.digest + ":only:" + numbers(places) + swift.spec
 		return out
 	}
 	if p.timed {
@@ -255,8 +297,8 @@ func (p *testPlan) part(places []int, loose bool) part {
 			others = append(others, c.place)
 		}
 	}
-	if len(others) != 0 {
-		out.spec = p.digest + ":not:" + numbers(others)
+	if len(others) != 0 || swift.spec != "" {
+		out.spec = p.digest + ":not:" + numbers(others) + swift.spec
 	}
 	return out
 }

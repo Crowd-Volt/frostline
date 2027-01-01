@@ -41,6 +41,7 @@ NOT_PASSED = {
     "FROSTLINE_DIR": "read by the installer",
     "FROSTLINE_INDIUM_*": APP,
     "FROSTLINE_IRIDIUM_*": APP,
+    "FROSTLINE_XCT_SWIFT_NAMES": "a variable of the test's own environment (`--env` or `.xctestrun`), read by the XCTest helper",
 }
 
 

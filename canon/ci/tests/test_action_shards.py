@@ -170,6 +170,12 @@ class Report(unittest.TestCase):
         _, text = self.report()
         self.assertNotIn('--only', text)
         self.assertIn('2 failed that no name can run alone: N\\.A\\/testB\\, SwiftTesting\\/adds', text)
+        said['tests'] += [{'class': c, 'name': n, 'result': 'failed', 'framework': 'swift-testing'} for c, n in (
+            ('Shop.Cart', 'adds(n:)'), ('Shop', 'alone()'), ('Shop', '(outside every test)'))]
+        file.write_text(json.dumps(said))
+        _, text = self.report()
+        self.assertIn("--target UITests '--only=Cart/adds(n:)' '--only=alone()'\n", text)
+        self.assertIn('3 failed that no name can run alone', text)
 
     def test_a_job_that_was_started_again_counts_by_its_last_attempt(self):
         self.shard(1, 2, job='ios/0')

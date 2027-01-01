@@ -1574,7 +1574,7 @@ class TestArgs:
         "--only",
         action="append",
         metavar="CLASS[/TEST]",
-        help="run only this test class or test (repeatable), as xcodebuild -only-testing; in place of the tests the .xctestrun names. A Swift Testing test cannot be named",
+        help="run only this test class or test (repeatable), as xcodebuild -only-testing; in place of the tests the .xctestrun names. A Swift Testing test is 'SUITE/TEST(LABEL:)', as summary.json writes it",
     )
     part: str | None = flag(None, "--part", visibility=Visibility.HIDDEN)
     variant: str = flag(
