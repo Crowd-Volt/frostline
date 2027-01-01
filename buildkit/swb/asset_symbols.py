@@ -7,13 +7,11 @@ import json
 import plistlib
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
 KINDS = {'.colorset': 'color', '.imageset': 'image', '.symbolset': 'symbol', '.dataset': 'data', '.appiconset': 'icon', '.stickerpack': 'sticker'}
-KEYWORDS = set('''associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private precedencegroup protocol public
-rethrows static struct subscript typealias var break case catch continue default defer do else fallthrough for guard if in repeat return throw switch where while
-Any as await false is nil self Self super throws true try'''.split())
 SYSTEM = '@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)'
 # the first versions with the calls that the names stand for; an app can be for an older one still
 SINCE = {'UIKit': '@available(iOS 11.0, tvOS 11.0, *)', 'SwiftUI': '@available(iOS 13.0, macOS 10.15, tvOS 13.0, watchOS 6.0, *)'}
@@ -51,49 +49,84 @@ def print_tags(catalogs):
 
 
 # ---------------------------------------------------------------- names
-def words_in_capitals(name):
-    """The words of a name that is written in capitals only: TV-16 and TV_16 are TV, 16. None for any other name"""
-    if name.isupper() and re.fullmatch(r'[^\W_]+(?:[-_][^\W_]+)*', name):
-        return re.findall(r'\d+|[^\W\d_]+', name)
-    return None
+# The words that actool puts in backticks: as members, and as names of a folder, which begin with a capital. `open` and `await` are none of them.
+KEYWORDS = set('''as associatedtype break case catch class continue default defer deinit do else enum extension fallthrough false fileprivate for func guard if import in init
+inout internal is let nil operator precedencegroup private protocol public repeat rethrows return self static struct subscript super switch throw throws true try typealias var
+where while'''.split())
 
 
-def swift_name(name):
-    """menu-icon is menuIcon, URLIcon is urlIcon, share-24x24 is share24X24, 2nd is _2Nd, public is `public`"""
-    capitals, parts = words_in_capitals(name), [part for part in re.split(r'[^A-Za-z0-9]+', name) if part]
-    if capitals:
-        made = '_'.join(capitals)
-    elif parts:
-        first = re.match(r'[A-Z]+(?=[A-Z][a-z])|[A-Z]*', parts[0])[0]
-        made = first.lower() + parts[0][len(first):] + ''.join(part[:1].upper() + part[1:] for part in parts[1:])
-        made = re.sub(r'(?<=\d)[a-z]', lambda found: found[0].upper(), made)
-    else:
-        made = '_'
-    made = '_' + made if made[0].isdigit() else made
-    return '`%s`' % made if made in KEYWORDS else made
+def letters(name):
+    """The characters of NAME, each with the marks on it"""
+    found = []
+    for one in name:
+        if found and unicodedata.category(one)[0] == 'M':
+            found[-1] += one
+        else:
+            found.append(one)
+    return found
+
+
+def words(name):
+    """URLImage-2x is URL, Image, 2, x. What is no letter and no digit is in no word. The last of several capitals belongs to the small letters after it."""
+    found, before = [], None
+    text = letters(name)
+    for at, one in enumerate(text):
+        now = 'capital' if one[0].isupper() else 'letter' if one[0].isalpha() else 'digit' if one[0].isnumeric() else None
+        after = text[at + 1][0] if at + 1 < len(text) else ''
+        if now is None:
+            pass
+        elif before is None or (now == 'capital' and before == 'capital' and after.islower()) or (now != before and (before, now) != ('capital', 'letter')):
+            found.append(one)
+        else:
+            found[-1] += one
+        before = now
+    return found
+
+
+def capitals_only(found):
+    return bool(found) and all(unicodedata.category(one) in ('Lu', 'Lt', 'Nd') for one in ''.join(found))
+
+
+def without_kind(found):
+    """photoImage is photo, AccentColor is Accent: the last word says only what the asset is"""
+    while len(found) > 1 and found[-1].lower() in ('image', 'color'):
+        found = found[:-1]
+    return found
+
+
+def capitalized(word):
+    return word[:1].upper() + word[1:]
+
+
+def finished(made, keywords):
+    if not made:
+        return None
+    return '_' + made if made[0] in '0123456789' else '`%s`' % made if made in keywords else made
 
 
 def namespace_name(name):
     """menu-icons is MenuIcons. None for Type, Protocol and Self: Swift reads X.Type as the type of X, and code cannot reach a type of that name inside of X."""
-    made = swift_name(name).strip('`')
-    made = made[:1].upper() + made[1:]
-    return None if made in ('Type', 'Protocol', 'Self') else '`%s`' % made if made in KEYWORDS else made
+    found = without_kind(words(name))
+    made = '_'.join(found) if capitals_only(found) else ''.join(map(capitalized, found))
+    return None if made in ('Type', 'Protocol', 'Self') else finished(made, {'Any'})
 
 
-def member_name(name, kind):
-    """A colour's last word "Color" is left out: AccentColor is .accent"""
-    return swift_name(name[:-5] if kind == 'color' and name.endswith('Color') and len(name) > 5 else name)
+def member_name(name):
+    """menu-icon is menuIcon, photoImage is photo, URLIcon is urlIcon, share-24x24 is share24X24, TV-16 is TV_16, 2nd is _2Nd, public is `public`. None for a name without a letter or digit"""
+    found = without_kind(words(name))
+    if capitals_only(found):
+        return finished('_'.join(found), KEYWORDS)
+    return finished(''.join([*(''.join(map(str.lower, one)) for one in found[:1]), *map(capitalized, found[1:])]), KEYWORDS)
 
 
 def c_name(name, kind):
-    capitals = words_in_capitals(name.replace('/', '-'))
-    if capitals:
-        made = ('_' if len(capitals) > 1 else '') + '_'.join(capitals)
+    """ACImageNamePhotoImage: every word, and of these only the letters of ASCII. None when none is left"""
+    found = words(name)
+    if capitals_only(found):
+        made = ('_' if len(found) > 1 else '') + '_'.join(found)
     else:
-        made, capital = swift_name(name).strip('`'), re.match(r'[A-Z]*', name)[0]
-        made = capital + made[len(capital):] if made[:len(capital)].lower() == capital.lower() else made
-        made = made[:1].upper() + made[1:]
-    return ('ACColorName' if kind == 'color' else 'ACImageName') + made
+        made = ''.join(one for one in letters(''.join(map(capitalized, found))) if one.isascii())
+    return ('ACColorName' if kind == 'color' else 'ACImageName') + made if made else None
 
 
 # ---------------------------------------------------------------- Swift
@@ -106,7 +139,9 @@ def members(names, kind, type_name, before='', depth=1):
     lines, taken, pad = [], set(), '    ' * depth
     for name, inner in names.items():
         name = name.rstrip('/')
-        made = member_name(name, kind) if inner is None else namespace_name(name)
+        made = member_name(name) if inner is None else namespace_name(name)
+        if made is None and inner is None:
+            continue                                            # no letter and no digit, so Xcode gives it no name either
         if made is None:
             lines.append('%s#warning("the assets in the folder %s have no names in Swift, which has another meaning for it; they are there by their own names")' % (pad, (before + name).replace('"', "'")))
         elif made in taken:
@@ -119,18 +154,33 @@ def members(names, kind, type_name, before='', depth=1):
     return lines
 
 
-def shortcuts(names, kind, resource, value, label, nested=True, depth=1):
+# What the types themselves have: an asset with such a name gets no short one, so .red and .primary stay the system's. Color(.red) is the asset.
+TAKEN = {name: frozenset(words.split()) for name, words in {
+    'UIKit.UIColor': '''black blue brown buttonFontSize clear cyan darkGray darkText gray green groupTableViewBackground label labelFontSize lightGray lightText link
+                      magenta opaqueSeparator orange placeholderText purple quaternaryLabel quaternarySystemFill red secondaryLabel secondarySystemBackground
+                      secondarySystemFill secondarySystemGroupedBackground separator smallSystemFontSize systemBackground systemBlue systemBrown systemCyan systemFill
+                      systemFontSize systemGray systemGray2 systemGray3 systemGray4 systemGray5 systemGray6 systemGreen systemGroupedBackground systemIndigo systemMint
+                      systemOrange systemPink systemPurple systemRed systemTeal systemYellow tertiaryLabel tertiarySystemBackground tertiarySystemFill
+                      tertiarySystemGroupedBackground white yellow''',
+    'SwiftUI.Color': '''black blue brown clear cyan gray green indigo mint orange pink primary purple red secondary teal transferRepresentation white yellow''',
+    'UIKit.UIImage': 'actions add checkmark remove strokedCheckmark'}.items()}
+
+
+def shortcuts(names, kind, resource, value, label, nested=True, depth=1, warn=True):
     """The members that make a VALUE of a RESOURCE by its name: UIColor.accent, and UIColor.Theme.accent for one in a namespace"""
     lines, taken, pad = [], set(), '    ' * depth
     for name, inner in names.items():
-        made = member_name(name, kind) if inner is None else namespace_name(name.rstrip('/'))
+        made = member_name(name) if inner is None else namespace_name(name.rstrip('/'))
         if made is None or made in taken or inner is not None and not nested:
             continue                                            # members() warns of two assets with one name
         taken.add(made)
-        if inner is None:
+        if inner is None and depth == 1 and made in TAKEN[value]:
+            if nested and warn:                                 # told once, and not for ShapeStyle again
+                lines.append('%s#warning("the asset %s has no short name: %s.%s is the system\'s own")' % (pad, name.replace('"', "'"), value.partition('.')[2], made))
+        elif inner is None:
             lines.append('%sstatic var %s: %s { .init(%s%s.%s) }' % (pad, made, value, label, resource, made))
         else:
-            deeper = shortcuts(inner, kind, '%s.%s' % (resource, made), value, label, nested, depth + 1)
+            deeper = shortcuts(inner, kind, '%s.%s' % (resource, made), value, label, nested, depth + 1, warn)
             lines += ['%senum %s {' % (pad, made), *deeper, pad + '}'] if deeper else []
     return lines
 
@@ -173,7 +223,7 @@ def swift_file(found, options):
             targets += [('SwiftUI', 'SwiftUI.Color', 'SwiftUI.Color', ''), ('SwiftUI', 'SwiftUI.ShapeStyle where Self == SwiftUI.Color', 'SwiftUI.Color', '')]
         for framework, place, kind_of_value, label in targets:
             # Swift has no type inside of a protocol, so ShapeStyle gets the names outside of every namespace only.
-            made = shortcuts(tree(all_names), kind, type_name, kind_of_value, label, nested=' where ' not in place) if framework in frameworks else []
+            made = shortcuts(tree(all_names), kind, type_name, kind_of_value, label, nested=' where ' not in place, warn=options.get('--generate-asset-symbol-warnings') != ['NO']) if framework in frameworks else []
             if made:
                 lines += ['#if canImport(%s)' % framework, *(available or [SINCE[framework]]), 'extension %s {' % place, *made, '}', '#endif', '']
     return '\n'.join(lines)
@@ -223,6 +273,8 @@ def objc_file(found, options):
     for kind in ('color', 'image', 'symbol'):
         for name in sorted({one.name for one in found if one.kind == kind}):
             made = c_name(name, kind)
+            if made is None:
+                continue
             lines.append('#warning the asset %s has the same name as another one: %s' % (name, made) if made in taken else
                          'static NSString * const %s AC_SWIFT_PRIVATE = @%s;' % (made, quoted(name)))
             taken.add(made)
@@ -231,7 +283,7 @@ def objc_file(found, options):
 
 def index(found):
     return plistlib.dumps({key: [{'catalogPath': str(Path(one.catalog).resolve()), 'relativePath': './' + str(one.path.relative_to(one.catalog)),
-                                  'objcSymbol': c_name(one.name.rpartition('/')[2], kind), 'swiftSymbol': member_name(one.name.rpartition('/')[2], kind)}
+                                  'objcSymbol': c_name(one.name.rpartition('/')[2], kind) or '', 'swiftSymbol': member_name(one.name.rpartition('/')[2]) or ''}
                                  for one in sorted(found) if one.kind == kind] for key, kind in (('colors', 'color'), ('images', 'image'), ('symbols', 'symbol'))})
 
 
