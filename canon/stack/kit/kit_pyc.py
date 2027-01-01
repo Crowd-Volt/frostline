@@ -26,6 +26,7 @@ MODULES = (
     'infra/runtime-verdict10/arm-cpu-query/workspace.py',
     'infra/runtime-verdict10/ui-frame-probe/run.py',
     'stack/runner/launch.py',
+    'stack/runtimes/runtime_descriptor.py',
     'stack/tools/*.py',
 )
 CHECKED = 0b11  # the header's flags: by the hash of the source, looked at each time

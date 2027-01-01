@@ -243,6 +243,14 @@ class R3SealedCatalog(unittest.TestCase):
             pins = load('pins_r3', inputs / 'runtime_pins.py')
             self.assertEqual(pins.CATALOG, (c / 'stack/runtimes').resolve())
             self.assertIn('23F77', pins.MANIFESTS)
+            again = load('pins_r3_again', inputs / 'runtime_pins.py')   # as a start does, for each module that needs the pins
+            self.assertIs(again.RD, pins.RD)
+            (c / 'stack/runtimes' / (D265 + '.json')).unlink()   # a folder that changed is read again
+            with self.assertRaises(pins.RD.DescriptorError):
+                load('pins_r3_changed', inputs / 'runtime_pins.py')
+            own = load('pins_r3_own', INPUTS / 'runtime_pins.py')   # and another layout's catalog is another module
+            self.assertIsNot(own.RD, pins.RD)
+            self.assertEqual(Path(own.RD.__file__).parent, RUNTIMES)
 
     def test_kit_verifier_checks_the_exact_catalog_inventory(self):
         kit = load('kit_verify_r3', TOOLS / 'kit_verify.py')
