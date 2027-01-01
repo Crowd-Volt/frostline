@@ -579,6 +579,22 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(self.outputs()['result'], 'failed')
         self.assertIn('| XCTest UITests | failed | 0 / 1 |', (self.root / 'results/summary.md').read_text())
 
+    def test_a_failed_test_is_told_with_its_reason_and_on_its_line(self):
+        repo = self.root / 'repo'
+        (repo / 'Tests').mkdir(parents=True)
+        (repo / 'Tests/CartTests.swift').write_text('import XCTest\n')
+        junit = ('<testsuites><testsuite><testcase classname="Shop.CartTests" name="testTotal"><failure message="/Users/runner/work/Shop/Shop/Tests/CartTests.swift:12: 3 is not 2">'
+                 '/Users/runner/work/Shop/Shop/Tests/CartTests.swift:12: 3 is not 2</failure></testcase><testcase classname="Shop.CartTests" name="testEmpty"/></testsuite></testsuites>')
+        result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_XCT_TARGETS='UnitTests\nMore', FAKE_JUNIT=junit, FAKE_RC='1', FL_RECORD_SECONDS='0', GITHUB_WORKSPACE=str(repo))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = (self.root / 'results/summary.md').read_text()
+        self.assertIn('| XCTest UnitTests | failed | 1 / 2 |', summary)
+        for target in ('UnitTests', 'More'):
+            self.assertIn(f'- XCTest {target}: Shop\\.CartTests\\/testTotal failed: 3 is not 2 (Tests\\/CartTests\\.swift\\:12)\n', summary)
+        # the same failure in two runs is one line of the pull request
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith('::')],
+                         ['::error file=Tests/CartTests.swift,line=12,title=Shop.CartTests/testTotal::3 is not 2'])
+
     def test_blank_xctest_targets_are_none(self):
         result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_XCT_TARGETS=' \n\n', FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
         self.assertEqual(result.returncode, 0, result.stderr)
