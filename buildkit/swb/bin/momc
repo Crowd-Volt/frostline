@@ -3,12 +3,9 @@
 
   momc [--sdkroot SDK] [--iphonesimulator-deployment-target V] [--module M] MODEL.xcdatamodeld FOLDER/
   momc --action generate [--swift-version V] [--module M] MODEL.xcdatamodeld FOLDER        the classes that Xcode generates (../momc_codegen.py)
-  mapc ... MAPPING.xcmappingmodel OUTPUT.cdm
-
-A class name that begins with "." means "in the app's own module". fl-ibtool leaves such a name as it is, so it is written out here, in a copy."""
+  mapc ... MAPPING.xcmappingmodel OUTPUT.cdm"""
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,7 +20,6 @@ VALUED = {'--sdkroot', '--module', '--action', '--swift-version', '--print-diagn
           *('--%s-deployment-target' % one for one in ('iphonesimulator', 'iphoneos', 'macosx', 'watchos', 'tvos', 'xros'))}
 OWN_ERROR = re.compile(r"^error: (momc|mapc): (?:(?:can't read )?(/.*?\.(?:xcdatamodeld?|xcmappingmodel)(?:/contents|/xcmapping\.xml)?): )?(.*)")
 NOT_YET = "SweetPad's momc doesn't compile yet"
-RELATIVE = re.compile(rb'(representedClassName|customClassName)="\.')
 
 
 def main(tool, words):
@@ -57,12 +53,11 @@ def main(tool, words):
         return
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.%s-' % tool, dir=out.parent) as work:
-        read = named(source, options.get('--module', ''), Path(work)) if tool == 'momc' else source
         made = Path(work) / 'out' / out.name
         made.parent.mkdir()
-        done = subprocess.run([str(COMPILER), tool, *(part for pair in options.items() if pair[0] != '--action' for part in pair), str(read), str(made)],
+        done = subprocess.run([str(COMPILER), tool, *(part for pair in options.items() if pair[0] != '--action' for part in pair), str(source), str(made)],
                               stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, text=True, errors='replace')
-        said = done.stdout.replace(str(read), str(source))          # the copy is gone when a person reads this
+        said = done.stdout
         refused = done.returncode or not made.exists()
         if not refused:
             sys.stderr.write(''.join(line + '\n' for line in said.splitlines() if 'warning: ' in line))
@@ -76,19 +71,6 @@ def why(said, tool, source):
     reason was a note then, and a person read only that there was an error."""
     lines = [OWN_ERROR.sub(lambda found: '%s: error: %s' % (found[2] or source, found[3]), line).replace(NOT_YET, 'these tools do not compile yet') for line in said.strip().splitlines()]
     return '\n'.join(lines if any(': error: ' in line for line in lines) else [*lines, '%s: error: %s could not compile it and did not say why' % (source, tool)])
-
-
-def named(source, module, work):
-    """SOURCE, or a copy of it in which the names that begin with "." have the module before them"""
-    texts = [one for one in source.rglob('contents') if RELATIVE.search(one.read_bytes())]
-    if not texts:
-        return source
-    copy = work / source.name
-    shutil.copytree(source, copy)
-    for one in texts:
-        path = copy / one.relative_to(source)
-        path.write_bytes(RELATIVE.sub(lambda found: found[1] + b'="' + module.encode() + b'.' if module else found[1] + b'="', path.read_bytes()))
-    return copy
 
 
 if __name__ == '__main__':

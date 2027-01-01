@@ -688,11 +688,32 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
         ask.assert_called_once_with(["umount", str(views.target)])
 
     def test_the_supervisor_starts_only_the_launchers_tree_operation(self) -> None:
-        tree.only_the_tree_operation([str(tree.TOOLS / "frostline_launch.py"), "tree"])
+        helper = str(tree.TOOLS / "frostline-resident")
+        launcher = str(tree.TOOLS / "frostline_launch.py")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        link = Path(folder.name) / "frostline_launch.py"
+        for program, words in (
+            (launcher, ["tree"]),
+            (helper, ["launch", "tree", "--", "/worker.py"]),
+        ):
+            right = [program, *words]
+            self.assertEqual(tree.only_the_tree_operation(right), right)
+            link.unlink(missing_ok=True)
+            link.symlink_to(program)  # what it leads to is started, never the link
+            self.assertEqual(tree.only_the_tree_operation([str(link), *words]), right)
+        link.unlink()
+        link.symlink_to(tree.TOOLS / "frostline_tree.py")
         for argv in (
+            [helper, "launch", "supervise", "--", "tree"],
+            [helper, "tree"],
+            [helper, "launch"],
+            [helper],
+            ["/tmp/frostline-resident", "launch", "tree"],
             ["/bin/sh", "tree"],
             [str(tree.TOOLS / "frostline_launch.py"), "enter"],
             ["/tmp/frostline_launch.py", "tree"],
+            [str(link), "tree"],  # another program of the kit by the launcher's name
         ):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 tree.only_the_tree_operation(argv)
@@ -1536,7 +1557,7 @@ def fixture_host(state: Path) -> int:
     # and for the core: the fixture's own process sends the headless requests (ListenerPeer judges real callers)
     with (
         mock.patch.dict(os.environ, env),
-        mock.patch.object(tree, "only_the_tree_operation"),
+        mock.patch.object(tree, "only_the_tree_operation", list),
         mock.patch.object(tree, "refusal", return_value=None),
         mock.patch.object(
             frostline_resident, "binary", return_value=state / "kit/frostline-resident"

@@ -2659,7 +2659,7 @@ class TreePlaces(unittest.TestCase):
         )
         self.assertEqual(service.count(" *show_tree_places(uid)"), 1)
         self.assertEqual(service.count(" *show_tree_places(uid, walled=True)"), 1)
-        # who asks for a tree: the launcher's `tree` verb, and one caller of it
+        # who asks for a tree: the launcher's `tree` verb, in Python and in the kit's helper (launch.py service_client), and one caller of it
         asks, calls = [], []
         for folder in (TOOLS, TOOLS.parent / "runner"):
             for f in sorted(folder.glob("*.py")):
@@ -2667,8 +2667,14 @@ class TreePlaces(unittest.TestCase):
                 asks += [f.name] * len(
                     re.findall(r"through_service\(\s*\"tree\"", text)
                 )
-                calls += [f.name] * len(re.findall(r"LAUNCHER, 'tree'", text))
-        self.assertEqual((asks, calls), (["frostline_launch.py"], ["launch.py"]))
+                calls += [f.name] * len(re.findall(r"\*launcher, 'tree'", text))
+        for f in sorted((TOOLS / "resident-worker").glob("*.go")):
+            if not f.name.endswith("_test.go"):
+                asks += [f.name] * f.read_text().count('"spawn"')
+        self.assertEqual(
+            (asks, calls),
+            (["frostline_launch.py", "serviceclient.go"], ["launch.py"]),
+        )
 
 
 class WalledRoot(unittest.TestCase):

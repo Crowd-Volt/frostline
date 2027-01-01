@@ -25,6 +25,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sweetpad-lib",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -1,0 +1,681 @@
+== Rare.mom
+ is a NSManagedObjectModel
+.NSConfigurations/Twice = {Notes}
+.NSEntities/Ancestor is a NSEntityDescription
+.NSEntities/Ancestor.NSClassNameForEntity = 'Ancestor'
+.NSEntities/Ancestor.NSEntityName = 'Ancestor'
+.NSEntities/Ancestor.NSIsAbstract = True
+.NSEntities/Ancestor.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Ancestor.NSProperties/one is a NSRelationshipDescription
+.NSEntities/Ancestor.NSProperties/one.NSDeleteRule = 1
+.NSEntities/Ancestor.NSProperties/one.NSDestinationEntity = the NSEntityDescription Destination
+.NSEntities/Ancestor.NSProperties/one.NSEntity = the NSEntityDescription Ancestor
+.NSEntities/Ancestor.NSProperties/one.NSInverseRelationship = the NSRelationshipDescription Below.back
+.NSEntities/Ancestor.NSProperties/one.NSIsOptional = True
+.NSEntities/Ancestor.NSProperties/one.NSMaxCount = 1
+.NSEntities/Ancestor.NSProperties/one.NSMinCount = 0
+.NSEntities/Ancestor.NSProperties/one.NSPropertyName = 'one'
+.NSEntities/Ancestor.NSProperties/one.NSRenamingIdentifier = 'one'
+.NSEntities/Ancestor.NSProperties/one._NSDestinationEntityName = 'Destination'
+.NSEntities/Ancestor.NSProperties/one._NSInverseRelationshipName = 'back'
+.NSEntities/Ancestor.NSProperties/one._P = 243
+.NSEntities/Ancestor.NSProperties/two is a NSRelationshipDescription
+.NSEntities/Ancestor.NSProperties/two.NSDeleteRule = 1
+.NSEntities/Ancestor.NSProperties/two.NSDestinationEntity = the NSEntityDescription Destination
+.NSEntities/Ancestor.NSProperties/two.NSEntity = the NSEntityDescription Ancestor
+.NSEntities/Ancestor.NSProperties/two.NSInverseRelationship = the NSRelationshipDescription Destination.children
+.NSEntities/Ancestor.NSProperties/two.NSIsOptional = True
+.NSEntities/Ancestor.NSProperties/two.NSMaxCount = 1
+.NSEntities/Ancestor.NSProperties/two.NSMinCount = 0
+.NSEntities/Ancestor.NSProperties/two.NSPropertyName = 'two'
+.NSEntities/Ancestor.NSProperties/two.NSRenamingIdentifier = 'two'
+.NSEntities/Ancestor.NSProperties/two._NSDestinationEntityName = 'Destination'
+.NSEntities/Ancestor.NSProperties/two._NSInverseRelationshipName = 'children'
+.NSEntities/Ancestor.NSProperties/two._P = 243
+.NSEntities/Ancestor.NSRenamingIdentifier = 'Ancestor'
+.NSEntities/Ancestor.NSSubentities/Child = the NSEntityDescription Child
+.NSEntities/Ancestor.NSSuperentity = None
+.NSEntities/Ancestor.NSUserInfo = {}
+.NSEntities/Ancestor.NSVersionHashModifier = None
+.NSEntities/Below is a NSEntityDescription
+.NSEntities/Below.NSClassNameForEntity = 'Below'
+.NSEntities/Below.NSEntityName = 'Below'
+.NSEntities/Below.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Below.NSProperties/back is a NSRelationshipDescription
+.NSEntities/Below.NSProperties/back.NSDeleteRule = 1
+.NSEntities/Below.NSProperties/back.NSDestinationEntity = the NSEntityDescription Ancestor
+.NSEntities/Below.NSProperties/back.NSEntity = the NSEntityDescription Below
+.NSEntities/Below.NSProperties/back.NSInverseRelationship = the NSRelationshipDescription Ancestor.one
+.NSEntities/Below.NSProperties/back.NSIsOptional = True
+.NSEntities/Below.NSProperties/back.NSMaxCount = 0
+.NSEntities/Below.NSProperties/back.NSMinCount = 0
+.NSEntities/Below.NSProperties/back.NSPropertyName = 'back'
+.NSEntities/Below.NSProperties/back.NSRenamingIdentifier = 'back'
+.NSEntities/Below.NSProperties/back._NSDestinationEntityName = 'Ancestor'
+.NSEntities/Below.NSProperties/back._NSInverseRelationshipName = 'one'
+.NSEntities/Below.NSProperties/back._P = 243
+.NSEntities/Below.NSRenamingIdentifier = 'Below'
+.NSEntities/Below.NSSubentities = {}
+.NSEntities/Below.NSSuperentity = the NSEntityDescription Destination
+.NSEntities/Below.NSUserInfo = {}
+.NSEntities/Below.NSVersionHashModifier = None
+.NSEntities/Child is a NSEntityDescription
+.NSEntities/Child.NSClassNameForEntity = 'Child'
+.NSEntities/Child.NSEntityName = 'Child'
+.NSEntities/Child.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Child.NSProperties/own is a NSAttributeDescription
+.NSEntities/Child.NSProperties/own.NSAttributeType = 700
+.NSEntities/Child.NSProperties/own.NSAttributeValueClassName = 'NSString'
+.NSEntities/Child.NSProperties/own.NSDefaultValue = None
+.NSEntities/Child.NSProperties/own.NSEntity = the NSEntityDescription Child
+.NSEntities/Child.NSProperties/own.NSFlagsKey = 0
+.NSEntities/Child.NSProperties/own.NSIsOptional = True
+.NSEntities/Child.NSProperties/own.NSPropertyName = 'own'
+.NSEntities/Child.NSProperties/own.NSRenamingIdentifier = 'own'
+.NSEntities/Child.NSProperties/own.NSValueTransformerName = None
+.NSEntities/Child.NSProperties/own._P = 243
+.NSEntities/Child.NSRenamingIdentifier = 'Child'
+.NSEntities/Child.NSSubentities = {}
+.NSEntities/Child.NSSuperentity = the NSEntityDescription Ancestor
+.NSEntities/Child.NSUserInfo = {}
+.NSEntities/Child.NSVersionHashModifier = None
+.NSEntities/Classes is a NSEntityDescription
+.NSEntities/Classes.NSClassNameForEntity = 'Classes'
+.NSEntities/Classes.NSEntityName = 'Classes'
+.NSEntities/Classes.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Classes.NSProperties/none is a NSAttributeDescription
+.NSEntities/Classes.NSProperties/none.NSAttributeType = 1000
+.NSEntities/Classes.NSProperties/none.NSAttributeValueClassName = 'NSData'
+.NSEntities/Classes.NSProperties/none.NSDefaultValue = None
+.NSEntities/Classes.NSProperties/none.NSEntity = the NSEntityDescription Classes
+.NSEntities/Classes.NSProperties/none.NSFlagsKey = 0
+.NSEntities/Classes.NSProperties/none.NSIsOptional = True
+.NSEntities/Classes.NSProperties/none.NSPropertyName = 'none'
+.NSEntities/Classes.NSProperties/none.NSRenamingIdentifier = 'none'
+.NSEntities/Classes.NSProperties/none.NSValueTransformerName = None
+.NSEntities/Classes.NSProperties/none._P = 243
+.NSEntities/Classes.NSProperties/nothing is a NSAttributeDescription
+.NSEntities/Classes.NSProperties/nothing.NSAttributeType = 0
+.NSEntities/Classes.NSProperties/nothing.NSAttributeValueClassName = None
+.NSEntities/Classes.NSProperties/nothing.NSDefaultValue = None
+.NSEntities/Classes.NSProperties/nothing.NSEntity = the NSEntityDescription Classes
+.NSEntities/Classes.NSProperties/nothing.NSFlagsKey = 0
+.NSEntities/Classes.NSProperties/nothing.NSIsOptional = True
+.NSEntities/Classes.NSProperties/nothing.NSIsTransient = True
+.NSEntities/Classes.NSProperties/nothing.NSPropertyName = 'nothing'
+.NSEntities/Classes.NSProperties/nothing.NSRenamingIdentifier = 'nothing'
+.NSEntities/Classes.NSProperties/nothing.NSValueTransformerName = None
+.NSEntities/Classes.NSProperties/nothing._P = 251
+.NSEntities/Classes.NSProperties/other is a NSAttributeDescription
+.NSEntities/Classes.NSProperties/other.NSAttributeType = 1800
+.NSEntities/Classes.NSProperties/other.NSAttributeValueClassName = 'Shapes.Shape'
+.NSEntities/Classes.NSProperties/other.NSDefaultValue = None
+.NSEntities/Classes.NSProperties/other.NSEntity = the NSEntityDescription Classes
+.NSEntities/Classes.NSProperties/other.NSFlagsKey = 0
+.NSEntities/Classes.NSProperties/other.NSIsOptional = True
+.NSEntities/Classes.NSProperties/other.NSPropertyName = 'other'
+.NSEntities/Classes.NSProperties/other.NSRenamingIdentifier = 'other'
+.NSEntities/Classes.NSProperties/other.NSValueTransformerName = 'T'
+.NSEntities/Classes.NSProperties/other._P = 243
+.NSEntities/Classes.NSProperties/own is a NSAttributeDescription
+.NSEntities/Classes.NSProperties/own.NSAttributeType = 1800
+.NSEntities/Classes.NSProperties/own.NSAttributeValueClassName = '.Shape'
+.NSEntities/Classes.NSProperties/own.NSDefaultValue = None
+.NSEntities/Classes.NSProperties/own.NSEntity = the NSEntityDescription Classes
+.NSEntities/Classes.NSProperties/own.NSFlagsKey = 0
+.NSEntities/Classes.NSProperties/own.NSIsOptional = True
+.NSEntities/Classes.NSProperties/own.NSPropertyName = 'own'
+.NSEntities/Classes.NSProperties/own.NSRenamingIdentifier = 'own'
+.NSEntities/Classes.NSProperties/own.NSValueTransformerName = 'T'
+.NSEntities/Classes.NSProperties/own._P = 243
+.NSEntities/Classes.NSProperties/text is a NSAttributeDescription
+.NSEntities/Classes.NSProperties/text.NSAttributeType = 700
+.NSEntities/Classes.NSProperties/text.NSAttributeValueClassName = 'NSString'
+.NSEntities/Classes.NSProperties/text.NSDefaultValue = None
+.NSEntities/Classes.NSProperties/text.NSEntity = the NSEntityDescription Classes
+.NSEntities/Classes.NSProperties/text.NSFlagsKey = 0
+.NSEntities/Classes.NSProperties/text.NSIsOptional = True
+.NSEntities/Classes.NSProperties/text.NSPropertyName = 'text'
+.NSEntities/Classes.NSProperties/text.NSRenamingIdentifier = 'text'
+.NSEntities/Classes.NSProperties/text.NSValueTransformerName = None
+.NSEntities/Classes.NSProperties/text._P = 243
+.NSEntities/Classes.NSRenamingIdentifier = 'Classes'
+.NSEntities/Classes.NSSubentities = {}
+.NSEntities/Classes.NSSuperentity = None
+.NSEntities/Classes.NSUserInfo = {}
+.NSEntities/Classes.NSVersionHashModifier = None
+.NSEntities/Constraints is a NSEntityDescription
+.NSEntities/Constraints.NSClassNameForEntity = 'Constraints'
+.NSEntities/Constraints.NSEntityName = 'Constraints'
+.NSEntities/Constraints.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Constraints.NSProperties/grp is a NSAttributeDescription
+.NSEntities/Constraints.NSProperties/grp.NSAttributeType = 700
+.NSEntities/Constraints.NSProperties/grp.NSAttributeValueClassName = 'NSString'
+.NSEntities/Constraints.NSProperties/grp.NSDefaultValue = None
+.NSEntities/Constraints.NSProperties/grp.NSEntity = the NSEntityDescription Constraints
+.NSEntities/Constraints.NSProperties/grp.NSFlagsKey = 0
+.NSEntities/Constraints.NSProperties/grp.NSIsOptional = True
+.NSEntities/Constraints.NSProperties/grp.NSPropertyName = 'grp'
+.NSEntities/Constraints.NSProperties/grp.NSRenamingIdentifier = 'grp'
+.NSEntities/Constraints.NSProperties/grp.NSValueTransformerName = None
+.NSEntities/Constraints.NSProperties/grp._P = 243
+.NSEntities/Constraints.NSProperties/größe is a NSAttributeDescription
+.NSEntities/Constraints.NSProperties/größe.NSAttributeType = 700
+.NSEntities/Constraints.NSProperties/größe.NSAttributeValueClassName = 'NSString'
+.NSEntities/Constraints.NSProperties/größe.NSDefaultValue = None
+.NSEntities/Constraints.NSProperties/größe.NSEntity = the NSEntityDescription Constraints
+.NSEntities/Constraints.NSProperties/größe.NSFlagsKey = 0
+.NSEntities/Constraints.NSProperties/größe.NSIsOptional = True
+.NSEntities/Constraints.NSProperties/größe.NSPropertyName = 'größe'
+.NSEntities/Constraints.NSProperties/größe.NSRenamingIdentifier = 'größe'
+.NSEntities/Constraints.NSProperties/größe.NSValueTransformerName = None
+.NSEntities/Constraints.NSProperties/größe._P = 243
+.NSEntities/Constraints.NSProperties/grün is a NSAttributeDescription
+.NSEntities/Constraints.NSProperties/grün.NSAttributeType = 700
+.NSEntities/Constraints.NSProperties/grün.NSAttributeValueClassName = 'NSString'
+.NSEntities/Constraints.NSProperties/grün.NSDefaultValue = None
+.NSEntities/Constraints.NSProperties/grün.NSEntity = the NSEntityDescription Constraints
+.NSEntities/Constraints.NSProperties/grün.NSFlagsKey = 0
+.NSEntities/Constraints.NSProperties/grün.NSIsOptional = True
+.NSEntities/Constraints.NSProperties/grün.NSPropertyName = 'grün'
+.NSEntities/Constraints.NSProperties/grün.NSRenamingIdentifier = 'grün'
+.NSEntities/Constraints.NSProperties/grün.NSValueTransformerName = None
+.NSEntities/Constraints.NSProperties/grün._P = 243
+.NSEntities/Constraints.NSProperties/z is a NSAttributeDescription
+.NSEntities/Constraints.NSProperties/z.NSAttributeType = 700
+.NSEntities/Constraints.NSProperties/z.NSAttributeValueClassName = 'NSString'
+.NSEntities/Constraints.NSProperties/z.NSDefaultValue = None
+.NSEntities/Constraints.NSProperties/z.NSEntity = the NSEntityDescription Constraints
+.NSEntities/Constraints.NSProperties/z.NSFlagsKey = 0
+.NSEntities/Constraints.NSProperties/z.NSIsOptional = True
+.NSEntities/Constraints.NSProperties/z.NSPropertyName = 'z'
+.NSEntities/Constraints.NSProperties/z.NSRenamingIdentifier = 'z'
+.NSEntities/Constraints.NSProperties/z.NSValueTransformerName = None
+.NSEntities/Constraints.NSProperties/z._P = 243
+.NSEntities/Constraints.NSProperties/é is a NSAttributeDescription
+.NSEntities/Constraints.NSProperties/é.NSAttributeType = 700
+.NSEntities/Constraints.NSProperties/é.NSAttributeValueClassName = 'NSString'
+.NSEntities/Constraints.NSProperties/é.NSDefaultValue = None
+.NSEntities/Constraints.NSProperties/é.NSEntity = the NSEntityDescription Constraints
+.NSEntities/Constraints.NSProperties/é.NSFlagsKey = 0
+.NSEntities/Constraints.NSProperties/é.NSIsOptional = True
+.NSEntities/Constraints.NSProperties/é.NSPropertyName = 'é'
+.NSEntities/Constraints.NSProperties/é.NSRenamingIdentifier = 'é'
+.NSEntities/Constraints.NSProperties/é.NSValueTransformerName = None
+.NSEntities/Constraints.NSProperties/é._P = 243
+.NSEntities/Constraints.NSRenamingIdentifier = ''
+.NSEntities/Constraints.NSSubentities = {}
+.NSEntities/Constraints.NSSuperentity = None
+.NSEntities/Constraints.NSUniqueTuples[0][0] = 'z'
+.NSEntities/Constraints.NSUniqueTuples[1][0] = 'é'
+.NSEntities/Constraints.NSUniqueTuples[2][0] = 'größe'
+.NSEntities/Constraints.NSUniqueTuples[2][1] = 'z'
+.NSEntities/Constraints.NSUniqueTuples[3][0] = 'grün'
+.NSEntities/Constraints.NSUniqueTuples[4][0] = 'grp'
+.NSEntities/Constraints.NSUserInfo = {}
+.NSEntities/Constraints.NSVersionHashModifier = 'q'
+.NSEntities/Destination is a NSEntityDescription
+.NSEntities/Destination.NSClassNameForEntity = 'Destination'
+.NSEntities/Destination.NSEntityName = 'Destination'
+.NSEntities/Destination.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Destination.NSProperties/children is a NSRelationshipDescription
+.NSEntities/Destination.NSProperties/children.NSDeleteRule = 1
+.NSEntities/Destination.NSProperties/children.NSDestinationEntity = the NSEntityDescription Child
+.NSEntities/Destination.NSProperties/children.NSEntity = the NSEntityDescription Destination
+.NSEntities/Destination.NSProperties/children.NSInverseRelationship = None
+.NSEntities/Destination.NSProperties/children.NSIsOptional = True
+.NSEntities/Destination.NSProperties/children.NSIsOrdered = True
+.NSEntities/Destination.NSProperties/children.NSMaxCount = 0
+.NSEntities/Destination.NSProperties/children.NSMinCount = 0
+.NSEntities/Destination.NSProperties/children.NSPropertyName = 'children'
+.NSEntities/Destination.NSProperties/children.NSRenamingIdentifier = 'children'
+.NSEntities/Destination.NSProperties/children._NSDestinationEntityName = 'Child'
+.NSEntities/Destination.NSProperties/children._NSInverseRelationshipName = None
+.NSEntities/Destination.NSProperties/children._P = 1267
+.NSEntities/Destination.NSRenamingIdentifier = 'Destination'
+.NSEntities/Destination.NSSubentities/Below = the NSEntityDescription Below
+.NSEntities/Destination.NSSuperentity = None
+.NSEntities/Destination.NSUserInfo = {}
+.NSEntities/Destination.NSVersionHashModifier = None
+.NSEntities/Indexes is a NSEntityDescription
+.NSEntities/Indexes.NSClassNameForEntity = 'Indexes'
+.NSEntities/Indexes.NSCompoundIndexes[0][0] = 'zeta'
+.NSEntities/Indexes.NSCompoundIndexes[0][1] = 'ea'
+.NSEntities/Indexes.NSEntityName = 'Indexes'
+.NSEntities/Indexes.NSFetchIndexDescriptions[0] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byZetaIndex
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[0].NSPropertyName = 'zeta'
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[1] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[1].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[1].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byZetaIndex
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[1].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexElements[1].NSPropertyName = 'again'
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSIndexName = 'byZetaIndex'
+.NSEntities/Indexes.NSFetchIndexDescriptions[0].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[1] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byZetaIndex1
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[0].NSPropertyName = 'zeta'
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[1] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[1].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[1].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byZetaIndex1
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[1].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexElements[1].NSPropertyName = 'ea'
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSIndexName = 'byZetaIndex1'
+.NSEntities/Indexes.NSFetchIndexDescriptions[1].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[2] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byAlphaIndex
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSIndexElements[0].NSPropertyName = 'Alpha'
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSIndexName = 'byAlphaIndex'
+.NSEntities/Indexes.NSFetchIndexDescriptions[2].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[3] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byB2Index
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSIndexElements[0].NSPropertyName = 'b2'
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSIndexName = 'byB2Index'
+.NSEntities/Indexes.NSFetchIndexDescriptions[3].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[4] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byB10Index
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSIndexElements[0].NSPropertyName = 'b10'
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSIndexName = 'byB10Index'
+.NSEntities/Indexes.NSFetchIndexDescriptions[4].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[5] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byEaIndex
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSIndexElements[0].NSPropertyName = 'ea'
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSIndexName = 'byEaIndex'
+.NSEntities/Indexes.NSFetchIndexDescriptions[5].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[6] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byÉaIndex
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSIndexElements[0].NSPropertyName = 'éa'
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSIndexName = 'byÉaIndex'
+.NSEntities/Indexes.NSFetchIndexDescriptions[6].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[7] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byZetaIndex2
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSIndexElements[0].NSPropertyName = 'zeta'
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSIndexName = 'byZetaIndex2'
+.NSEntities/Indexes.NSFetchIndexDescriptions[7].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSFetchIndexDescriptions[8] is a NSFetchIndexDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSIndexElements[0].NSAscending = True
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Indexes.byAgainIndex
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSIndexElements[0].NSPropertyName = 'again'
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSIndexName = 'byAgainIndex'
+.NSEntities/Indexes.NSFetchIndexDescriptions[8].NSPartialIndexPredicate = None
+.NSEntities/Indexes.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Indexes.NSProperties/Alpha is a NSAttributeDescription
+.NSEntities/Indexes.NSProperties/Alpha.NSAttributeType = 700
+.NSEntities/Indexes.NSProperties/Alpha.NSAttributeValueClassName = 'NSString'
+.NSEntities/Indexes.NSProperties/Alpha.NSDefaultValue = None
+.NSEntities/Indexes.NSProperties/Alpha.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/Alpha.NSFlagsKey = 0
+.NSEntities/Indexes.NSProperties/Alpha.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/Alpha.NSPropertyName = 'Alpha'
+.NSEntities/Indexes.NSProperties/Alpha.NSRenamingIdentifier = 'Alpha'
+.NSEntities/Indexes.NSProperties/Alpha.NSValueTransformerName = None
+.NSEntities/Indexes.NSProperties/Alpha._P = 243
+.NSEntities/Indexes.NSProperties/again is a NSRelationshipDescription
+.NSEntities/Indexes.NSProperties/again.NSDeleteRule = 1
+.NSEntities/Indexes.NSProperties/again.NSDestinationEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/again.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/again.NSInverseRelationship = None
+.NSEntities/Indexes.NSProperties/again.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/again.NSMaxCount = 1
+.NSEntities/Indexes.NSProperties/again.NSMinCount = 0
+.NSEntities/Indexes.NSProperties/again.NSPropertyName = 'again'
+.NSEntities/Indexes.NSProperties/again.NSRenamingIdentifier = 'again'
+.NSEntities/Indexes.NSProperties/again._NSDestinationEntityName = 'Indexes'
+.NSEntities/Indexes.NSProperties/again._NSInverseRelationshipName = None
+.NSEntities/Indexes.NSProperties/again._P = 243
+.NSEntities/Indexes.NSProperties/b10 is a NSAttributeDescription
+.NSEntities/Indexes.NSProperties/b10.NSAttributeType = 700
+.NSEntities/Indexes.NSProperties/b10.NSAttributeValueClassName = 'NSString'
+.NSEntities/Indexes.NSProperties/b10.NSDefaultValue = None
+.NSEntities/Indexes.NSProperties/b10.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/b10.NSFlagsKey = 0
+.NSEntities/Indexes.NSProperties/b10.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/b10.NSPropertyName = 'b10'
+.NSEntities/Indexes.NSProperties/b10.NSRenamingIdentifier = 'b10'
+.NSEntities/Indexes.NSProperties/b10.NSValueTransformerName = None
+.NSEntities/Indexes.NSProperties/b10._P = 243
+.NSEntities/Indexes.NSProperties/b2 is a NSAttributeDescription
+.NSEntities/Indexes.NSProperties/b2.NSAttributeType = 700
+.NSEntities/Indexes.NSProperties/b2.NSAttributeValueClassName = 'NSString'
+.NSEntities/Indexes.NSProperties/b2.NSDefaultValue = None
+.NSEntities/Indexes.NSProperties/b2.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/b2.NSFlagsKey = 0
+.NSEntities/Indexes.NSProperties/b2.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/b2.NSPropertyName = 'b2'
+.NSEntities/Indexes.NSProperties/b2.NSRenamingIdentifier = 'b2'
+.NSEntities/Indexes.NSProperties/b2.NSValueTransformerName = None
+.NSEntities/Indexes.NSProperties/b2._P = 243
+.NSEntities/Indexes.NSProperties/ea is a NSAttributeDescription
+.NSEntities/Indexes.NSProperties/ea.NSAttributeType = 700
+.NSEntities/Indexes.NSProperties/ea.NSAttributeValueClassName = 'NSString'
+.NSEntities/Indexes.NSProperties/ea.NSDefaultValue = None
+.NSEntities/Indexes.NSProperties/ea.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/ea.NSFlagsKey = 0
+.NSEntities/Indexes.NSProperties/ea.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/ea.NSPropertyName = 'ea'
+.NSEntities/Indexes.NSProperties/ea.NSRenamingIdentifier = 'ea'
+.NSEntities/Indexes.NSProperties/ea.NSValueTransformerName = None
+.NSEntities/Indexes.NSProperties/ea._P = 243
+.NSEntities/Indexes.NSProperties/zeta is a NSAttributeDescription
+.NSEntities/Indexes.NSProperties/zeta.NSAttributeType = 700
+.NSEntities/Indexes.NSProperties/zeta.NSAttributeValueClassName = 'NSString'
+.NSEntities/Indexes.NSProperties/zeta.NSDefaultValue = None
+.NSEntities/Indexes.NSProperties/zeta.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/zeta.NSFlagsKey = 0
+.NSEntities/Indexes.NSProperties/zeta.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/zeta.NSPropertyName = 'zeta'
+.NSEntities/Indexes.NSProperties/zeta.NSRenamingIdentifier = 'zeta'
+.NSEntities/Indexes.NSProperties/zeta.NSValueTransformerName = None
+.NSEntities/Indexes.NSProperties/zeta._P = 243
+.NSEntities/Indexes.NSProperties/éa is a NSAttributeDescription
+.NSEntities/Indexes.NSProperties/éa.NSAttributeType = 700
+.NSEntities/Indexes.NSProperties/éa.NSAttributeValueClassName = 'NSString'
+.NSEntities/Indexes.NSProperties/éa.NSDefaultValue = None
+.NSEntities/Indexes.NSProperties/éa.NSEntity = the NSEntityDescription Indexes
+.NSEntities/Indexes.NSProperties/éa.NSFlagsKey = 0
+.NSEntities/Indexes.NSProperties/éa.NSIsOptional = True
+.NSEntities/Indexes.NSProperties/éa.NSPropertyName = 'éa'
+.NSEntities/Indexes.NSProperties/éa.NSRenamingIdentifier = 'éa'
+.NSEntities/Indexes.NSProperties/éa.NSValueTransformerName = None
+.NSEntities/Indexes.NSProperties/éa._P = 243
+.NSEntities/Indexes.NSRenamingIdentifier = 'Indexes'
+.NSEntities/Indexes.NSSubentities = {}
+.NSEntities/Indexes.NSSuperentity = None
+.NSEntities/Indexes.NSUserInfo = {}
+.NSEntities/Indexes.NSVersionHashModifier = None
+.NSEntities/Nameless is a NSEntityDescription
+.NSEntities/Nameless.NSClassNameForEntity = ''
+.NSEntities/Nameless.NSEntityName = 'Nameless'
+.NSEntities/Nameless.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Nameless.NSProperties/x is a NSAttributeDescription
+.NSEntities/Nameless.NSProperties/x.NSAttributeType = 700
+.NSEntities/Nameless.NSProperties/x.NSAttributeValueClassName = 'NSString'
+.NSEntities/Nameless.NSProperties/x.NSDefaultValue = None
+.NSEntities/Nameless.NSProperties/x.NSEntity = the NSEntityDescription Nameless
+.NSEntities/Nameless.NSProperties/x.NSFlagsKey = 0
+.NSEntities/Nameless.NSProperties/x.NSIsOptional = True
+.NSEntities/Nameless.NSProperties/x.NSPropertyName = 'x'
+.NSEntities/Nameless.NSProperties/x.NSRenamingIdentifier = 'x'
+.NSEntities/Nameless.NSProperties/x.NSValueTransformerName = None
+.NSEntities/Nameless.NSProperties/x._P = 243
+.NSEntities/Nameless.NSRenamingIdentifier = 'Nameless'
+.NSEntities/Nameless.NSSubentities = {}
+.NSEntities/Nameless.NSSuperentity = None
+.NSEntities/Nameless.NSUserInfo = {}
+.NSEntities/Nameless.NSVersionHashModifier = None
+.NSEntities/Notes is a NSEntityDescription
+.NSEntities/Notes.NSClassNameForEntity = 'Notes'
+.NSEntities/Notes.NSEntityName = 'Notes'
+.NSEntities/Notes.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Notes.NSProperties/x is a NSAttributeDescription
+.NSEntities/Notes.NSProperties/x.NSAttributeType = 700
+.NSEntities/Notes.NSProperties/x.NSAttributeValueClassName = 'NSString'
+.NSEntities/Notes.NSProperties/x.NSDefaultValue = None
+.NSEntities/Notes.NSProperties/x.NSEntity = the NSEntityDescription Notes
+.NSEntities/Notes.NSProperties/x.NSFlagsKey = 0
+.NSEntities/Notes.NSProperties/x.NSIsOptional = True
+.NSEntities/Notes.NSProperties/x.NSPropertyName = 'x'
+.NSEntities/Notes.NSProperties/x.NSRenamingIdentifier = 'x'
+.NSEntities/Notes.NSProperties/x.NSValueTransformerName = None
+.NSEntities/Notes.NSProperties/x._P = 243
+.NSEntities/Notes.NSRenamingIdentifier = 'Notes'
+.NSEntities/Notes.NSSubentities = {}
+.NSEntities/Notes.NSSuperentity = None
+.NSEntities/Notes.NSUserInfo/a b = 'c'
+.NSEntities/Notes.NSUserInfo/com.apple.syncservices.IdentityProperties = 'x'
+.NSEntities/Notes.NSVersionHashModifier = None
+.NSEntities/Numbers is a NSEntityDescription
+.NSEntities/Numbers.NSClassNameForEntity = 'Numbers'
+.NSEntities/Numbers.NSEntityName = 'Numbers'
+.NSEntities/Numbers.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Numbers.NSProperties/a is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/a.NSAttributeType = 200
+.NSEntities/Numbers.NSProperties/a.NSAttributeValueClassName = 'NSNumber'
+.NSEntities/Numbers.NSProperties/a.NSDefaultValue = 1
+.NSEntities/Numbers.NSProperties/a.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/a.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/a.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/a.NSPropertyName = 'a'
+.NSEntities/Numbers.NSProperties/a.NSRenamingIdentifier = 'a'
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0] is a NSComparisonPredicate
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSLeftExpression is a NSSelfExpression
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSLeftExpression.NSExpressionType = 1
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSPredicateOperator.NSModifier = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSPredicateOperator.NSOperatorType = 3
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSPredicateOperator.NSOptions = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSPredicateOperator.NSVariant = 3
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSRightExpression.NSConstantValue = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[0].NSRightExpression.NSExpressionType = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1] is a NSComparisonPredicate
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSLeftExpression is a NSSelfExpression
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSLeftExpression.NSExpressionType = 1
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSPredicateOperator.NSModifier = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSPredicateOperator.NSOperatorType = 1
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSPredicateOperator.NSOptions = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSPredicateOperator.NSVariant = 1
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSRightExpression.NSConstantValue = 2
+.NSEntities/Numbers.NSProperties/a.NSValidationPredicates[1].NSRightExpression.NSExpressionType = 0
+.NSEntities/Numbers.NSProperties/a.NSValidationWarnings[0] = 1620
+.NSEntities/Numbers.NSProperties/a.NSValidationWarnings[1] = 1610
+.NSEntities/Numbers.NSProperties/a.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/a._P = 195
+.NSEntities/Numbers.NSProperties/b is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/b.NSAttributeType = 400
+.NSEntities/Numbers.NSProperties/b.NSAttributeValueClassName = 'NSDecimalNumber'
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue is a NSDecimalNumberPlaceholder
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue.NS.compact = True
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue.NS.exponent = -4
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue.NS.length = 1
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue.NS.mantissa = b'\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue.NS.mantissa.bo = 1
+.NSEntities/Numbers.NSProperties/b.NSDefaultValue.NS.negative = False
+.NSEntities/Numbers.NSProperties/b.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/b.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/b.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/b.NSPropertyName = 'b'
+.NSEntities/Numbers.NSProperties/b.NSRenamingIdentifier = 'b'
+.NSEntities/Numbers.NSProperties/b.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/b._P = 243
+.NSEntities/Numbers.NSProperties/c is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/c.NSAttributeType = 400
+.NSEntities/Numbers.NSProperties/c.NSAttributeValueClassName = 'NSDecimalNumber'
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue is a NSDecimalNumberPlaceholder
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue.NS.compact = False
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue.NS.exponent = -2
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue.NS.length = 0
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue.NS.mantissa = b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue.NS.mantissa.bo = 1
+.NSEntities/Numbers.NSProperties/c.NSDefaultValue.NS.negative = False
+.NSEntities/Numbers.NSProperties/c.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/c.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/c.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/c.NSPropertyName = 'c'
+.NSEntities/Numbers.NSProperties/c.NSRenamingIdentifier = 'c'
+.NSEntities/Numbers.NSProperties/c.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/c._P = 243
+.NSEntities/Numbers.NSProperties/d is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/d.NSAttributeType = 400
+.NSEntities/Numbers.NSProperties/d.NSAttributeValueClassName = 'NSDecimalNumber'
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue is a NSDecimalNumberPlaceholder
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue.NS.compact = True
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue.NS.exponent = -1
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue.NS.length = 1
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue.NS.mantissa = b'\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue.NS.mantissa.bo = 1
+.NSEntities/Numbers.NSProperties/d.NSDefaultValue.NS.negative = False
+.NSEntities/Numbers.NSProperties/d.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/d.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/d.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/d.NSPropertyName = 'd'
+.NSEntities/Numbers.NSProperties/d.NSRenamingIdentifier = 'd'
+.NSEntities/Numbers.NSProperties/d.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/d._P = 243
+.NSEntities/Numbers.NSProperties/e is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/e.NSAttributeType = 500
+.NSEntities/Numbers.NSProperties/e.NSAttributeValueClassName = 'NSNumber'
+.NSEntities/Numbers.NSProperties/e.NSDefaultValue = 0.0
+.NSEntities/Numbers.NSProperties/e.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/e.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/e.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/e.NSPropertyName = 'e'
+.NSEntities/Numbers.NSProperties/e.NSRenamingIdentifier = 'e'
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0] is a NSComparisonPredicate
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSLeftExpression is a NSSelfExpression
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSLeftExpression.NSExpressionType = 1
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSPredicateOperator.NSModifier = 0
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSPredicateOperator.NSOperatorType = 3
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSPredicateOperator.NSOptions = 0
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSPredicateOperator.NSVariant = 3
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSRightExpression.NSConstantValue = 0.0
+.NSEntities/Numbers.NSProperties/e.NSValidationPredicates[0].NSRightExpression.NSExpressionType = 0
+.NSEntities/Numbers.NSProperties/e.NSValidationWarnings[0] = 1620
+.NSEntities/Numbers.NSProperties/e.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/e._P = 195
+.NSEntities/Numbers.NSProperties/f is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/f.NSAttributeType = 800
+.NSEntities/Numbers.NSProperties/f.NSAttributeValueClassName = 'NSNumber'
+.NSEntities/Numbers.NSProperties/f.NSDefaultValue = True
+.NSEntities/Numbers.NSProperties/f.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/f.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/f.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/f.NSPropertyName = 'f'
+.NSEntities/Numbers.NSProperties/f.NSRenamingIdentifier = 'f'
+.NSEntities/Numbers.NSProperties/f.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/f._P = 243
+.NSEntities/Numbers.NSProperties/g is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/g.NSAttributeType = 800
+.NSEntities/Numbers.NSProperties/g.NSAttributeValueClassName = 'NSNumber'
+.NSEntities/Numbers.NSProperties/g.NSDefaultValue = False
+.NSEntities/Numbers.NSProperties/g.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/g.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/g.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/g.NSPropertyName = 'g'
+.NSEntities/Numbers.NSProperties/g.NSRenamingIdentifier = 'g'
+.NSEntities/Numbers.NSProperties/g.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/g._P = 243
+.NSEntities/Numbers.NSProperties/h is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/h.NSAttributeType = 900
+.NSEntities/Numbers.NSProperties/h.NSAttributeValueClassName = 'NSDate'
+.NSEntities/Numbers.NSProperties/h.NSDefaultValue is a NSDate
+.NSEntities/Numbers.NSProperties/h.NSDefaultValue.NS.time = 0.0
+.NSEntities/Numbers.NSProperties/h.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/h.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/h.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/h.NSPropertyName = 'h'
+.NSEntities/Numbers.NSProperties/h.NSRenamingIdentifier = 'h'
+.NSEntities/Numbers.NSProperties/h.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/h._P = 243
+.NSEntities/Numbers.NSProperties/i is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/i.NSAttributeType = 900
+.NSEntities/Numbers.NSProperties/i.NSAttributeValueClassName = 'NSDate'
+.NSEntities/Numbers.NSProperties/i.NSDefaultValue is a NSDate
+.NSEntities/Numbers.NSProperties/i.NSDefaultValue.NS.time = 0.0
+.NSEntities/Numbers.NSProperties/i.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/i.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/i.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/i.NSPropertyName = 'i'
+.NSEntities/Numbers.NSProperties/i.NSRenamingIdentifier = 'i'
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0] is a NSComparisonPredicate
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression is a NSKeyPathExpression
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSArguments[0].NSExpressionType = 10
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSArguments[0].NSKeyPath = 'timeIntervalSinceReferenceDate'
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSExpressionType = 3
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSOperand is a NSSelfExpression
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSOperand.NSExpressionType = 1
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSLeftExpression.NSSelectorName = 'valueForKey:'
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSPredicateOperator.NSModifier = 0
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSPredicateOperator.NSOperatorType = 3
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSPredicateOperator.NSOptions = 0
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSPredicateOperator.NSVariant = 3
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSRightExpression.NSConstantValue = 0.0
+.NSEntities/Numbers.NSProperties/i.NSValidationPredicates[0].NSRightExpression.NSExpressionType = 0
+.NSEntities/Numbers.NSProperties/i.NSValidationWarnings[0] = 1640
+.NSEntities/Numbers.NSProperties/i.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/i._P = 195
+.NSEntities/Numbers.NSProperties/j is a NSAttributeDescription
+.NSEntities/Numbers.NSProperties/j.NSAttributeType = 700
+.NSEntities/Numbers.NSProperties/j.NSAttributeValueClassName = 'NSString'
+.NSEntities/Numbers.NSProperties/j.NSDefaultValue = 'a b'
+.NSEntities/Numbers.NSProperties/j.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/j.NSFlagsKey = 0
+.NSEntities/Numbers.NSProperties/j.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/j.NSPropertyName = 'j'
+.NSEntities/Numbers.NSProperties/j.NSRenamingIdentifier = 'j'
+.NSEntities/Numbers.NSProperties/j.NSValueTransformerName = None
+.NSEntities/Numbers.NSProperties/j._P = 243
+.NSEntities/Numbers.NSProperties/k is a NSRelationshipDescription
+.NSEntities/Numbers.NSProperties/k.NSDeleteRule = 1
+.NSEntities/Numbers.NSProperties/k.NSDestinationEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/k.NSEntity = the NSEntityDescription Numbers
+.NSEntities/Numbers.NSProperties/k.NSInverseRelationship = None
+.NSEntities/Numbers.NSProperties/k.NSIsOptional = True
+.NSEntities/Numbers.NSProperties/k.NSMaxCount = 0
+.NSEntities/Numbers.NSProperties/k.NSMinCount = 0
+.NSEntities/Numbers.NSProperties/k.NSPropertyName = 'k'
+.NSEntities/Numbers.NSProperties/k.NSRenamingIdentifier = 'k'
+.NSEntities/Numbers.NSProperties/k._NSDestinationEntityName = 'Numbers'
+.NSEntities/Numbers.NSProperties/k._NSInverseRelationshipName = None
+.NSEntities/Numbers.NSProperties/k._P = 243
+.NSEntities/Numbers.NSRenamingIdentifier = 'Numbers'
+.NSEntities/Numbers.NSSubentities = {}
+.NSEntities/Numbers.NSSuperentity = None
+.NSEntities/Numbers.NSUserInfo = {}
+.NSEntities/Numbers.NSVersionHashModifier = None
+.NSFetchRequestTemplates = None
+.NSVersionIdentifiers = {}
+== VersionInfo.plist
+NSManagedObjectModel_VersionChecksums Rare = jWyY5Ep4+PWQPeWylpM16mFyjeHzxhMP2O3GElMzpEc=
+NSManagedObjectModel_VersionHashes Rare/Ancestor = 8bdd36389639c3438e6d816f1bde6e4b4245b7fc354714479c6536ffc21e71c4
+NSManagedObjectModel_VersionHashes Rare/Below = 04e6781ee739fa203deba7499890ea8edd969e31eb4f976b3b4df54ebbab575b
+NSManagedObjectModel_VersionHashes Rare/Child = 5977acb78023ad6f48ea5419ae94679c6fc52e8561f96aefe6d2ff72d619f635
+NSManagedObjectModel_VersionHashes Rare/Classes = 0524db9d2500c7846c1e658d02b987ba0b95d0bc75564b7073da20d9100b0be4
+NSManagedObjectModel_VersionHashes Rare/Constraints = ea59d8016377f7d02a51716a0d9fa9c82b4fa2f104c7110d2520300b867c9dc1
+NSManagedObjectModel_VersionHashes Rare/Destination = 4d385dc2f19e1424f84d146c1c608cc7104cd42d1e7d7d20c05b599bf5e0fbea
+NSManagedObjectModel_VersionHashes Rare/Indexes = 6a123c7ae45a7ee2db11a93f190f79b25287c28d600aaa5c8f1a57ccf0775bcd
+NSManagedObjectModel_VersionHashes Rare/Nameless = 22a290943e826b29544f18158190473fe8280c03d262fc2d90bdce9e515385e0
+NSManagedObjectModel_VersionHashes Rare/Notes = 6c219975e4e6da02442e871f615fad0b4c623f4515dbb9b4f996f4fcb2fd0104
+NSManagedObjectModel_VersionHashes Rare/Numbers = 2cbbcdeb4a13580b9950aa92314f043bf520d255b2aee5577784c8e26860a1f8

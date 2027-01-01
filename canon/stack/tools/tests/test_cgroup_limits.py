@@ -738,7 +738,7 @@ class LaunchExecStopPost(unittest.TestCase):
         from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'shut_own_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names', 'view_tree_flags', 'held_store'}
+        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'shut_own_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'service_client', 'ksm_plan', 'launch_names', 'view_tree_flags', 'held_store'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER', 'DEVICE_SLICE', 'VIEW_TREES'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -828,6 +828,29 @@ class LaunchExecStopPost(unittest.TestCase):
             with mock.patch.object(os, 'getuid', return_value=os.getuid() + 1):
                 shut(views)
             self.assertEqual(views.stat().st_mode & 0o7777, 0o755)
+
+    def test_the_kits_helper_is_the_launchs_client_of_the_service(self) -> None:
+        """without a Python for each request; a kit whose helper is another one than it was made with, or none, asks in Python"""
+        import hashlib
+
+        for pin, whose in ((None, 'python'), ('0' * 64, 'python'), (hashlib.sha256(b'helper').hexdigest(), 'helper')):
+            with self.subTest(pin=pin), tempfile.TemporaryDirectory() as tmp:
+                tools = Path(tmp) / 'kit/stack/tools'
+                tools.mkdir(parents=True)
+                helper = tools / 'frostline-resident'
+                if pin:
+                    helper.write_bytes(b'helper')
+                    helper.chmod(0o755)
+                    helper.with_name(helper.name + '.sha256').write_text(pin + '\n')
+                cmd, _ = self._run_installed_launch(Path(tmp) / 'kit', Path(tmp) / 'state')
+                client = [str(helper), 'launch'] if whose == 'helper' else [str(tools / 'frostline_launch.py')]
+                for op in ('supervise', 'tree'):
+                    at = cmd.index(op)
+                    self.assertEqual(cmd[at - len(client):at], client)
+                view = next(a for a in cmd if a.startswith('FROSTLINE_VIEW_MOUNT=')).partition('=')[2]
+                self.assertEqual(json.loads(view), [str(helper), 'view', 'mount'] if whose == 'helper'
+                                 else ['/usr/bin/python3', '-B', str(tools / 'frostline_tree.py'), 'view', 'mount'])
+                self.assertIn(str(tools / 'frostline_launch.py'), next(a for a in cmd if 'ExecStopPost' in a), 'after the phone: as before')
 
     def test_the_tree_is_told_whether_its_device_has_a_localhost_of_its_own(self) -> None:
         for own in (False, True):

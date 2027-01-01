@@ -334,14 +334,16 @@ class ViewMounts:
         packet(channel, response)
 
 
-def only_the_tree_operation(argv: list[str]) -> None:
-    """The launcher's supervisor holds CAP_SYS_ADMIN (ambient) for its child alone, and the child is the launcher's `tree`."""
+def only_the_tree_operation(argv: list[str]) -> list[str]:
+    """The launcher's supervisor starts one child, and that is the launcher's `tree`: the kit's Python or, for the same request, the kit's Go
+    helper (resident-worker/serviceclient.go), which knows no other operation that starts something. Neither has a capability.
+    The command to start: with the program that was looked at, and not a link to it that could lead elsewhere a moment later."""
+    program = Path(argv[0]).resolve()
     if (
-        argv[1:2] != ["tree"]
-        or Path(argv[0]).name != "frostline_launch.py"
-        or Path(argv[0]).resolve().parent != TOOLS
-    ):
-        raise ValueError("the supervisor starts only the launcher's tree operation")
+        argv[1:3] == ["launch", "tree"] and program == TOOLS / "frostline-resident"
+    ) or (argv[1:2] == ["tree"] and program == TOOLS / "frostline_launch.py"):
+        return [str(program), *argv[1:]]
+    raise ValueError("the supervisor starts only the launcher's tree operation")
 
 
 # The listener admits only the account's core (DESIGN v2, sec-hardening-14 section 6). Its callers are the core's own Python
@@ -471,7 +473,7 @@ def answer(conn: socket.socket, response: list[Any]) -> None:
 
 
 def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> int:
-    only_the_tree_operation(argv)
+    argv = only_the_tree_operation(argv)
     with (
         endpoint(state, controller, listen=True) as listener,
         contextlib.ExitStack() as stack,
