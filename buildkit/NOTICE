@@ -99,6 +99,10 @@ swb/kotlin/flb.init.gradle
     Copyright (c) 2026 Joshua Warren
     MIT
 
+swb/appintents/processor.py
+    which texts of AppShortcuts.strings and .xcstrings Xcode checks, and on which line it says a wrong phrase stands, follow Paron,
+    https://github.com/matinzd/paron, commit defc047, crates/paron/src/standin/intents.rs, MIT, Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
+
 swb/kotlin/native.py, swb/kotlin/framework.py
     written after tools/launcher/core/src/dev/build/kmp.rs of the same commit of x86sim, GPL-3.0-or-later: how Kotlin's compiler is told that it runs on a Mac, and which
     words of a Gradle project it is given
