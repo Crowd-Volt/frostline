@@ -1133,6 +1133,31 @@ class ClaimWhileBooting(unittest.TestCase):
             self.assertEqual(got["state"], "launching")
             self.assertEqual(time.monotonic() - t0 < 0.4, has_control)
 
+    def test_pool_wait_sees_the_control_folder_between_two_looks_at_the_record(
+        self,
+    ) -> None:
+        box = Box(self, state="launching")
+        box.ctl.rename(box.root / "later")
+        now, looks = [0.0], []
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+            if now[0] >= 0.03 and not box.ctl.exists():
+                (box.root / "later").rename(box.ctl)
+
+        def read() -> Record:
+            looks.append(now[0])
+            return dict(box.session)
+
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=time.time)
+        got = box.ns(time=clock, read_session=read)["_pool_wait_standby"](
+            box.session, 20.0
+        )
+        self.assertEqual(got["state"], "launching")
+        # the record is read anew before the claim, and not at every look at the folder
+        self.assertEqual(len(looks), 2)
+        self.assertLess(looks[1], 0.05)
+
     def test_an_expiry_buffered_over_a_core_restart_refuses_the_claim(self) -> None:
         # the supervisor's expiry wrote CONTROL/standby.expire, but its record write is still queued (core down):
         # the record reads free; the claim must fail before publication (then the pool launches plain)
