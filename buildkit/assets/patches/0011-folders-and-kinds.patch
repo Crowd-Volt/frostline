@@ -1,0 +1,54 @@
+accord: a folder with a dot in its name is a group of assets, and a kind of set that is not made is told.
+
+Everything in a folder such as `Icons 1.2` was left out of the app without a word, and so was a set of Metal textures or AR resources.
+
+diff --git a/src/catalog.rs b/src/catalog.rs
+index 6f3d045..f8648c8 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -222,6 +222,16 @@ pub struct AppIconSet {
+     pub images: Vec<IconImage>,
+ }
+ 
++/// The sets of an iOS app that are left out, which the build tells.
++const NOT_MADE: [&str; 9] = [
++    "textureset", "cubetextureset", "mipmapset", "arresourcegroup", "arimageset", "arobjectset", "gcdashboardimage", "gcleaderboard", "gcleaderboardset",
++];
++/// The sets that are read at another place, and those for other devices. They are no groups.
++const ELSEWHERE: [&str; 17] = [
++    "launchimage", "sticker", "stickerpack", "stickersequence", "stickersiconset", "brandassets", "complicationset", "glyphset", "iconbadgeset", "iconstack",
++    "iconstackgroup", "imagestacklayer", "modelset", "sidebariconset", "solidimagestack", "solidimagestacklayer", "xcassets",
++];
++
+ impl AssetCatalog {
+     pub fn new(
+         path: PathBuf,
+@@ -334,7 +344,12 @@ impl AssetCatalog {
+                 "symbolset" => self.parse_symbolset(&item, renditions, facets, namespace)?,
+                 "spriteatlas" => self.parse_spriteatlas(&item, renditions, facets)?,
+                 "imagestack" => self.parse_imagestack(&item, renditions, facets)?,
+-                "" if item.is_dir() => {
++                kind if NOT_MADE.contains(&kind) => {
++                    eprintln!("accord: warning: {}: a .{kind} is not supported here yet: it is not in the app", item.display());
++                }
++                kind if ELSEWHERE.contains(&kind) => {}
++                // Any other folder is a group, also one with a dot in its name (`Icons 1.2`).
++                _ if item.is_dir() => {
+                     let mut child_ns = namespace.to_string();
+                     let group_json = item.join("Contents.json");
+                     if group_json.exists() {
+diff --git a/src/stickers.rs b/src/stickers.rs
+index a300743..5fcf042 100644
+--- a/src/stickers.rs
++++ b/src/stickers.rs
+@@ -46,8 +46,8 @@ fn scan(root: &Path, packs: &mut Vec<PathBuf>, icons: &mut Vec<PathBuf>) -> Resu
+         match path.extension().and_then(|s| s.to_str()).unwrap_or("") {
+             "stickerpack" => packs.push(path),
+             "stickersiconset" => icons.push(path),
+-            "" => scan(&path, packs, icons)?,
+-            _ => {}
++            // A group may have a dot in its name; a set holds no packs.
++            _ => scan(&path, packs, icons)?,
+         }
+     }
+     Ok(())
