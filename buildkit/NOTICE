@@ -103,6 +103,10 @@ assets/patches/0010-symbols.patch
     https://github.com/matinzd/paron, commit defc047, docs/CAR.md, crates/paron/src/assets/catalog.rs and crates/vector/src/symbol.rs, MIT,
     Copyright (c) 2026 Matin Zadeh Dolatabad
 
+assets/patches/0012-sprite-atlases.patch
+    which names Xcode gives the pictures of a sprite atlas, and the order of its list, follow Paron, https://github.com/matinzd/paron, commit defc047,
+    docs/CAR.md and crates/paron/src/assets/catalog.rs, MIT, Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
+
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug
