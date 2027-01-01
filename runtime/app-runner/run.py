@@ -11625,7 +11625,17 @@ def main(config=DEFAULT_CONFIG):
                     try:
                         pins = load('dh_cache_pins', SRC / 'ui-runtime-inputs/dh_cache_pins.py')
                         record['dh_cache_pins_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dh_cache_pins.py')
-                        verdict = pins.check(admitted['directory'], cache_view, SRC)
+                        # the answer of the same cache (its receipt names every file's digest, checked above) in the same view for the
+                        # same sources and tables: the check takes 90 ms of a start (MEASURED)
+                        kept = before = None
+                        if view_binding:
+                            name = 'dh-cache-pins:' + admitted['key']
+                            reads = [str(SRC / d) for d in pins.DISPLAYHOST_SOURCES] + [str(pins.TABLES)]
+                            kept, before = _VERDICTS.answer(name, [admitted['receipt_sha256'], view_binding, cache_view,
+                                                                   record['dh_cache_pins_source_sha256']], reads)
+                        verdict = dict(kept, kept=True) if kept else pins.check(admitted['directory'], cache_view, SRC)
+                        if before and verdict.get('ok') and not kept:
+                            _VERDICTS.answer_record(name, before, reads, verdict)
                         islands = pins.islands_env(verdict) if verdict.get('ok') else None
                         if verdict.get('ok') and not islands:
                             verdict = dict(verdict, ok=False, reason='no island reservations in a passing verdict')

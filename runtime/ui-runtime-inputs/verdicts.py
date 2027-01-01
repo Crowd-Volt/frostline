@@ -18,6 +18,9 @@ replaced file has a new inode or a new ctime. A verdict is recorded only when
     after the hash would keep the same ctime),
 and it expires after MAX_AGE_S (default 7 days), after which the file is hashed again.
 
+Answer. What a check said that reads nothing but inputs named by content and a few small trees: kept with the lstat identities
+of those trees, under the rules of a tree verdict.
+
 Tree verdict. A tree verified by a full independent check (runtime-before: inputs.py verify) is recorded against the
 lstat identity of every entry below its root, directories included (a created, removed or renamed entry changes its
 directory's mtime/ctime; a changed entry changes its own ctime). The stored payload is the verifier's own output.
@@ -418,6 +421,34 @@ class Store:
             return hit[2], (identity, n)
         return None, (identity, n)
 
+    @staticmethod
+    def _racy(root):
+        newest = os.lstat(root).st_ctime
+        for parent, dirs, files in os.walk(root):
+            for name_ in dirs + files:
+                newest = max(newest, os.lstat(os.path.join(parent, name_)).st_ctime)
+        return time.time() - newest <= RACY_S
+
+    def answer(self, name, binding, roots):
+        """(payload, before): what answer_record kept under NAME for this BINDING, while every tree of ROOTS is as it was then; else None.
+        For a check that reads only what BINDING names by content and what lies below ROOTS."""
+        if not self.enabled:
+            return None, None
+        before = [binding, [self.tree_identity(r)[0] for r in roots]]
+        hit = self._trees.get(name)
+        if hit is not None and [hit[0], hit[1]] == before and None not in before[1] and time.time() - hit[3] < MAX_AGE_S:
+            return hit[2], before
+        return None, before
+
+    def answer_record(self, name, before, roots, payload):
+        """keep the check's PAYLOAD when no tree of ROOTS changed while it ran (BEFORE = answer's)"""
+        if (not self.enabled or before is None or None in before[1] or [self.tree_identity(r)[0] for r in roots] != before[1]
+                or any(self._racy(r) for r in roots)):
+            return False
+        self._trees[name] = (*before, payload, time.time())
+        self._trees_dirty = True
+        return True
+
     def tree_record(self, name, binding, root, before, payload):
         """record payload for the tree when its identity did not change while it was verified (before = tree_lookup's)."""
         if not self.enabled or before[0] is None:
@@ -425,11 +456,7 @@ class Store:
         after, _ = self.tree_identity(root)
         if after != before[0]:
             return False
-        newest = 0.0
-        for parent, dirs, files in os.walk(root):
-            for name_ in dirs + files:
-                newest = max(newest, os.lstat(os.path.join(parent, name_)).st_ctime)
-        if time.time() - newest <= RACY_S:
+        if self._racy(root):
             return False
         self._trees[name] = (binding, before[0], payload, time.time())
         self._trees_dirty = True
@@ -443,6 +470,7 @@ class Store:
             path = self.directory / ('tree-verdicts-v%d.marshal' % VERSION)
             current = (_load(path) or {}).get('entries', {})
             current.update(self._trees)
+            current = {k: v for k, v in current.items() if time.time() - v[3] < MAX_AGE_S}   # the others answer nobody any more
             tmp = path.with_name('.%s.%d.tmp' % (path.name, os.getpid()))
             with open(tmp, 'wb') as f:
                 marshal.dump({'version': VERSION, 'entries': current}, f)
