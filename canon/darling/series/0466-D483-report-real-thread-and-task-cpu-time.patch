@@ -1,0 +1,361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:36:43 +0000
+Subject: [PATCH] fix(server): report real CPU time and cpu_usage for threads
+ and tasks (D483)
+
+What: adds D373-guarded thread_get_cpu_times and task_get_cpu_times hooks in darlingserver reading Linux /proc/<pid>/stat and /proc/<pid>/task/<tid>/stat. thread_info(THREAD_BASIC_INFO) reports user_time, system_time, and per-thread cpu_usage (scaled to TH_USAGE_SCALE over >=100 ms intervals). task_info(TASK_THREAD_TIMES_INFO) reports live threads' CPU time, while TASK_BASIC_INFO_32/64 and MACH_TASK_BASIC_INFO report terminated threads' CPU time (process total minus live threads), matching XNU.
+
+Why: task_info() and thread_info() previously hard-coded 0 for user_time, system_time, and cpu_usage, so performance monitors and diagnostics inside apps saw zero CPU consumption.
+
+How it stays right: /proc stat files are parsed via open/read/close before taking thread_lock, handling arbitrary comm strings with spaces or parentheses via strrchr(')'), converting ticks with overflow-safe ticksToUs(), and clamping live thread totals against process totals. Both hooks are wrapped in D373Guarded and zero-initialize output on failure.
+
+Evidence: probes f1, f2 (live and ended threads), and f3 (cpu_usage) red on 0.5.1; host unit test compiles the real stat parser and dtape_thread_cpu_usage against live and ended threads on Linux.
+
+Origin: adapted from StackFlip/darlingserver aebd28a (GPL-3.0), extended to separate live vs terminated task thread times per XNU.
+---
+ .../include/darlingserver/duct-tape/hooks.h   |   4 +
+ .../include/darlingserver/duct-tape/types.h   |   7 +
+ .../darlingserver/duct-tape/thread.h          |   3 +
+ .../darlingserver/duct-tape/src/task.c        |  20 ++-
+ .../darlingserver/duct-tape/src/thread.c      |  33 +++-
+ src/external/darlingserver/src/server.cpp     | 149 ++++++++++++++++++
+ 6 files changed, 204 insertions(+), 12 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+index 396c6cb..09cabbf 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+@@ -42,6 +42,7 @@ typedef void (*dtape_hook_thread_set_pending_call_override_f)(void* thread_conte
+ typedef dtape_thread_t* (*dtape_hook_thread_lookup_f)(int id, bool id_is_nsid, bool retain);
+ typedef dtape_thread_t* (*dtape_hook_thread_lookup_eternal_f)(dtape_eternal_id_t eid, bool retain);
+ typedef dtape_thread_state_t (*dtape_hook_thread_get_state_f)(void* thread_context);
++typedef bool (*dtape_hook_thread_get_cpu_times_f)(void* thread_context, dtape_cpu_times_t* times);   /* D483 */
+ typedef int (*dtape_hook_thread_send_signal_f)(void* thread_context, int signal);
+ typedef void (*dtape_hook_thread_context_dispose_f)(void* thread_context);
+ typedef dtape_eternal_id_t (*dtape_hook_thread_eternal_id_f)(void* thread_context);
+@@ -57,6 +58,7 @@ typedef dtape_task_t* (*dtape_hook_task_lookup_f)(int id, bool id_is_nsid, bool
+ typedef dtape_task_t* (*dtape_hook_task_lookup_eternal_f)(dtape_eternal_id_t eid, bool retain);
+ // Darling D373 (SEC-3512-delta D2): false for a task whose process is dead; its task_info then fails, as XNU's does.
+ typedef bool (*dtape_hook_task_get_memory_info_f)(void* task_context, dtape_memory_info_t* memory_info);
++typedef bool (*dtape_hook_task_get_cpu_times_f)(void* task_context, bool terminated, dtape_cpu_times_t* times);   /* D483 */
+ typedef bool (*dtape_hook_task_get_memory_region_info_f)(void* task_context, uintptr_t address, dtape_memory_region_info_t* memory_region_info);
+ typedef uintptr_t (*dtape_hook_task_allocate_pages_f)(void* task_context, size_t page_count, int protection, uintptr_t address_hint, dtape_memory_flags_t flags);
+ typedef int (*dtape_hook_task_free_pages_f)(void* task_context, uintptr_t address, size_t page_count);
+@@ -140,6 +142,8 @@ typedef struct dtape_hooks {
+ 	dtape_hook_task_iterate_shared_regions_f task_iterate_shared_regions;
+ 	dtape_hook_task_range_unmodified_f task_range_unmodified;   /* lab 2 C36 */
+ 	dtape_hook_task_region_is_shared_anonymous_f task_region_is_shared_anonymous;   /* Darling D185 */
++	dtape_hook_thread_get_cpu_times_f thread_get_cpu_times;   /* D483 */
++	dtape_hook_task_get_cpu_times_f task_get_cpu_times;   /* D483 */
+ } dtape_hooks_t;
+ 
+ #ifdef __cplusplus
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
+index 3dd7662..4bb7fe8 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
+@@ -40,6 +40,13 @@ typedef struct dtape_memory_info {
+ 	uint64_t swapped_size;
+ } dtape_memory_info_t;
+ 
++/* D483: CPU time of a thread or task (live or terminated threads), in microseconds. */
++typedef struct dtape_cpu_times {
++	uint64_t user_us;
++	uint64_t system_us;
++	uint64_t age_us;
++} dtape_cpu_times_t;
++
+ typedef enum dtape_memory_protection {
+ 	dtape_memory_protection_none = 0,
+ 	dtape_memory_protection_read = 1 << 0,
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index 1d661d6..a0e74f9 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -43,6 +43,9 @@ struct dtape_thread {
+ 
+ 	bool waiting_suspended;
+ 	bool suspension_dying;   /* Darling D335: set by dtape_thread_dying(); ends thread_wait() (see there) */
++	uint64_t cpu_usage_time_us;   /* D483: last THREAD_BASIC_INFO cpu_usage sample */
++	uint64_t cpu_usage_age_us;
++	int32_t cpu_usage;
+ 	bool lab3_block_wait;   /* lab 3 0228: suspended by thread_block_parameter() for a TH_WAIT wait (see dtape_thread_block_wait_*) */
+ 	void* lab3_pending_kmsg;   /* lab 3 v49 L3-0279: a message ipc_mqueue_post handed to this waiting receiver, not yet consumed */
+ 	void* lab3_pending_port;   /* lab 3 v49 L3-0279: the port that message was sent to */
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 1e16809..93b71dd 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -448,9 +448,13 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 				return KERN_INVALID_ARGUMENT;
+ 			}
+ 
+-			dtape_log_debug("%s: TODO: fetch utimeus and stimeus somehow", __FUNCTION__);
+-			utimeus = 0;
+-			stimeus = 0;
++			/* D483: on XNU, TASK_BASIC_INFO / MACH_TASK_BASIC_INFO report CPU time of terminated threads. */
++			dtape_cpu_times_t cpu_times = {0};
++			if (dtape_hooks->task_get_cpu_times) {
++				dtape_hooks->task_get_cpu_times(task->context, true, &cpu_times);
++			}
++			utimeus = cpu_times.user_us;
++			stimeus = cpu_times.system_us;
+ 
+ 			if (flavor == TASK_BASIC_INFO_32) {
+ 				struct task_basic_info_32* info = (void*)task_info_out;
+@@ -516,9 +520,13 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 			}
+ 			*task_info_count = TASK_THREAD_TIMES_INFO_COUNT;
+ 
+-			dtape_log_debug("%s: TODO: fetch utimeus and stimeus somehow", __FUNCTION__);
+-			uint64_t utimeus = 0;
+-			uint64_t stimeus = 0;
++			/* D483: on XNU, TASK_THREAD_TIMES_INFO reports CPU time of currently live threads. */
++			dtape_cpu_times_t cpu_times = {0};
++			if (dtape_hooks->task_get_cpu_times) {
++				dtape_hooks->task_get_cpu_times(task->context, false, &cpu_times);
++			}
++			uint64_t utimeus = cpu_times.user_us;
++			uint64_t stimeus = cpu_times.system_us;
+ 
+ 			info->user_time.seconds = utimeus / USEC_PER_SEC;
+ 			info->user_time.microseconds = utimeus % USEC_PER_SEC;
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 99d2006..6298347 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -1817,6 +1817,22 @@ kern_return_t thread_depress_abort_from_user(thread_t thread) {
+ 	return KERN_SUCCESS;
+ };
+ 
++/* D483: share of one CPU used by this thread since the previous query (or since it started),
++ * scaled to TH_USAGE_SCALE. Linux counts in 10 ms ticks, so intervals under 100 ms reuse the
++ * last computed usage. Call with the thread locked. */
++static integer_t dtape_thread_cpu_usage(dtape_thread_t* thread, const dtape_cpu_times_t* times) {
++	const uint64_t shortest_us = 100000;
++	uint64_t used = times->user_us + times->system_us;
++
++	if (times->age_us >= thread->cpu_usage_age_us + shortest_us && used >= thread->cpu_usage_time_us) {
++		uint64_t usage = (used - thread->cpu_usage_time_us) * TH_USAGE_SCALE / (times->age_us - thread->cpu_usage_age_us);
++		thread->cpu_usage = usage < TH_USAGE_SCALE ? (integer_t)usage : TH_USAGE_SCALE;
++		thread->cpu_usage_time_us = used;
++		thread->cpu_usage_age_us = times->age_us;
++	}
++	return thread->cpu_usage;
++};
++
+ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_t thread_info_out, mach_msg_type_number_t* thread_info_count) {
+ 	/* Darling D352: XNU refuses a null thread first, as a port of another kind converts to NULL. */
+ 	if (xthread == THREAD_NULL) {
+@@ -1852,11 +1868,16 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 
+ 			thread_basic_info_t info = (thread_basic_info_t) thread_info_out;
+ 			dtape_thread_state_t thread_state = -1;
++			dtape_cpu_times_t times = {0};
++
++			/* D483: read /proc CPU times before taking thread_lock; a dead or kernel thread gets zeros. */
++			if (dtape_hooks->thread_get_cpu_times) {
++				dtape_hooks->thread_get_cpu_times(thread->context, &times);
++			}
+ 
+ 			thread_lock(xthread);
+ 
+-			// TODO: fill in these values properly
+-			info->cpu_usage = 0;
++			info->cpu_usage = dtape_thread_cpu_usage(thread, &times);
+ 			info->flags = 0;
+ 			// lab 2 t28: XNU reports POLICY_TIMESHARE for a timeshare thread and POLICY_RR otherwise. Duct-tape threads are
+ 			// created zeroed (TH_MODE_NONE) and nothing changes their mode, so they are reported as what every new XNU user
+@@ -1864,10 +1885,10 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 			// thread over it and then faulted tearing down its half-built pool.
+ 			info->policy = (xthread->sched_mode == TH_MODE_TIMESHARE || xthread->sched_mode == TH_MODE_NONE) ? POLICY_TIMESHARE : POLICY_RR;
+ 			info->sleep_time = 0;
+-			info->system_time.seconds = 0;
+-			info->system_time.microseconds = 0;
+-			info->user_time.seconds = 0;
+-			info->user_time.microseconds = 0;
++			info->system_time.seconds = times.system_us / USEC_PER_SEC;
++			info->system_time.microseconds = times.system_us % USEC_PER_SEC;
++			info->user_time.seconds = times.user_us / USEC_PER_SEC;
++			info->user_time.microseconds = times.user_us % USEC_PER_SEC;
+ 
+ 			info->suspend_count = xthread->user_stop_count;
+ 
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index ebe2d23..17b437d 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -44,6 +44,7 @@
+ #include <sys/wait.h>
+ #include <malloc.h>
+ #include <time.h>
++#include <dirent.h>   /* D483: /proc/<pid>/task iteration for task CPU times */
+ #include <cstdio> /* Frostline D39 */
+ #include <algorithm>   /* lab 2 C36 */
+ #include <atomic>   /* lab 3 v49 L3-0278 */
+@@ -354,6 +355,152 @@ struct DTapeHooks {
+ 		return static_cast<dtape_thread_state_t>(static_cast<DarlingServer::Thread*>(thread_context)->getRunState());
+ 	};
+ 
++	// D483: parse utime (field 14), stime (field 15), and starttime (field 22) from a /proc/.../stat file.
++	static bool readStatCpuTicks(const char* path, uint64_t& userTicks, uint64_t& sysTicks, uint64_t& startTicks) {
++		int fd = open(path, O_RDONLY | O_CLOEXEC);
++		if (fd < 0) {
++			return false;
++		}
++		char buf[1024];
++		ssize_t n = read(fd, buf, sizeof(buf) - 1);
++		close(fd);
++		if (n <= 0) {
++			return false;
++		}
++		buf[n] = '\0';
++		// Comm field is enclosed in parentheses and may contain spaces or parentheses.
++		const char* p = strrchr(buf, ')');
++		if (!p) {
++			return false;
++		}
++		++p;
++		// After ')': field 3 is state; skip fields 3..13 (11 tokens), read 14 (utime) and 15 (stime),
++		// skip fields 16..21 (6 tokens), read 22 (starttime).
++		auto nextToken = [&p]() -> const char* {
++			while (*p == ' ' || *p == '\t') {
++				++p;
++			}
++			if (!*p || *p == '\n') {
++				return nullptr;
++			}
++			const char* tok = p;
++			while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
++				++p;
++			}
++			return tok;
++		};
++		for (int field = 3; field < 14; ++field) {
++			if (!nextToken()) {
++				return false;
++			}
++		}
++		const char* utok = nextToken();
++		const char* stok = nextToken();
++		if (!utok || !stok) {
++			return false;
++		}
++		for (int field = 16; field < 22; ++field) {
++			if (!nextToken()) {
++				return false;
++			}
++		}
++		const char* btok = nextToken();
++		if (!btok) {
++			return false;
++		}
++		userTicks = strtoull(utok, nullptr, 10);
++		sysTicks = strtoull(stok, nullptr, 10);
++		startTicks = strtoull(btok, nullptr, 10);
++		return true;
++	};
++
++	static uint64_t ticksToUs(uint64_t ticks, uint64_t hz) {
++		return (ticks / hz) * 1000000ull + (ticks % hz) * 1000000ull / hz;
++	};
++
++	static bool dtape_hook_thread_get_cpu_times(void* thread_context, dtape_cpu_times_t* times) {
++		*times = dtape_cpu_times_t{};
++		if (!thread_context) {
++			return false;
++		}
++		auto thread = static_cast<DarlingServer::Thread*>(thread_context);
++		auto process = thread->process();
++		if (!process || process->id() <= 0 || thread->id() <= 0) {
++			return false;
++		}
++		char path[96];
++		snprintf(path, sizeof(path), "/proc/%d/task/%d/stat", static_cast<int>(process->id()), static_cast<int>(thread->id()));
++		uint64_t userTicks = 0, sysTicks = 0, startTicks = 0;
++		if (!readStatCpuTicks(path, userTicks, sysTicks, startTicks)) {
++			return false;
++		}
++		long hz = sysconf(_SC_CLK_TCK);
++		if (hz <= 0) {
++			hz = 100;
++		}
++		struct timespec now = {};
++		clock_gettime(CLOCK_BOOTTIME, &now);
++		uint64_t uptimeUs = static_cast<uint64_t>(now.tv_sec) * 1000000ull + static_cast<uint64_t>(now.tv_nsec) / 1000ull;
++		uint64_t startUs = ticksToUs(startTicks, static_cast<uint64_t>(hz));
++		times->user_us = ticksToUs(userTicks, static_cast<uint64_t>(hz));
++		times->system_us = ticksToUs(sysTicks, static_cast<uint64_t>(hz));
++		times->age_us = uptimeUs > startUs ? uptimeUs - startUs : 0;
++		return true;
++	};
++
++	static bool dtape_hook_task_get_cpu_times(void* task_context, bool terminated, dtape_cpu_times_t* times) {
++		*times = dtape_cpu_times_t{};
++		if (!task_context) {
++			return false;
++		}
++		auto process = static_cast<DarlingServer::Process*>(task_context);
++		int pid = static_cast<int>(process->id());
++		if (pid <= 0) {
++			return false;
++		}
++		char path[96];
++		snprintf(path, sizeof(path), "/proc/%d/stat", pid);
++		uint64_t totalUser = 0, totalSys = 0, procStart = 0;
++		if (!readStatCpuTicks(path, totalUser, totalSys, procStart)) {
++			return false;
++		}
++		// Sum live threads from /proc/<pid>/task/*/stat so TASK_THREAD_TIMES_INFO reports live threads
++		// and MACH_TASK_BASIC_INFO / TASK_BASIC_INFO_* report terminated threads (total - live), matching XNU.
++		uint64_t liveUser = 0, liveSys = 0;
++		char taskDir[64];
++		snprintf(taskDir, sizeof(taskDir), "/proc/%d/task", pid);
++		if (DIR* dir = opendir(taskDir)) {
++			while (struct dirent* ent = readdir(dir)) {
++				if (ent->d_name[0] < '0' || ent->d_name[0] > '9') {
++					continue;
++				}
++				char tpath[128];
++				snprintf(tpath, sizeof(tpath), "/proc/%d/task/%.32s/stat", pid, ent->d_name);
++				uint64_t tu = 0, ts = 0, tb = 0;
++				if (readStatCpuTicks(tpath, tu, ts, tb)) {
++					liveUser += tu;
++					liveSys += ts;
++				}
++			}
++			closedir(dir);
++		}
++		if (liveUser > totalUser) {
++			liveUser = totalUser;
++		}
++		if (liveSys > totalSys) {
++			liveSys = totalSys;
++		}
++		long hz = sysconf(_SC_CLK_TCK);
++		if (hz <= 0) {
++			hz = 100;
++		}
++		uint64_t u = terminated ? (totalUser - liveUser) : liveUser;
++		uint64_t s = terminated ? (totalSys - liveSys) : liveSys;
++		times->user_us = ticksToUs(u, static_cast<uint64_t>(hz));
++		times->system_us = ticksToUs(s, static_cast<uint64_t>(hz));
++		return true;
++	};
++
+ 	static int dtape_hook_thread_send_signal(void* thread_context, int signal) {
+ 		try {
+ 			static_cast<DarlingServer::Thread*>(thread_context)->sendSignal(signal);
+@@ -763,6 +910,8 @@ struct DTapeHooks {
+ 		.task_iterate_shared_regions = DarlingServer::D373Guarded<dtape_hook_task_iterate_shared_regions>::call,
+ 		.task_range_unmodified = DarlingServer::D373Guarded<dtape_hook_task_range_unmodified>::call,   // lab 2 C36
+ 		.task_region_is_shared_anonymous = DarlingServer::D373Guarded<dtape_hook_task_region_is_shared_anonymous>::call,   // Darling D185
++		.thread_get_cpu_times = DarlingServer::D373Guarded<dtape_hook_thread_get_cpu_times>::call,   // D483
++		.task_get_cpu_times = DarlingServer::D373Guarded<dtape_hook_task_get_cpu_times>::call,   // D483
+ 	};
+ };
+ 
+-- 
+2.43.0
+

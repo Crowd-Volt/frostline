@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:30:26 +0000
+Subject: [PATCH] fix(server): a closed kqueue channel stops receiving (D474)
+
+What: MessageQueue::receiveMany() takes a `connected` flag (false by default) that Kqchan sets to true when draining its SOCK_SEQPACKET socket. When `connected` is true, an empty message (msg_len == 0) marks peer EOF, replaces the receive slot, and stops the receive loop instead of queuing empty messages.
+
+Why: on Linux, recvmmsg() on a connected SOCK_SEQPACKET socket whose peer has closed returns a full batch of zero-length messages instead of 0. Kqchan's `while (_inbox.receiveMany(...))` loop previously queued empty messages indefinitely when a peer closed between readability notification and the receive call.
+
+How it stays right: any pending non-empty messages before EOF are still queued and delivered; once an empty message is seen on a connected socket, `canReadMore` becomes false and the loop exits so the pending hang-up event cleans up the channel. The datagram listener socket keeps `connected = false`.
+
+Evidence: host unit test canon/darling/tests/run_dserver_kqchan_eof_test.sh exercises MessageQueue::receiveMany() on a SOCK_SEQPACKET socketpair whose peer sends a message and closes.
+
+Origin: ported from x86sim/darlingserver (GPL-3.0).
+---
+ .../internal-include/darlingserver/message.hpp         |  7 ++++++-
+ src/external/darlingserver/src/kqchan.cpp              |  4 ++--
+ src/external/darlingserver/src/message.cpp             | 10 ++++++++--
+ 3 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/message.hpp b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+index 851c300..c0b4dca 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/message.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+@@ -210,7 +210,12 @@ namespace DarlingServer {
+ 		 */
+ 		int retryTimeoutMs() const;
+ 
+-		bool receiveMany(int socket);
++		/**
++		 * D474: `connected` is true for a connected socket (such as a kqchan SOCK_SEQPACKET pair).
++		 * Once the peer closes its end, recvmmsg() returns empty messages (msg_len == 0) instead of
++		 * returning 0 like recvmsg(); stop receiving at the first empty message rather than queuing it.
++		 */
++		bool receiveMany(int socket, bool connected = false);
+ 
+ 		// lab 2 C23: send at once from the calling thread when nothing is queued; otherwise queue (keeps the order)
+ 		void sendOrPush(Message&& message, int socket);
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index 15e2386..0e8abc6 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -139,8 +139,8 @@ int DarlingServer::Kqchan::setup() {
+ 
+ 			kqchanLog.debug() << *self << ": socket has pending incoming messages" << kqchanLog.endLog;
+ 
+-			// receive them all
+-			while (self->_inbox.receiveMany(self->_socket->fd()));
++			// receive them all (D474: connected SEQPACKET socket; stop on peer EOF)
++			while (self->_inbox.receiveMany(self->_socket->fd(), true));
+ 
+ 			// process the messages
+ 			self->_processMessages();
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 35235d4..4272348 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -824,7 +824,7 @@ int DarlingServer::MessageQueue::retryTimeoutMs() const {
+ 	return now >= _retryAtMs ? 0 : static_cast<int>(_retryAtMs - now);
+ };
+ 
+-bool DarlingServer::MessageQueue::receiveMany(int socket) {
++bool DarlingServer::MessageQueue::receiveMany(int socket, bool connected) {
+ 	bool canReadMore = true;
+ 	bool resetRetried = false;   // D172
+ 	std::unique_lock lock(_lock);
+@@ -866,6 +866,12 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 
+ 		for (size_t i = 0; i < ret; ++i) {
+ 			messages[i].rawHeader() = mmsgs[i].msg_hdr;
++			if (connected && mmsgs[i].msg_len == 0) {
++				// D474: EOF on a connected socket; replace slot so any control fds close and stop reading.
++				messages[i] = Message();
++				canReadMore = false;
++				continue;
++			}
+ 			messages[i].data().resize(mmsgs[i].msg_len);
+ 			messages[i].setAddress(Address(*(const struct sockaddr_un*)mmsgs[i].msg_hdr.msg_name, mmsgs[i].msg_hdr.msg_namelen));
+ 			_messages.push_back(std::move(messages[i]));
+@@ -873,7 +879,7 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 			messages[i] = Message();
+ 		}
+ 
+-		if (ret > 0 && (size_t)ret < messages.size()) {
++		if (!canReadMore || (ret > 0 && (size_t)ret < messages.size())) {
+ 			/* fewer than asked for: recvmmsg found the queue empty after the last one, which is what one more question would
+ 			 * say. Whatever comes from here on raises an edge of its own (EPOLLET). An error that ended the round is kept by
+ 			 * the kernel (sk_err) for the next receive, as it was for that question. */
+-- 
+2.43.0
+

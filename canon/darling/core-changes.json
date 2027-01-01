@@ -4,5 +4,54 @@
   "release": "4.40.1",
   "kit_sha256": "7a0346eece60d3ac1ceabe077842da134d3ad04b4423840a804818b13743470c"
  },
- "changes": []
+ "changes": [
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN10DTapeHooks16readStatCpuTicksEPKcRmS2_S2_",
+   "reason": "D483: helper reading Linux procfs stat user/system ticks for thread and task CPU time hooks"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN10DTapeHooks29dtape_hook_task_get_cpu_timesEPvbP15dtape_cpu_times",
+   "reason": "D483: duct-tape hook reporting live and terminated task CPU times from Linux procfs stat"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN10DTapeHooks31dtape_hook_thread_get_cpu_timesEPvP15dtape_cpu_times",
+   "reason": "D483: duct-tape hook reporting per-thread CPU times and cpu_usage from Linux procfs task stat"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer11D373GuardedIXadL_ZN10DTapeHooks29dtape_hook_task_get_cpu_timesEPvbP15dtape_cpu_timesEEE4callES2_bS4_",
+   "reason": "D483: D373 exception-guard wrapper for the task_get_cpu_times duct-tape hook"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer11D373GuardedIXadL_ZN10DTapeHooks31dtape_hook_thread_get_cpu_timesEPvP15dtape_cpu_timesEEE4callES2_S4_",
+   "reason": "D483: D373 exception-guard wrapper for the thread_get_cpu_times duct-tape hook"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer12MessageQueue11receiveManyEib",
+   "reason": "D474: MessageQueue::receiveMany(int, bool) overload distinguishing connected SEQPACKET peer EOF from empty DGRAM packets"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZNSt8functionIFvvEEaSEDn",
+   "reason": "D481: std::function<void()>::operator=(nullptr_t) instantiation clearing currentContinuation before temporary runner teardown"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export removed",
+   "symbol": "_ZN13DarlingServer12MessageQueue11receiveManyEi",
+   "reason": "D474: replaced by receiveMany(int, bool) overload with default peerCanClose parameter"
+  }
+ ]
 }

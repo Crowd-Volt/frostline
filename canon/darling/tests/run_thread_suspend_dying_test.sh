@@ -69,7 +69,7 @@ typedef struct thread* thread_t;
 #define THREAD_NULL ((thread_t)NULL)
 
 typedef struct dtape_thread {
-	bool processing_signal, waiting_suspended, suspension_dying;
+	bool processing_signal, waiting_suspended, suspension_dying, lab3_interrupt_deferred;
 	unsigned long lab3_sigexc_gen;
 	dtape_mutex_t suspension_mutex;
 	dtape_condvar_t suspension_condvar;
@@ -84,6 +84,7 @@ static dtape_thread_t* dtape_thread_for_xnu_thread(thread_t t) {
 #define thread_mtx_lock(t) pthread_mutex_lock(&(t)->mtx)
 #define thread_mtx_unlock(t) pthread_mutex_unlock(&(t)->mtx)
 static void dtape_lab3_wr_note(thread_t t, int r, unsigned w) { (void)t; (void)r; (void)w; }
+static void dtape_wait_timer_cancel_locked(thread_t t) { (void)t; }
 static kern_return_t clear_wait_internal(thread_t t, wait_result_t r) { (void)t; (void)r; return 0; }
 /* the suspension signal goes to a thread that is exiting: it never takes it, so it never parks */
 static void thread_hold(thread_t t) { t->suspend_count++; }

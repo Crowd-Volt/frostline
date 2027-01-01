@@ -82,6 +82,12 @@ probes=(
     run_dserver_worker_catch_test.sh
     run_dserver_thread_leave_test.sh
     run_dserver_hook_guard_test.sh
+    run_dserver_kqchan_eof_test.sh
+    run_wq_batch_delivery_test.sh
+    run_pselect_hires_test.sh
+    run_dserver_unint_wait_test.sh
+    run_vm_protect_unaligned_test.sh
+    run_dserver_cputime_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

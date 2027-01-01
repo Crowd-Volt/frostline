@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:34:41 +0000
+Subject: [PATCH] fix(server): do not create a thread for a process being
+ retired (D480)
+
+What: Thread::Thread() now acquires a shared lock on process->_rwlock and checks `!process->_dead && process->_dtapeTask` before creating its duct-tape thread and S2C semaphores. Call::callFromMessage() tracks newly registered threads and notifies them dead if the process died before registration completed.
+
+Why: a worker retiring a dead process marks it dead and clears process->_dtapeTask under _rwlock (D260). Previously, the main loop could construct a new Thread for that process without locking _rwlock, passing a null or freed _dtapeTask to dtape_thread_create() and crashing darlingserver.
+
+How it stays right: holding shared_lock(process->_rwlock) across dtape_thread_create and dtape_semaphore_create orders thread creation against Process::notifyDead()'s unique_lock(process->_rwlock); if the process dies between Thread::Thread() and registerWithProcess(), callFromMessage() sees process->isDead() and notifies the new thread dead immediately.
+
+Evidence: code audit against Process::notifyDead() (D260); verified with full core host probes and gates.
+
+Origin: ported from x86sim/darlingserver 21ddb89 (GPL-3.0).
+---
+ src/external/darlingserver/src/call.cpp   |  8 ++++++++
+ src/external/darlingserver/src/thread.cpp | 22 ++++++++++++++++------
+ 2 files changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 2378926..80dae65 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -176,6 +176,7 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			}
+ 		}
+ 
++		bool newThread = false;
+ 		auto threadFactory = [&]() {
+ 			std::shared_ptr<Thread> tmp = nullptr;
+ 
+@@ -204,6 +205,7 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 
+ 			tmp->setAddress(requestMessage.address());
+ 			tmp->registerWithProcess();
++			newThread = true;
+ 			return tmp;
+ 		};
+ 		thread = known ? known : threadRegistry().registerIfAbsent(header->tid, threadFactory);
+@@ -241,6 +243,12 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			}
+ 		}
+ 
++		if (newThread && process->isDead()) {
++			// D480: the process died before this new thread registered with it, so its death did not reach the thread
++			thread->notifyDead();
++			return nullptr;
++		}
++
+ 		thread->setAddress(requestMessage.address());
+ 	}
+ 
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index f90b809..98ae709 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -405,12 +405,22 @@ DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void*
+ 		throw std::system_error(ESRCH, std::generic_category(), "Failed to find thread ID within darlingserver's namespace");
+ 	}
+ 
+-	// NOTE: it's okay to use raw `this` without a shared pointer because the duct-taped thread will always live for less time than this Thread instance
+-	_dtapeThread = dtape_thread_create(process->_dtapeTask, _nstid, this);
+-	_s2cPerformSempahore = dtape_semaphore_create(process->_dtapeTask, 1);
+-	_s2cReplySempahore = dtape_semaphore_create(process->_dtapeTask, 0);
+-	_s2cInterruptEnterSemaphore = dtape_semaphore_create(process->_dtapeTask, 0);
+-	_s2cInterruptExitSemaphore = dtape_semaphore_create(process->_dtapeTask, 0);
++	{
++		// D480: a worker retiring the process marks it dead and clears _dtapeTask under _rwlock (D260).
++		// Hold a shared lock across dtape thread/semaphore creation so the task stays alive until our
++		// duct-tape objects hold their references on it.
++		std::shared_lock processLock(process->_rwlock);
++		if (process->_dead || !process->_dtapeTask) {
++			throw std::system_error(ESRCH, std::generic_category(), "The process of the new thread has died");
++		}
++
++		// NOTE: it's okay to use raw `this` without a shared pointer because the duct-taped thread will always live for less time than this Thread instance
++		_dtapeThread = dtape_thread_create(process->_dtapeTask, _nstid, this);
++		_s2cPerformSempahore = dtape_semaphore_create(process->_dtapeTask, 1);
++		_s2cReplySempahore = dtape_semaphore_create(process->_dtapeTask, 0);
++		_s2cInterruptEnterSemaphore = dtape_semaphore_create(process->_dtapeTask, 0);
++		_s2cInterruptExitSemaphore = dtape_semaphore_create(process->_dtapeTask, 0);
++	}
+ 
+ 	threadLog.info() << "New thread created with ID " << _tid << " and NSID " << _nstid << " for process with ID " << (process ? process->id() : -1) << " and NSID " << (process ? process->nsid() : -1);
+ 
+-- 
+2.43.0
+
