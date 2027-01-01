@@ -44,7 +44,11 @@ class PrepareUITests(unittest.TestCase):
             (runner / "Frameworks/PlatformDependency.framework/payload").write_text(
                 "synthetic platform dependency"
             )
-            for name in ("First", "Second"):
+            own = ["-DisableDiagnosticScreenshots", "NO"]  # the target's own word stays
+            for name, given, passed in (
+                ("First", ["-seed", "1"], ["-seed", "1", own[0], "YES"]),
+                ("Second", own, own),
+            ):
                 products = root / name
                 (products / f"{name}.xctest").mkdir(parents=True)
                 (products / f"{name}.xctest/test").write_text(name)
@@ -69,6 +73,7 @@ class PrepareUITests(unittest.TestCase):
                     TestHostPath="__TESTROOT__/Absent.app",
                     TestBundlePath=f"__TESTHOST__/PlugIns/{name}.xctest",
                     UITargetAppPath=f"__TESTROOT__/{name}.app",
+                    CommandLineArguments=given,
                 )
                 xr = products / "tests.xctestrun"
                 xr.write_bytes(plistlib.dumps({name: target}))
@@ -88,6 +93,7 @@ class PrepareUITests(unittest.TestCase):
                     (host / "Frameworks/PlatformDependency.framework/payload").is_file()
                 )
                 self.assertEqual(cfg["ui_target"]["bundle_id"], "example.test." + name)
+                self.assertEqual(cfg["arguments"], passed)
                 self.assertIn(
                     "@SIMROOT@/Developer/Library/PrivateFrameworks",
                     cfg["child_env"]["DYLD_FRAMEWORK_PATH"],

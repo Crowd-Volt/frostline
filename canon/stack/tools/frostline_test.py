@@ -1066,6 +1066,8 @@ def prepare(xctestrun, target=None, platform=None):
         cfg = {'mode': 'hosted', 'arguments': list(t.get('CommandLineArguments', [])), 'env': {}, 'child_env': env}
         if ui_target:
             cfg['ui_target'] = {k: ui_target[k] for k in ('app_name', 'bundle_id', 'executable', 'path')}
+            if NO_STEP_PICTURES not in cfg['arguments']:
+                cfg['arguments'] += [NO_STEP_PICTURES, 'YES']
     else:
         env = {k: v.replace('@APPDIR@', '@APP@') for k, v in env.items()}
         cfg = {'mode': 'logic', 'arguments': list(t.get('CommandLineArguments', [])) + ['@APP@/' + bundle_leaf], 'env': env, 'child_env': {}}
@@ -1113,6 +1115,9 @@ def configure(cfg, skip_file):
     return cfg
 
 
+# XCTest takes a picture at every step of a UI test, for Xcode's report. Nothing here reads them, and they cost 40 % of the phone's processor time and a quarter of
+# the test's (MEASURED, 15 taps). A target that passes the argument itself keeps its own value; the test's own screenshots are not touched.
+NO_STEP_PICTURES = '-DisableDiagnosticScreenshots'
 SCREENS = 'xct-screens'     # in the run's folder: N.png and N.txt, what was on the screen when a UI test failed
 SCREEN = re.compile(r'^frostline-xctconfig screen (\d{1,3}) of -\[.+\]$', re.M)   # the test's own name for itself has no module: whose it is, its place among the tests' lines says
 SCREEN_MAX = {'.png': 16 << 20, '.txt': 1 << 20}   # of one file
