@@ -746,7 +746,7 @@ if sys.argv[1] == 'admit':
     sys.exit(tree.main(['admit']))
 tree.__file__ = __file__
 state = Path(sys.argv[1])
-with mock.patch.object(tree, 'only_the_tree_operation'):
+with mock.patch.object(tree, 'only_the_tree_operation', list):
     views = tree.ViewMounts(state, state / 'dn-12345678/p', None)
     code = tree.host(state, state, views, [sys.executable, '-c', sys.argv[2]])
 tree.exit_with_status(code)

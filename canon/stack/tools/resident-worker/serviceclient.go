@@ -43,6 +43,9 @@ func toolsDir() (string, error) {
 
 // inPython goes on as the Python that has done this so far: same PID, same descriptors, same arguments.
 func inPython(argv ...string) int {
+	if len(argv) == 0 {
+		return 2
+	}
 	err := syscall.Exec(argv[0], argv, os.Environ())
 	fmt.Fprintf(os.Stderr, "frostline-launch: %s: %v\n", argv[0], err)
 	return 2
