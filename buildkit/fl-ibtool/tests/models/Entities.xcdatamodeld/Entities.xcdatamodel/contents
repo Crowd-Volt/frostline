@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25436" systemVersion="27A100" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
+    <entity name="RelA" representedClassName="RelA" syncable="YES">
+        <relationship name="one" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="RelB" inverseName="a" inverseEntity="RelB" syncable="YES" />
+        <relationship name="casc" maxCount="1" deletionRule="Cascade" destinationEntity="RelB" syncable="YES" />
+        <relationship name="deny" optional="YES" maxCount="1" deletionRule="Deny" destinationEntity="RelB" syncable="YES" />
+        <relationship name="noact" optional="YES" maxCount="1" deletionRule="No Action" destinationEntity="RelB" syncable="YES" />
+        <relationship name="ord" optional="YES" toMany="YES" ordered="YES" deletionRule="Nullify" destinationEntity="RelB" syncable="YES" />
+        <relationship name="cnt" toMany="YES" minCount="2" maxCount="4" deletionRule="Nullify" destinationEntity="RelB" syncable="YES" />
+        <relationship name="tr" optional="YES" transient="YES" maxCount="1" deletionRule="Nullify" destinationEntity="RelB" syncable="YES" />
+        <relationship name="ren" optional="YES" elementID="oldrel" versionHashModifier="m" maxCount="1" deletionRule="Nullify" destinationEntity="RelB" syncable="YES" />
+    </entity>
+    <entity name="RelB" representedClassName="RelB" syncable="YES">
+        <relationship name="a" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="RelA" inverseName="one" inverseEntity="RelA" syncable="YES" />
+    </entity>
+    <entity name="InheritBase" representedClassName="InheritBase" syncable="YES" isAbstract="YES">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="InheritKid" representedClassName="InheritKid" syncable="YES" parentEntity="InheritBase" elementID="OldKid" versionHashModifier="k1">
+        <attribute name="y" optional="YES" attributeType="String" />
+        <relationship name="b" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="InheritBase" syncable="YES" />
+    </entity>
+    <entity name="InheritGrand" representedClassName="InheritGrand" syncable="YES" parentEntity="InheritKid">
+        <attribute name="z" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="InheritInfo" representedClassName="InheritInfo" syncable="YES">
+        <userInfo>
+            <entry key="k" value="v" />
+        </userInfo>
+        <attribute name="q" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="IndexE" representedClassName="IndexE" syncable="YES">
+        <attribute name="a" optional="YES" attributeType="String" />
+        <attribute name="b" optional="YES" attributeType="String" />
+        <attribute name="c" optional="YES" attributeType="Integer 16" />
+        <fetchIndex name="byA">
+            <fetchIndexElement property="a" type="Binary" order="ascending" />
+        </fetchIndex>
+        <fetchIndex name="byAB">
+            <fetchIndexElement property="a" type="Binary" order="descending" />
+            <fetchIndexElement property="b" type="RTree" order="ascending" />
+        </fetchIndex>
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="a" />
+                <constraint value="b" />
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="c" />
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="I1A" representedClassName="I1A" syncable="YES">
+        <attribute name="x" optional="YES" attributeType="Float" />
+        <attribute name="y" optional="YES" attributeType="Integer 16" indexed="YES" />
+        <fetchIndex name="rt">
+            <fetchIndexElement property="x" type="RTree" order="ascending" />
+            <fetchIndexElement property="y" type="RTree" order="ascending" />
+        </fetchIndex>
+    </entity>
+    <entity name="E3P" representedClassName="E3P" syncable="YES">
+        <attribute name="a" optional="YES" attributeType="String" />
+        <attribute name="b" optional="YES" attributeType="String" />
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="b" />
+                <constraint value="a" />
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="a" />
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="E3K" representedClassName="E3K" syncable="YES" parentEntity="E3P">
+        <attribute name="c" optional="YES" attributeType="String" />
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="c" />
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="E4P" representedClassName="" syncable="YES">
+        <attribute name="u" optional="YES" attributeType="Undefined" transient="YES" />
+        <attribute name="t" optional="YES" attributeType="Transformable" customClassName="Foo" valueTransformerName="MyT" />
+        <userInfo>
+            <entry key="b" value="1" />
+            <entry key="a" value="2" />
+        </userInfo>
+    </entity>
+    <entity name="E4NoClass" />
+    <entity name="E4Mod" representedClassName="Other.Thing" syncable="NO">
+        <attribute name="x" optional="YES" attributeType="String" syncable="NO" />
+    </entity>
+    <entity name="E4Mo2" representedClassName=".Thing" syncable="YES">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="E8P" representedClassName="E8P" syncable="YES" isAbstract="YES">
+        <relationship name="k" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="E8Q" inverseName="p" inverseEntity="E8Q" syncable="YES" />
+        <attribute name="i" optional="YES" attributeType="String" indexed="YES" />
+    </entity>
+    <entity name="E8PK" representedClassName="E8PK" syncable="YES" parentEntity="E8P">
+        <attribute name="j" optional="YES" attributeType="String" indexed="YES" />
+    </entity>
+    <entity name="E8Q" representedClassName="E8Q" syncable="YES">
+        <relationship name="p" maxCount="1" minCount="1" deletionRule="Nullify" destinationEntity="E8PK" inverseName="k" inverseEntity="E8P" syncable="YES" />
+        <relationship name="q" maxCount="1" deletionRule="Nullify" destinationEntity="E8Q" inverseName="q" inverseEntity="E8Q" syncable="YES" />
+    </entity>
+    <entity name="Q1A" representedClassName="Q1A" syncable="YES">
+        <relationship name="parent" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Q1A" inverseName="children" inverseEntity="Q1A" syncable="YES" />
+        <relationship name="children" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Q1A" inverseName="parent" inverseEntity="Q1A" syncable="YES" />
+        <relationship name="friend" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Q1A" inverseName="friend" inverseEntity="Q1A" syncable="YES" />
+        <relationship name="kid" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Q1K" inverseName="up" inverseEntity="Q1K" syncable="YES" />
+    </entity>
+    <entity name="Q1K" representedClassName="Q1K" syncable="YES" parentEntity="Q1A">
+        <relationship name="up" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Q1A" inverseName="kid" inverseEntity="Q1A" syncable="YES" />
+        <relationship name="same" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Q1K" inverseName="same" inverseEntity="Q1K" syncable="YES" />
+    </entity>
+    <entity name="ConfA" representedClassName="ConfA" syncable="YES">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="ConfB" representedClassName="ConfB" syncable="YES">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <configuration name="One">
+        <memberEntity name="ConfA" />
+    </configuration>
+    <configuration name="Two" usedWithCloudKit="YES">
+        <memberEntity name="ConfA" />
+        <memberEntity name="ConfB" />
+    </configuration>
+</model>

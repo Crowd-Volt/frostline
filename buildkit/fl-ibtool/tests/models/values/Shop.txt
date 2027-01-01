@@ -1,0 +1,976 @@
+== Shop.cdm
+ is a NSMappingModel
+.NSEntityMappings[0] is a NSEntityMapping
+.NSEntityMappings[0].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[0].NSAttributeMappings[0].NSDestinationPropertyName = 'birthday'
+.NSEntityMappings[0].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[0].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'birthday'
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[0].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[0].NSAttributeMappings[1] is a NSPropertyMapping
+.NSEntityMappings[0].NSAttributeMappings[1].NSDestinationPropertyName = 'fullName'
+.NSEntityMappings[0].NSAttributeMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[0].NSAttributeMappings[1].NSUserInfo = None
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0] is a NSKeyPathExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSArguments[0].NSKeyPath = 'firstName'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 4
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSOperand.NSVariable = 'source'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'lastName'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSOperand.NSVariable = 'entityPolicy'
+.NSEntityMappings[0].NSAttributeMappings[1].NSValueExpression.NSSelectorName = 'fullNameWithFirst:last:'
+.NSEntityMappings[0].NSDestinationEntityName = 'Customer'
+.NSEntityMappings[0].NSDestinationEntityVersionHash = b"\x14\xc9\x80m\x17b\x85\xf7\xef\xc4i==\x08\x8d\xf1\xcc\xa7\x9f\xb6\xd1`_^'\x8d\xe2\xd3\xca\xd1\n\xe6"
+.NSEntityMappings[0].NSEntityMigrationPolicyClassName = 'Shop.CustomerPolicy'
+.NSEntityMappings[0].NSMappingName = 'People'
+.NSEntityMappings[0].NSMappingType = 1
+.NSEntityMappings[0].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[0].NSRelationshipMappings[0].NSDestinationPropertyName = 'coupons'
+.NSEntityMappings[0].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[0].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'Coupon'
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSVariableExpression
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 2
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSVariable = 'source'
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[0].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[0].NSRelationshipMappings[1] is a NSPropertyMapping
+.NSEntityMappings[0].NSRelationshipMappings[1].NSDestinationPropertyName = 'orders'
+.NSEntityMappings[0].NSRelationshipMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[0].NSRelationshipMappings[1].NSUserInfo = None
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[0].NSConstantValue = 'OrderToOrder'
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'orders'
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[0].NSRelationshipMappings[1].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[0].NSSourceEntityName = 'Customer'
+.NSEntityMappings[0].NSSourceEntityVersionHash = b'L\x08\xc0\xea\xcfd\x0bY6GH\x94\xee7.\xa5\xab\x17k\r\xcf\x8em|\x0c\xb1\xa1\x15\x1c\x06\x1f\xe3'
+.NSEntityMappings[0].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[0].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[0].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Customer'
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[0].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[0].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[0].NSUserInfo = None
+.NSEntityMappings[1] is a NSEntityMapping
+.NSEntityMappings[1].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[1].NSAttributeMappings[0].NSDestinationPropertyName = 'city'
+.NSEntityMappings[1].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[1].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'city'
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[1].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[1].NSAttributeMappings[1] is a NSPropertyMapping
+.NSEntityMappings[1].NSAttributeMappings[1].NSDestinationPropertyName = 'country'
+.NSEntityMappings[1].NSAttributeMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[1].NSAttributeMappings[1].NSUserInfo = None
+.NSEntityMappings[1].NSAttributeMappings[1].NSValueExpression is a NSConstantValueExpression
+.NSEntityMappings[1].NSAttributeMappings[1].NSValueExpression.NSConstantValue = "Côte d'Ivoire"
+.NSEntityMappings[1].NSAttributeMappings[1].NSValueExpression.NSExpressionType = 0
+.NSEntityMappings[1].NSAttributeMappings[2] is a NSPropertyMapping
+.NSEntityMappings[1].NSAttributeMappings[2].NSDestinationPropertyName = 'isChecked'
+.NSEntityMappings[1].NSAttributeMappings[2].NSPropertyTransforms = None
+.NSEntityMappings[1].NSAttributeMappings[2].NSUserInfo = None
+.NSEntityMappings[1].NSAttributeMappings[2].NSValueExpression is a NSConstantValueExpression
+.NSEntityMappings[1].NSAttributeMappings[2].NSValueExpression.NSConstantValue = 1
+.NSEntityMappings[1].NSAttributeMappings[2].NSValueExpression.NSExpressionType = 0
+.NSEntityMappings[1].NSAttributeMappings[3] is a NSPropertyMapping
+.NSEntityMappings[1].NSAttributeMappings[3].NSDestinationPropertyName = 'score'
+.NSEntityMappings[1].NSAttributeMappings[3].NSPropertyTransforms = None
+.NSEntityMappings[1].NSAttributeMappings[3].NSUserInfo = None
+.NSEntityMappings[1].NSAttributeMappings[3].NSValueExpression is a NSConstantValueExpression
+.NSEntityMappings[1].NSAttributeMappings[3].NSValueExpression.NSConstantValue = 2
+.NSEntityMappings[1].NSAttributeMappings[3].NSValueExpression.NSExpressionType = 0
+.NSEntityMappings[1].NSAttributeMappings[4] is a NSPropertyMapping
+.NSEntityMappings[1].NSAttributeMappings[4].NSDestinationPropertyName = 'weight'
+.NSEntityMappings[1].NSAttributeMappings[4].NSPropertyTransforms = None
+.NSEntityMappings[1].NSAttributeMappings[4].NSUserInfo = None
+.NSEntityMappings[1].NSAttributeMappings[4].NSValueExpression is a NSConstantValueExpression
+.NSEntityMappings[1].NSAttributeMappings[4].NSValueExpression.NSConstantValue = 0.25
+.NSEntityMappings[1].NSAttributeMappings[4].NSValueExpression.NSExpressionType = 0
+.NSEntityMappings[1].NSDestinationEntityName = 'Address'
+.NSEntityMappings[1].NSDestinationEntityVersionHash = b'\x87\xc9\xc6\xcdq\xd5\xf9\xc2\xf6\x12\x07\xb0e\xba2o\xa3\x17\xc9\x14\xe42\xbf\x10\xd5\x13\xbc\xb7\x81\xb7\xd0\xba'
+.NSEntityMappings[1].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[1].NSMappingName = 'CustomerToAddress'
+.NSEntityMappings[1].NSMappingType = 5
+.NSEntityMappings[1].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[1].NSRelationshipMappings[0].NSDestinationPropertyName = 'orders'
+.NSEntityMappings[1].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[1].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'OrderToOrder'
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'orders'
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[1].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[1].NSSourceEntityName = 'Customer'
+.NSEntityMappings[1].NSSourceEntityVersionHash = b'L\x08\xc0\xea\xcfd\x0bY6GH\x94\xee7.\xa5\xab\x17k\r\xcf\x8em|\x0c\xb1\xa1\x15\x1c\x06\x1f\xe3'
+.NSEntityMappings[1].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[1].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[1].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Customer'
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[1].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[1].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[1].NSUserInfo = None
+.NSEntityMappings[2] is a NSEntityMapping
+.NSEntityMappings[2].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[2].NSAttributeMappings[0].NSDestinationPropertyName = 'date'
+.NSEntityMappings[2].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[2].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'date'
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[2].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[2].NSAttributeMappings[1] is a NSPropertyMapping
+.NSEntityMappings[2].NSAttributeMappings[1].NSDestinationPropertyName = 'number'
+.NSEntityMappings[2].NSAttributeMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[2].NSAttributeMappings[1].NSUserInfo = None
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSArguments = []
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand is a NSKeyPathExpression
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSArguments[0].NSKeyPath = 'number'
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSExpressionType = 4
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSOperand.NSVariable = 'source'
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSOperand.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[2].NSAttributeMappings[1].NSValueExpression.NSSelectorName = 'stringValue'
+.NSEntityMappings[2].NSDestinationEntityName = 'Order'
+.NSEntityMappings[2].NSDestinationEntityVersionHash = b've\x01m\x08=O\xfd\xda\xbdQ\xd4\x7f\xdf[\xb6\x05\x10\xd2C\x92\x04c\xa7{\x9ai\x9d\xe3/\xa9\xbc'
+.NSEntityMappings[2].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[2].NSMappingName = 'OrderToOrder'
+.NSEntityMappings[2].NSMappingType = 5
+.NSEntityMappings[2].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[2].NSRelationshipMappings[0].NSDestinationPropertyName = 'address'
+.NSEntityMappings[2].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[2].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'CustomerToAddress'
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'customer'
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[2].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[2].NSRelationshipMappings[1] is a NSPropertyMapping
+.NSEntityMappings[2].NSRelationshipMappings[1].NSDestinationPropertyName = 'customer'
+.NSEntityMappings[2].NSRelationshipMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[2].NSRelationshipMappings[1].NSUserInfo = None
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[0].NSConstantValue = 'People'
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'customer'
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[2].NSRelationshipMappings[1].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[2].NSRelationshipMappings[2] is a NSPropertyMapping
+.NSEntityMappings[2].NSRelationshipMappings[2].NSDestinationPropertyName = 'products'
+.NSEntityMappings[2].NSRelationshipMappings[2].NSPropertyTransforms = None
+.NSEntityMappings[2].NSRelationshipMappings[2].NSUserInfo = None
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[0].NSConstantValue = 'ProductToProduct'
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'products'
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[2].NSRelationshipMappings[2].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[2].NSSourceEntityName = 'Order'
+.NSEntityMappings[2].NSSourceEntityVersionHash = b'\xc2:{\x87\xdf\xcbF\x95\xechc\x1f^\xc2\x15|>\x8b\x12J\xa7\xeb\xab&\xf6S[^\xb7\x90\x84k'
+.NSEntityMappings[2].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[2].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[2].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Order'
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'number > 0'
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[2].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[2].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[2].NSUserInfo/why = 'a number is a text now'
+.NSEntityMappings[3] is a NSEntityMapping
+.NSEntityMappings[3].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[3].NSAttributeMappings[0].NSDestinationPropertyName = 'name'
+.NSEntityMappings[3].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[3].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'name'
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[3].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[3].NSAttributeMappings[1] is a NSPropertyMapping
+.NSEntityMappings[3].NSAttributeMappings[1].NSDestinationPropertyName = 'photo'
+.NSEntityMappings[3].NSAttributeMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[3].NSAttributeMappings[1].NSUserInfo = None
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSKeyPath = 'photo'
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[3].NSAttributeMappings[1].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[3].NSAttributeMappings[2] is a NSPropertyMapping
+.NSEntityMappings[3].NSAttributeMappings[2].NSDestinationPropertyName = 'price'
+.NSEntityMappings[3].NSAttributeMappings[2].NSPropertyTransforms = None
+.NSEntityMappings[3].NSAttributeMappings[2].NSUserInfo = None
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSArguments[0].NSKeyPath = 'price'
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[3].NSAttributeMappings[2].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[3].NSAttributeMappings[3] is a NSPropertyMapping
+.NSEntityMappings[3].NSAttributeMappings[3].NSDestinationPropertyName = 'stock'
+.NSEntityMappings[3].NSAttributeMappings[3].NSPropertyTransforms = None
+.NSEntityMappings[3].NSAttributeMappings[3].NSUserInfo = None
+.NSEntityMappings[3].NSAttributeMappings[3].NSValueExpression = None
+.NSEntityMappings[3].NSDestinationEntityName = 'Product'
+.NSEntityMappings[3].NSDestinationEntityVersionHash = b"\xb7\x12'I\xafo{`&N\xa9Uw\x05b\xebJ\xff\xbc\x87\xbe\xd8V\x91\x96v\x81T\xbc\xben\x04"
+.NSEntityMappings[3].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[3].NSMappingName = 'ProductToProduct'
+.NSEntityMappings[3].NSMappingType = 4
+.NSEntityMappings[3].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[3].NSRelationshipMappings[0].NSDestinationPropertyName = 'orders'
+.NSEntityMappings[3].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[3].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'OrderToOrder'
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'orders'
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[3].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[3].NSRelationshipMappings[1] is a NSPropertyMapping
+.NSEntityMappings[3].NSRelationshipMappings[1].NSDestinationPropertyName = 'shelf'
+.NSEntityMappings[3].NSRelationshipMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[3].NSRelationshipMappings[1].NSUserInfo = None
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[0].NSConstantValue = 'ShelfToShelf'
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'shelf'
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[3].NSRelationshipMappings[1].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[3].NSSourceEntityName = 'Product'
+.NSEntityMappings[3].NSSourceEntityVersionHash = b'Ao\xf4\x97\x18\x90t\xee\x83\x83\xb5\x9d\xb1\xff}\x82$6\x0cB\x0c*\xf5\x8eo\xd0\xd0_\xe4l\xd2X'
+.NSEntityMappings[3].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[3].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[3].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Product'
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[3].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[3].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[3].NSUserInfo = None
+.NSEntityMappings[4] is a NSEntityMapping
+.NSEntityMappings[4].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[4].NSAttributeMappings[0].NSDestinationPropertyName = 'key'
+.NSEntityMappings[4].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[4].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'key'
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[4].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[4].NSAttributeMappings[1] is a NSPropertyMapping
+.NSEntityMappings[4].NSAttributeMappings[1].NSDestinationPropertyName = 'value'
+.NSEntityMappings[4].NSAttributeMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[4].NSAttributeMappings[1].NSUserInfo = None
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSKeyPath = 'value'
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[4].NSAttributeMappings[1].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[4].NSDestinationEntityName = 'Setting'
+.NSEntityMappings[4].NSDestinationEntityVersionHash = b'\xef\x1fE\xb6\xb8\xbfpw\xc5dc\xd6\x90Z\xba@\x14\xe7O\xf0SFpz\x1f\xe0\xd29\xb8&_\xa7'
+.NSEntityMappings[4].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[4].NSMappingName = 'SettingToSetting'
+.NSEntityMappings[4].NSMappingType = 4
+.NSEntityMappings[4].NSRelationshipMappings = []
+.NSEntityMappings[4].NSSourceEntityName = 'Setting'
+.NSEntityMappings[4].NSSourceEntityVersionHash = b'\xa1\x84\xbc\xbd\xacQa\xaa\xff\x01P\xc4\x04U\xd6\xd7:\xb4\x8c\xecY\x8e}\xda\x9c\x8c?*\x8f\xf3\x9c\xe1'
+.NSEntityMappings[4].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[4].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[4].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Setting'
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[4].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[4].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[4].NSUserInfo = None
+.NSEntityMappings[5] is a NSEntityMapping
+.NSEntityMappings[5].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[5].NSAttributeMappings[0].NSDestinationPropertyName = 'row9'
+.NSEntityMappings[5].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[5].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'row9'
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[5].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[5].NSAttributeMappings[1] is a NSPropertyMapping
+.NSEntityMappings[5].NSAttributeMappings[1].NSDestinationPropertyName = 'row10'
+.NSEntityMappings[5].NSAttributeMappings[1].NSPropertyTransforms = None
+.NSEntityMappings[5].NSAttributeMappings[1].NSUserInfo = None
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSArguments[0].NSKeyPath = 'row10'
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[5].NSAttributeMappings[1].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[5].NSAttributeMappings[2] is a NSPropertyMapping
+.NSEntityMappings[5].NSAttributeMappings[2].NSDestinationPropertyName = 'row_'
+.NSEntityMappings[5].NSAttributeMappings[2].NSPropertyTransforms = None
+.NSEntityMappings[5].NSAttributeMappings[2].NSUserInfo = None
+.NSEntityMappings[5].NSAttributeMappings[2].NSValueExpression = None
+.NSEntityMappings[5].NSDestinationEntityName = 'Shelf'
+.NSEntityMappings[5].NSDestinationEntityVersionHash = b'\x84\x05)\x8b\xfc)!3\xacl\xcdi\xa3^\x1a\xc5=\x8e\x16\xc8\xa6\xfd\xa2\x88\xbb"\x84D\xe27W\x8b'
+.NSEntityMappings[5].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[5].NSMappingName = 'ShelfToShelf'
+.NSEntityMappings[5].NSMappingType = 4
+.NSEntityMappings[5].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[5].NSRelationshipMappings[0].NSDestinationPropertyName = 'items'
+.NSEntityMappings[5].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[5].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'items'
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'items'
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[5].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForSourceRelationshipNamed:sourceInstances:'
+.NSEntityMappings[5].NSSourceEntityName = 'Shelf'
+.NSEntityMappings[5].NSSourceEntityVersionHash = b'c\x1d}e\x90\x87M>\xe6s\x13=\xf2\x12\x90\xc6\xe81\x92lJ\xabI\xe0\x94s\xe9m\xd46\x99L'
+.NSEntityMappings[5].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[5].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[5].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Shelf'
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[5].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[5].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[5].NSUserInfo = None
+.NSEntityMappings[6] is a NSEntityMapping
+.NSEntityMappings[6].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[6].NSAttributeMappings[0].NSDestinationPropertyName = 'text'
+.NSEntityMappings[6].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[6].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'text'
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[6].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[6].NSDestinationEntityName = 'Memo'
+.NSEntityMappings[6].NSDestinationEntityVersionHash = b'\xdc\x99\xeb\x95\xba\x9f\xf9+\x94\xd1;(\xd6\xdaN\xd9H\xe1V\x01\xa5\xf6nt\xc1\xc7XXh\xbbe\x9e'
+.NSEntityMappings[6].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[6].NSMappingName = 'NoteToMemo'
+.NSEntityMappings[6].NSMappingType = 5
+.NSEntityMappings[6].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[6].NSRelationshipMappings[0].NSDestinationPropertyName = 'labels'
+.NSEntityMappings[6].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[6].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'label'
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'label'
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[6].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForSourceRelationshipNamed:sourceInstances:'
+.NSEntityMappings[6].NSSourceEntityName = 'Note'
+.NSEntityMappings[6].NSSourceEntityVersionHash = b'\x84\xcb\xa5\xd1\xf73(.\xce\xc4\xd3p\x88\x04zK/\xca\xbd\xce^\xfd\xa9\xe8\xdf\x9e,\xd5e\\|\x9a'
+.NSEntityMappings[6].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[6].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[6].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Note'
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[6].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[6].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[6].NSUserInfo = None
+.NSEntityMappings[7] is a NSEntityMapping
+.NSEntityMappings[7].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[7].NSAttributeMappings[0].NSDestinationPropertyName = 'title'
+.NSEntityMappings[7].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[7].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'title'
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[7].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[7].NSDestinationEntityName = 'Label'
+.NSEntityMappings[7].NSDestinationEntityVersionHash = b'u\x8f\xe6\x89\xe2D\xae\x82\xfbD\xeb&\xfc\xda}\xd6C\xce\xbd\x94\x93?S\xebd\xbc\x1c\xb88\xe3?\x9f'
+.NSEntityMappings[7].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[7].NSMappingName = 'LabelToLabel'
+.NSEntityMappings[7].NSMappingType = 5
+.NSEntityMappings[7].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[7].NSRelationshipMappings[0].NSDestinationPropertyName = 'notes'
+.NSEntityMappings[7].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[7].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression is a NSFunctionExpression
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSConstantValue = 'NoteToMemo'
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1] is a NSKeyPathExpression
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSArguments[0].NSKeyPath = 'notes'
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSExpressionType = 4
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand is a NSVariableExpression
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSExpressionType = 2
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSOperand.NSVariable = 'source'
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSArguments[1].NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[7].NSRelationshipMappings[0].NSValueExpression.NSSelectorName = 'destinationInstancesForEntityMappingNamed:sourceInstances:'
+.NSEntityMappings[7].NSSourceEntityName = 'Label'
+.NSEntityMappings[7].NSSourceEntityVersionHash = b'\x02\xfb>\xbf\xdd\xca\xfb\x02\x9a\xd4\xbbx 1d\xaf\x84\x1c\x97\xa8\xe2c\xd4\x18\xca\x9a?\xeb1\xed\x85\xb8'
+.NSEntityMappings[7].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[7].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[7].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Label'
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[7].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[7].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[7].NSUserInfo = None
+.NSEntityMappings[8] is a NSEntityMapping
+.NSEntityMappings[8].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[8].NSAttributeMappings[0].NSDestinationPropertyName = 'name'
+.NSEntityMappings[8].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[8].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'name'
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[8].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[8].NSDestinationEntityName = 'Badge'
+.NSEntityMappings[8].NSDestinationEntityVersionHash = b'M@g\xd5z\x81$(\x11\xe5\xd7\xa9\xdc\xd7?\xe0\xd1\xe2\xf4\xf4\xa9\xde\xc2\x9a\x05\x0b\xf1\xe2\x8b\xcd\xf5<'
+.NSEntityMappings[8].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[8].NSMappingName = 'TagToBadge'
+.NSEntityMappings[8].NSMappingType = 5
+.NSEntityMappings[8].NSRelationshipMappings = []
+.NSEntityMappings[8].NSSourceEntityName = 'Tag'
+.NSEntityMappings[8].NSSourceEntityVersionHash = b'\x8a\xf6Rn6p\x8c\x0c\xbd\x97b&\xfes\xb4\xa7\x13\xdc\xdd\xba\x89V;\x86\xa6\xdd\x00\x9eM\xdd4\xb0'
+.NSEntityMappings[8].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[8].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[8].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Tag'
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[8].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[8].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[8].NSUserInfo = None
+.NSEntityMappings[9] is a NSEntityMapping
+.NSEntityMappings[9].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[9].NSAttributeMappings[0].NSDestinationPropertyName = 'size'
+.NSEntityMappings[9].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[9].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'size'
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[9].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[9].NSDestinationEntityName = 'Crate'
+.NSEntityMappings[9].NSDestinationEntityVersionHash = b'\x96{\xa8>\xd8Y\x1c\xcc\xbcAe\xf4`\x13\x95\xf9\x18\x9aJ\xb8\xd0\x88\x91\xc0\t\xc8OoL\xf91\xa6'
+.NSEntityMappings[9].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[9].NSMappingName = 'CrateToCrate'
+.NSEntityMappings[9].NSMappingType = 5
+.NSEntityMappings[9].NSRelationshipMappings = []
+.NSEntityMappings[9].NSSourceEntityName = 'Crate'
+.NSEntityMappings[9].NSSourceEntityVersionHash = b'\xffz\x91[\x91z\x16 \xfeC\x07\xc1 :\xbf\x87\x94\x98\x8f\xc6\x07\x96\xb2f\xbd\xc0tw\xa2\xc0U0'
+.NSEntityMappings[9].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[9].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[9].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Crate'
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[9].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[9].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[9].NSUserInfo = None
+.NSEntityMappings[10] is a NSEntityMapping
+.NSEntityMappings[10].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[10].NSAttributeMappings[0].NSDestinationPropertyName = 'name'
+.NSEntityMappings[10].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[10].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'name'
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[10].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[10].NSDestinationEntityName = 'Theme'
+.NSEntityMappings[10].NSDestinationEntityVersionHash = b'/\x1cW\xb10=Cg\xcc\xd3\xf6\xa8\x8aD\x1c\x7fR}H\x07\x8a^{\xe4/\xe8.\xf9x\x7f\x9d^'
+.NSEntityMappings[10].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[10].NSMappingName = 'ThemeToTheme'
+.NSEntityMappings[10].NSMappingType = 5
+.NSEntityMappings[10].NSRelationshipMappings = []
+.NSEntityMappings[10].NSSourceEntityName = 'Theme'
+.NSEntityMappings[10].NSSourceEntityVersionHash = b'\x8e\x8b\x95\xa1\x8a]9\xad\x9c\x10\xc7R\x98dv\nz\xf2zz\xae05\xb1\x1f\xa4]\xc5\x1a\xc2 \x9a'
+.NSEntityMappings[10].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[10].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[10].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Theme'
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[10].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[10].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[10].NSUserInfo = None
+.NSEntityMappings[11] is a NSEntityMapping
+.NSEntityMappings[11].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[11].NSAttributeMappings[0].NSDestinationPropertyName = 'name'
+.NSEntityMappings[11].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[11].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression is a NSKeyPathExpression
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSArguments[0].NSKeyPath = 'name'
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSExpressionType = 4
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSOperand.NSVariable = 'source'
+.NSEntityMappings[11].NSAttributeMappings[0].NSValueExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[11].NSDestinationEntityName = 'Unit'
+.NSEntityMappings[11].NSDestinationEntityVersionHash = b'\x85Mt\xfd:\xe0\x07\x11\xec\x10#\xf5h\x06\xb3\xd8\xb9\xd4\xdc\xec\xb4\x7f\x8a\x16@\xb1\xa3\x9a\x1d\x9fjB'
+.NSEntityMappings[11].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[11].NSMappingName = 'UnitToUnit'
+.NSEntityMappings[11].NSMappingType = 5
+.NSEntityMappings[11].NSRelationshipMappings = []
+.NSEntityMappings[11].NSSourceEntityName = 'Unit'
+.NSEntityMappings[11].NSSourceEntityVersionHash = b'\x03\xe1\xcc*g\xc4\xd1e\xcd\xa06\xa6\x87\x9a\xf1\x04O\x8bQ\x02Vq\xd6"\x00\x8bq:9\xd3~\x9f'
+.NSEntityMappings[11].NSSourceExpression is a NSFetchRequestExpression
+.NSEntityMappings[11].NSSourceExpression.NSCountOnlyFlag = False
+.NSEntityMappings[11].NSSourceExpression.NSExpressionType = 50
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression is a NSFunctionExpression
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSArguments[0] is a NSConstantValueExpression
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSArguments[0].NSConstantValue = 'Unit'
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSArguments[0].NSExpressionType = 0
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSArguments[1] is a NSConstantValueExpression
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSArguments[1].NSConstantValue = 'TRUEPREDICATE'
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSArguments[1].NSExpressionType = 0
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSExpressionType = 4
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[11].NSSourceExpression.NSFRExpression.NSSelectorName = 'fetchRequestForSourceEntityNamed:predicateString:'
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression is a NSKeyPathExpression
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSArguments[0].NSExpressionType = 10
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSArguments[0].NSKeyPath = 'sourceContext'
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSExpressionType = 4
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSOperand is a NSVariableExpression
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSOperand.NSExpressionType = 2
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSOperand.NSVariable = 'manager'
+.NSEntityMappings[11].NSSourceExpression.NSMOCExpression.NSSelectorName = 'valueForKeyPath:'
+.NSEntityMappings[11].NSUserInfo = None
+.NSEntityMappings[12] is a NSEntityMapping
+.NSEntityMappings[12].NSAttributeMappings = []
+.NSEntityMappings[12].NSDestinationEntityName = None
+.NSEntityMappings[12].NSDestinationEntityVersionHash = None
+.NSEntityMappings[12].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[12].NSMappingName = 'Draft'
+.NSEntityMappings[12].NSMappingType = 3
+.NSEntityMappings[12].NSRelationshipMappings = []
+.NSEntityMappings[12].NSSourceEntityName = 'Draft'
+.NSEntityMappings[12].NSSourceEntityVersionHash = b'\xe3\xbc(\x05u\x06PfdK\xc0\xcb\xba\x9bU=O?\xb4Cc\x04n\xa0\xdf\xbc\xc26\xf7\xd5A\xb4'
+.NSEntityMappings[12].NSSourceExpression = None
+.NSEntityMappings[12].NSUserInfo = None
+.NSEntityMappings[13] is a NSEntityMapping
+.NSEntityMappings[13].NSAttributeMappings[0] is a NSPropertyMapping
+.NSEntityMappings[13].NSAttributeMappings[0].NSDestinationPropertyName = 'code'
+.NSEntityMappings[13].NSAttributeMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[13].NSAttributeMappings[0].NSUserInfo = None
+.NSEntityMappings[13].NSAttributeMappings[0].NSValueExpression = None
+.NSEntityMappings[13].NSDestinationEntityName = 'Coupon'
+.NSEntityMappings[13].NSDestinationEntityVersionHash = b'\x04\xbc.\xe2\xaeC8L9\xfb} e\x00\xd6\xda\xaf\xe2\x9d\xf9\xc8\xc1+\xd9(_L\xd4\xad\x9e\x17\xa3'
+.NSEntityMappings[13].NSEntityMigrationPolicyClassName = None
+.NSEntityMappings[13].NSMappingName = 'Coupon'
+.NSEntityMappings[13].NSMappingType = 2
+.NSEntityMappings[13].NSRelationshipMappings[0] is a NSPropertyMapping
+.NSEntityMappings[13].NSRelationshipMappings[0].NSDestinationPropertyName = 'customer'
+.NSEntityMappings[13].NSRelationshipMappings[0].NSPropertyTransforms = None
+.NSEntityMappings[13].NSRelationshipMappings[0].NSUserInfo = None
+.NSEntityMappings[13].NSRelationshipMappings[0].NSValueExpression = None
+.NSEntityMappings[13].NSSourceEntityName = None
+.NSEntityMappings[13].NSSourceEntityVersionHash = None
+.NSEntityMappings[13].NSSourceExpression = None
+.NSEntityMappings[13].NSUserInfo = None
+.NSEntityMappingsByName/Coupon = the NSEntityMapping Coupon
+.NSEntityMappingsByName/CrateToCrate = the NSEntityMapping CrateToCrate
+.NSEntityMappingsByName/CustomerToAddress = the NSEntityMapping CustomerToAddress
+.NSEntityMappingsByName/Draft = the NSEntityMapping Draft
+.NSEntityMappingsByName/LabelToLabel = the NSEntityMapping LabelToLabel
+.NSEntityMappingsByName/NoteToMemo = the NSEntityMapping NoteToMemo
+.NSEntityMappingsByName/OrderToOrder = the NSEntityMapping OrderToOrder
+.NSEntityMappingsByName/People = the NSEntityMapping People
+.NSEntityMappingsByName/ProductToProduct = the NSEntityMapping ProductToProduct
+.NSEntityMappingsByName/SettingToSetting = the NSEntityMapping SettingToSetting
+.NSEntityMappingsByName/ShelfToShelf = the NSEntityMapping ShelfToShelf
+.NSEntityMappingsByName/TagToBadge = the NSEntityMapping TagToBadge
+.NSEntityMappingsByName/ThemeToTheme = the NSEntityMapping ThemeToTheme
+.NSEntityMappingsByName/UnitToUnit = the NSEntityMapping UnitToUnit

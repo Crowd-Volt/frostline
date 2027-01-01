@@ -39,9 +39,14 @@ echo "prefix=$PREFIX"
 PREFIX_TMPFS=0
 # canon4.11: an installed kit mounts through its path-checked helper (it asks the namespace service); the lab keeps sudo -n mount/umount
 if [ -n "${FROSTLINE_HOME:-}" ]; then
-  MNT_HELPER=(/usr/bin/python3 -B "$FROSTLINE_HOME/stack/tools/frostline_mount.py")
-  do_tmpfs(){ "${MNT_HELPER[@]}" tmpfs "$PREFIX" "$PREFIX_BYTES" 2>/dev/null; }
-  do_umount(){ "${MNT_HELPER[@]}" umount "$1" 2>/dev/null; }
+  # the kit's Go helper asks for it without a Python of its own; a kit without one, or with one this box does not run, asks as before
+  mnt(){
+    local rc=127
+    if [ -x "$FROSTLINE_HOME/stack/tools/frostline-resident" ]; then rc=0; "$FROSTLINE_HOME/stack/tools/frostline-resident" mount "$@" || rc=$?; fi
+    case $rc in 126|127) /usr/bin/python3 -B "$FROSTLINE_HOME/stack/tools/frostline_mount.py" "$@" ;; *) return "$rc" ;; esac
+  }
+  do_tmpfs(){ mnt tmpfs "$PREFIX" "$PREFIX_BYTES" 2>/dev/null; }
+  do_umount(){ mnt umount "$1" 2>/dev/null; }
 else
   do_tmpfs(){ sudo -n mount -t tmpfs -o "size=$PREFIX_BYTES,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev" tmpfs "$PREFIX" 2>/dev/null; }
   do_umount(){ sudo -n umount -l -- "$1"; }
