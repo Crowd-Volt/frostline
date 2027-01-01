@@ -58,6 +58,7 @@ class Look:
     def __init__(self, path, reader=None):
         self.path, self.reader = Path(path), reader                     # READER: the program of the kit that takes the pictures out of an Assets.car
         self.phone, self.store, self.notes, self.unseen, self.what = [], [], [], list(UNSEEN), ''
+        self.signed, self.identifiers = False, []
         with tempfile.TemporaryDirectory(prefix='flb-check-') as room:
             self.room, self.top = Path(room), None
             app = self.app()
@@ -151,7 +152,8 @@ class Look:
         if not self.step(app.name, self.code, app, about):
             wrong = self.step(app.name, programs.wrong, app)
             self.phone += [one for one in wrong if one not in self.phone] if isinstance(wrong, list) else []
-        inside = [one for one in programs.bundles(app)[1:]]
+        inside = programs.bundles(app)[1:]
+        self.identifiers = [str(programs.info(one).get('CFBundleIdentifier')) for one in [app, *inside]]
         for one in [app, *inside, *sorted(app.glob('Frameworks/*.framework'))]:
             if one != app and not programs.info(one):
                 self.refuse('%s has no Info.plist that can be read' % one.relative_to(app), phone=True)
@@ -216,7 +218,7 @@ class Look:
                     for said in seals.sums(own.get(one), one, part, image):
                         self.refuse('%s: %s' % (name, said), phone=True)
                     if one in own and seals.signed(image):
-                        self.signed(app, own[one], image)
+                        self.certified(app, own[one], image)
                 if one in own and mine and mine[0][1].signature:
                     for said in seals.resources(own[one], one):
                         self.refuse('%s: %s' % (own[one].name, said), phone=True)
@@ -226,7 +228,8 @@ class Look:
         privacy.manifests()
         if swift and self.top and not (self.top / 'SwiftSupport').is_dir():
             self.refuse("it holds Swift's own libraries (%s) and no folder SwiftSupport beside Payload" % seals.named(swift), 90426)
-        if whole and whole.signature and seals.signed(whole):
+        self.signed = bool(whole and whole.signature and seals.signed(whole))
+        if self.signed:
             if unsigned:
                 self.refuse('not signed: %s' % seals.named(unsigned), phone=True)
         elif whole:
@@ -255,7 +258,7 @@ class Look:
         if said and image.oldest and order(image.oldest) > order(said):
             self.refuse('%s needs iOS %s, and its Info.plist promises %s (MinimumOSVersion)' % (name, image.oldest.removesuffix('.0'), said), 90208, phone=True)
 
-    def signed(self, app, bundle, image):
+    def certified(self, app, bundle, image):
         """The program of BUNDLE is signed with a certificate"""
         if bundle.suffix == '.framework':
             return

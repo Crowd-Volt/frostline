@@ -97,12 +97,13 @@ def archived(path, scheme):
     return schemes.configured(folder, scheme, 'archive')
 
 
-def pack(app, out):
-    """Write the .ipa OUT: a zip archive with APP in its folder Payload. The same app gives the same file."""
+def pack(app, out, more=()):
+    """Write the .ipa OUT: a zip archive with APP in its folder Payload, and beside that the folders MORE. The same app gives the same file."""
     part = out.with_name(out.name + '.part')
+    rows = [(one, start + one.relative_to(top.parent).as_posix()) for top, start in [(app, 'Payload/'), *((folder, '') for folder in more)] for one in sorted([top, *top.rglob('*')])]
     with zipfile.ZipFile(part, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as made:
-        for one in sorted([app, *app.rglob('*')]):
-            name, mode = 'Payload/%s' % one.relative_to(app.parent), one.lstat().st_mode
+        for one, name in rows:
+            mode = one.lstat().st_mode
             entry = zipfile.ZipInfo(name + '/' * (one.is_dir() and not one.is_symlink()), (1980, 1, 1, 0, 0, 0))
             entry.external_attr, entry.create_system = mode << 16, 3
             if one.is_symlink():

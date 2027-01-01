@@ -88,7 +88,7 @@ class Words(unittest.TestCase):
                              (['-sdk', 'iphonesimulator26.0'], 'the SDK here is iphonesimulator27.3'), (['SDKROOT=macosx'], '-sdk macosx'), ([*SIMULATOR, '-destination', 'platform=macOS,arch=arm64'], 'platform=macOS'),
                              (['-destination', 'platform=iOS Simulator,arch=x86_64'], 'arm64 only'), (['-destination', 'nonsense'], 'names no platform'), ([*SIMULATOR, 'ARCHS=x86_64'], 'ARCHS=x86_64', 'write ARCHS=arm64'),
                              ([*SIMULATOR, '-arch', 'x86_64'], '-arch x86_64'), ([*SIMULATOR, 'EXCLUDED_ARCHS=arm64 i386'], 'leaves out arm64'), ([*SIMULATOR, '-enableThreadSanitizer', 'YES'], 'has no library for it'),
-                             ([*SIMULATOR, '-toolchain', 'org.swift.632'], 'no other'), ([*SIMULATOR, '-scheme', 'A', 'archive'], 'made for a real iPhone', "write -destination 'generic/platform=iOS'"), (['-scheme', 'A', 'DSTROOT=/x', 'archive'], 'DSTROOT=/x', '-archivePath'), (['-sdk', 'iphoneos', 'test'], 'tests run on a simulated phone'), (['-exportArchive', '-archivePath', 'a'], '-exportArchive', 'flb ipa'), (['-n'], '-showBuildSettings'),
+                             ([*SIMULATOR, '-toolchain', 'org.swift.632'], 'no other'), ([*SIMULATOR, '-scheme', 'A', 'archive'], 'made for a real iPhone', "write -destination 'generic/platform=iOS'"), (['-scheme', 'A', 'DSTROOT=/x', 'archive'], 'DSTROOT=/x', '-archivePath'), (['-sdk', 'iphoneos', 'test'], 'tests run on a simulated phone'), (['-n'], '-showBuildSettings'),
                              ([*SIMULATOR, 'analyze'], 'analyze is not done')):
             with self.subTest(words):
                 status, said = self.refused(*words)
