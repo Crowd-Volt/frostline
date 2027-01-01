@@ -271,6 +271,26 @@ class OneCopy(unittest.TestCase):
         self.assertEqual(F.prune_staged(BID)["staged_removed"], 1)
         self.assertFalse(mine.exists())
 
+    def test_the_cleanup_takes_what_a_killed_save_of_a_registration_left(self) -> None:
+        store, key = self.root / "lsd-store", "0123456789abcdef01234567"
+        old, new = time.time() - F.LSD_LEFT_S - 60, time.time()
+        gone = [f".app-{key}.0123456789ab", f".app-{key}.drop.0123456789ab"]
+        gone += [f".{key}.0123456789ab"]  # of the system's own store
+        stay = [f"app-{key}", key, ".app-notes", f".app-{key}.0123456789ac"]
+        for name in gone + stay:
+            (store / name).mkdir(parents=True)
+            (store / name / "x.csstore").write_bytes(b"12345")
+            os.utime(store / name, (old, old))
+        os.utime(store / stay[-1], (new, new))  # a phone saves this one right now
+        aim = self.root / "aim"
+        aim.mkdir()
+        (store / f".app-{key}.0123456789ad").symlink_to(aim)
+        out = F.prune_staged(BID)
+        left = sorted(p.name for p in store.iterdir())
+        self.assertEqual(left, sorted([*stay, f".app-{key}.0123456789ad"]))
+        self.assertEqual((out["lsd_removed"], out["bytes"], out["errors"]), (3, 15, 0))
+        self.assertTrue(aim.is_dir())
+
     def test_the_cleanup_asks_the_sessions_again_once_it_has_the_copy(self) -> None:
         mine = Path(F.stage_app(self.build("mine"))[0])
         for mark in "ab":
