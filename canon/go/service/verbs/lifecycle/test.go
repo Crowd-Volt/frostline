@@ -683,7 +683,8 @@ type testSummary struct {
 // failureResult is frostline_test.failure_result: the first failed case and its evidence, or the runner stage when no case
 // reported a failure.
 func failureResult(s *testSummary, summaryPath, logPath string) map[string]any {
-	for _, t := range s.Tests {
+	for i := range s.Tests {
+		t := &s.Tests[i]
 		if t.Result != "failed" && t.Result != "crashed" {
 			continue
 		}
