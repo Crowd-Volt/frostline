@@ -32,7 +32,7 @@ class LaunchUnit(unittest.TestCase):
         text = (STACK / 'runner/run.sh').read_text()
         block = re.search(r'^if \[ -z "\$\{FROSTLINE_LAUNCH_UNIT:-\}" \]; then\n.*?^fi$', text, re.M | re.S)
         self.assertIsNotNone(block)
-        self.assertLess(block.start(), text.index('"$STACK/runner/launch.py"'))
+        self.assertLess(block.start(), text.index('"$STACK/runner/launch_main.py"'))
         script = block.group(0) + '\npython3 -c \'import os; print(os.environ["FROSTLINE_LAUNCH_UNIT"])\''
         env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_LAUNCH_UNIT'}
         for given in (None, UNIT):
