@@ -315,6 +315,50 @@ class Runs(Case):
         self.assertEqual([each.name for each in one], ['ShopTests/Other/one() or ShopTests/Suite/one()', 'ShopTests/Suite/one()'][:1] + [one[1].name])
         self.assertEqual(lacking, [])
 
+    def test_swift_testing_with_full_names(self):
+        """Frostline 0.6.1+ reports each Swift Testing test under Module.Suite with framework='swift-testing'"""
+        bundle = self.bundle(tests=('testOld',), swift=[('Cart', 'adds()'), ('Basket', 'adds()'), ('Outer.Inner', 'deep()'), ('', 'alone()'), ('Later', 'wait()')])
+        results, lacking = self.ran(bundle, [
+            ('testOld', 'passed'),
+            ('adds()', 'passed', {'class': 'ShopTests.Cart', 'framework': 'swift-testing'}),
+            ('adds()', 'failed', {'class': 'ShopTests.Basket', 'framework': 'swift-testing', 'failures': ['ShopTests.swift:9:5: Expectation failed: 3 == 2']}),
+            ('deep()', 'passed', {'class': 'ShopTests.Outer/Inner', 'framework': 'swift-testing'}),
+            ('alone()', 'passed', {'class': 'ShopTests', 'framework': 'swift-testing'}),
+            ('Later', 'skipped', {'class': 'ShopTests', 'framework': 'swift-testing'}),
+        ])
+        self.assertEqual(lacking, [])
+        self.assertEqual([(one.name, one.state) for one in results], [
+            ('ShopTests/ShopTests/testOld', 'passed'),
+            ('ShopTests/Cart/adds()', 'passed'),
+            ('ShopTests/Basket/adds()', 'failed'),
+            ('ShopTests/Outer/Inner/deep()', 'passed'),
+            ('ShopTests/alone()', 'passed'),
+            ('ShopTests/Later', 'skipped'),
+        ])
+        self.assertEqual(results[2].failures, [(str(self.source), '9', 'Expectation failed: 3 == 2')])
+        # JUnit fallback without summary.json (no 'framework' field), including logic bundle with no module prefix and free function as SwiftTesting
+        junit = ('<testsuites>'
+                 '<testcase classname="RefusalTests" name="anEmptyLine()"/>'
+                 '<testcase classname="Outer/Inner" name="deep()"/>'
+                 '<testcase classname="SwiftTesting" name="alone()"/>'
+                 '</testsuites>')
+        b2 = self.bundle('logic', tests=(), swift=[('RefusalTests', 'anEmptyLine()'), ('Outer.Inner', 'deep()'), ('', 'alone()')])
+        res2, lack2 = self.ran(b2, junit=junit, answer={'finished': True})
+        self.assertEqual(([(one.name, one.state) for one in res2], lack2), ([
+            ('ShopTests/RefusalTests/anEmptyLine()', 'passed'),
+            ('ShopTests/Outer/Inner/deep()', 'passed'),
+            ('ShopTests/alone()', 'passed'),
+        ], []))
+        # Unchosen deep test with same function name as a chosen test: full names keep the chosen one and drop only the unchosen one
+        b3 = self.bundle(tests=('testOld',), swift=[('Cart', 'same()'), ('Outer.Inner', 'same()'), ('Outer.Inner', 'other()')])
+        b3.chosen = [b3.tests[1]]
+        res3, lack3 = self.ran(b3, [
+            ('same()', 'passed', {'class': 'ShopTests.Cart', 'framework': 'swift-testing'}),
+            ('same()', 'passed', {'class': 'ShopTests.Outer/Inner', 'framework': 'swift-testing'}),
+            ('other()', 'passed', {'class': 'ShopTests.Outer/Inner', 'framework': 'swift-testing'}),
+        ])
+        self.assertEqual(([one.name for one in res3], lack3), (['ShopTests/Cart/same()'], []))
+
     def test_the_values_that_swift_testing_saw(self):
         said = ['◇ Test two(number:) started.', '◇ Test one() started.', '✘ Test two(number:) recorded an issue with 1 argument number → 2 at ShopTests.swift:9:71: Expectation failed: number != 2',
                 '↳ number != 2 → false', '↳   number → 2', '✘ Test one() recorded an issue at ShopTests.swift:10:6: Issue recorded', '↳ so it is', '✘ Test two(number:) with 3 test cases failed after 0.001 seconds with 1 issue.']
