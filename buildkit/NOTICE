@@ -98,6 +98,11 @@ assets/patches/0009-vector-pictures.patch
     https://github.com/matinzd/paron, commit defc047, crates/vector/src/svg.rs, pdf.rs and gradient.rs, MIT,
     Copyright (c) 2026 Matin Zadeh Dolatabad
 
+assets/patches/0010-symbols.patch
+    what Xcode writes for the way a symbol is rendered and for its direction, and the order of the attributes of its drawing, follow Paron,
+    https://github.com/matinzd/paron, commit defc047, docs/CAR.md, crates/paron/src/assets/catalog.rs and crates/vector/src/symbol.rs, MIT,
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug
