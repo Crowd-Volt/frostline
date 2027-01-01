@@ -10,7 +10,8 @@ ARM64, ARM64E = 0x100000c, 2
 PROCESSORS = {ARM64: 'arm64', 0x1000007: 'x86_64', 7: 'i386', 12: 'armv7', 0x200000c: 'arm64_32'}
 IPHONE = 2
 SYSTEMS = {1: 'the Mac', 3: 'Apple TV', 4: 'Apple Watch', 6: 'Mac Catalyst', 7: 'the iOS simulator', 8: 'the simulator of Apple TV', 9: 'the simulator of Apple Watch', 11: 'Vision Pro'}
-LIBRARY, WEAK, RPATH, SIGNATURE, ENCRYPTION, VERSION, OLD_VERSION, SYMBOLS, UUID = 0xc, 0x80000018, 0x8000001c, 0x1d, 0x2c, 0x32, 0x25, 0x2, 0x1b
+LIBRARY, WEAK, RPATH, SIGNATURE, ENCRYPTION, VERSION, OLD_VERSION, SYMBOLS, UUID, SEGMENT = 0xc, 0x80000018, 0x8000001c, 0x1d, 0x2c, 0x32, 0x25, 0x2, 0x1b, 0x19
+OBJECT, PROGRAM, SHARED = 1, 2, 6                                       # kinds of Mach-O files
 SPAN = '@rpath/libswiftCompatibilitySpan.dylib'
 ASKS = {                                                                # the classes with which an app asks a person for something, what for, and the texts of which one must be there
     'AVCaptureDevice': ('the camera or the microphone', 'NSCameraUsageDescription', 'NSMicrophoneUsageDescription'),
@@ -56,38 +57,57 @@ def text(data, at, end):
     return data[at:end].split(b'\0', 1)[0].decode(errors='replace')
 
 
+def commands(data):
+    """(kind, where it begins in DATA, size) of each load command"""
+    at = 32
+    for _ in range(struct.unpack_from('<I', data, 16)[0]):
+        kind, size = struct.unpack_from('<II', data, at)
+        if size < 8 or at + size > len(data):
+            raise ValueError('a broken load command')
+        yield kind, at, size
+        at += size
+
+
+def taken(data):
+    """The names that the program DATA takes from libraries and from the system"""
+    for kind, at, _ in commands(data):
+        if kind == SYMBOLS:
+            table, count, names, size = struct.unpack_from('<IIII', data, at + 8)
+            rows = struct.iter_unpack('<IBBHQ', data[table:table + 16 * count])
+            return {text(data, names + name, names + size) for name, form, _, _, _ in rows if form & 0xe0 == 0 and form & 0xf == 1}     # not for the debugger, undefined, seen by others
+    return set()
+
+
 class Image:
     """The program or library for one processor"""
 
     def __init__(self, data):
         self.system, self.sdk, self.encrypted, self.needs, self.rpaths, self.claims, self.uuid = None, None, False, [], [], None, None
+        self.kind, self.moves = struct.unpack_from('<I', data, 12)[0], bool(struct.unpack_from('<I', data, 24)[0] & 0x200000)          # MOVES: it runs at any address
+        self.oldest, self.encryptable, self.bitcode, self.signature = None, False, False, b''               # OLDEST: the first iOS that it says it runs on
         self.loose = False                                                  # the names of its symbols do not begin at a multiple of eight
         self.asks = [name for name in ASKS if b'\0_OBJC_CLASS_$_%s\0' % name.encode() in data]              # the names of what it takes from the system stand in it
         self.calls = [name for name in (*RIGHTS, BEHIND) if b'\0%s\0' % name.encode() in data]
-        at = 32
-        for _ in range(struct.unpack_from('<I', data, 16)[0]):
-            kind, size = struct.unpack_from('<II', data, at)
-            if size < 8 or at + size > len(data):
-                raise ValueError('a broken load command')
-            if kind == VERSION:
-                self.system, _, sdk = struct.unpack_from('<III', data, at + 8)
-                self.sdk = '%d.%d' % (sdk >> 16, sdk >> 8 & 255)
+        for kind, at, size in commands(data):
+            if kind in (VERSION, OLD_VERSION):
+                self.system, oldest, sdk = struct.unpack_from('<III', data, at + 8) if kind == VERSION else (IPHONE, *struct.unpack_from('<II', data, at + 8))
+                self.sdk, self.oldest = '%d.%d' % (sdk >> 16, sdk >> 8 & 255), '%d.%d.%d' % (oldest >> 16, oldest >> 8 & 255, oldest & 255)
             elif kind == UUID:
                 self.uuid = data[at + 8:at + 24].hex()
-            elif kind == OLD_VERSION:
-                self.system = IPHONE
+            elif kind == SEGMENT and data[at + 8:at + 24].rstrip(b'\0') == b'__LLVM':
+                self.bitcode = True
             elif kind in (LIBRARY, WEAK):
                 self.needs.append((text(data, at + struct.unpack_from('<I', data, at + 8)[0], at + size), kind == WEAK))
             elif kind == RPATH:
                 self.rpaths.append(text(data, at + struct.unpack_from('<I', data, at + 8)[0], at + size))
             elif kind == ENCRYPTION:
-                self.encrypted = struct.unpack_from('<I', data, at + 16)[0] != 0
+                self.encrypted, self.encryptable = struct.unpack_from('<I', data, at + 16)[0] != 0, True
             elif kind == SYMBOLS:
                 self.loose = struct.unpack_from('<I', data, at + 16)[0] % 8 != 0 != struct.unpack_from('<I', data, at + 20)[0]
             elif kind == SIGNATURE:
                 start, length = struct.unpack_from('<II', data, at + 8)
-                self.claims = self.claimed(data[start:start + length])
-            at += size
+                self.signature = data[start:start + length]
+                self.claims = self.claimed(self.signature)
 
     @staticmethod
     def claimed(signature):
@@ -97,15 +117,18 @@ class Image:
         for number in range(min(struct.unpack_from('>I', signature, 8)[0], 64)):
             place, at = struct.unpack_from('>II', signature, 12 + number * 8)
             if place == BLOB and struct.unpack_from('>I', signature, at)[0] == CLAIMS:
-                return plistlib.loads(signature[at + 8:at + struct.unpack_from('>I', signature, at + 4)[0]])
+                said = plist(signature[at + 8:at + struct.unpack_from('>I', signature, at + 4)[0]])
+                if said is None:
+                    raise ValueError('its entitlements cannot be read')
+                return said
         return {}
 
 
 def programs(app):
-    """{path in APP: [(processor, variant, Image)]} of all its programs and libraries"""
+    """{path in APP: [(processor, variant, Image)]} of all its programs and libraries, but for an app for a watch in it"""
     found = {}
     for one in sorted(Path(app).rglob('*')):
-        if one.is_file() and not one.is_symlink():
+        if one.is_file() and not one.is_symlink() and one.relative_to(app).parts[0] != 'Watch':
             with open(one, 'rb') as file:
                 head = file.read(4)
                 data = head + file.read() if head in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf') else b''
@@ -115,10 +138,19 @@ def programs(app):
     return found
 
 
+def plist(data):
+    """The property list DATA, None when it is broken or no table of names. The reader of Python raises errors of many kinds for a broken one"""
+    try:
+        said = plistlib.loads(data)
+    except Exception:
+        return None
+    return said if isinstance(said, dict) else None
+
+
 def info(bundle):
     try:
-        return plistlib.loads((Path(bundle) / 'Info.plist').read_bytes())
-    except (OSError, ValueError):
+        return plist((Path(bundle) / 'Info.plist').read_bytes()) or {}
+    except OSError:
         return {}
 
 
@@ -160,6 +192,8 @@ def wrong(app):
         if one.encrypted:
             said.append('%s is encrypted, as apps from the App Store are; nothing here can read it' % name)
         for path, weak in one.needs:
+            if path.startswith('/') and not path.startswith(('/usr/lib/', '/System/')) and not weak:
+                said.append('%s needs %s, a file of the machine that built it; an iPhone ends the app at its start ("Library not loaded")' % (name, path))
             if not path.startswith('@rpath/') or weak or found(app, name, path[7:], one.rpaths, all_of_them):
                 continue
             if path == SPAN:

@@ -1,4 +1,4 @@
-"""flb ipa PATH: build the app for a real iPhone and put it into an .ipa. The last line is the path of the file.
+"""flb ipa PATH: build the app for a real iPhone and put it into an .ipa. The last line is the path of the file. flb ipa --check FILE: read a finished one as an iPhone and Apple would.
 
 What comes out is signed ad hoc, for nobody: an iPhone takes it only after somebody signed it with a certificate of Apple's and a profile. The signatures of the app and of
 its extensions hold what the project's entitlements claim, so a machine that runs an iPhone's software can say which right is missing. Nothing here asks Apple anything."""
@@ -116,18 +116,48 @@ def pack(app, out):
     return out
 
 
+def look(path):
+    storecheck = flb.ours('storecheck')
+    try:
+        return storecheck.Look(path, flb.KIT / 'bin/accord')
+    except storecheck.Unusable as error:
+        raise Fail(str(error))
+
+
+def check(path):
+    """Say what an iPhone and Apple's upload would refuse in the finished file PATH. Returns 1 when there is something"""
+    seen = look(path)
+    say('looked at %s%s' % (Path(path).name, seen.what and ': ' + seen.what))
+    for title, those in (('a real iPhone refuses', seen.phone), ("Apple's upload is known to refuse", seen.store), ('worth knowing, and no mistake', seen.notes),
+                         ('not looked at, because the file does not tell', seen.unseen)):
+        if those:
+            say('%s:' % title)
+            for one in those:
+                say('  - ' + one)
+    say("%d for an iPhone, %d for the upload. This is not Apple's word: nothing was sent anywhere, and Apple looks at more than this%s"
+        % (len(seen.phone), len(seen.store), '' if seen.phone or seen.store else '. No mistake that is known here was found'))
+    return int(bool(seen.phone or seen.store))
+
+
 def command(options):
+    if options.check and Path(options.path).suffix in ('.ipa', '.xcarchive', '.app'):
+        if options.out:
+            raise Fail('--out is for a build. `flb ipa --check FILE` writes nothing')
+        return check(options.path)
     began = time.monotonic()
     ready()
     project, app, _ = flb.build(options, Iphone)
     programs = flb.ours('programs')
-    for text in programs.wrong(app):
-        say('warning: ' + text)
     out = Path(options.out).resolve() if options.out else project.work / (app.stem + '.ipa')
     if out.suffix != '.ipa' or out.is_dir():
         out = out / (app.stem + '.ipa')
     out.parent.mkdir(parents=True, exist_ok=True)
     pack(app, out)
+    seen = None if options.check else look(out)
+    for text in seen.phone if seen else ():
+        say('warning: ' + text)
+    if seen and seen.store:
+        say("Apple's upload is known to refuse %d thing%s in it, which does not matter for a phone of your own: `flb ipa --check %s` names them" % (len(seen.store), 's' * (len(seen.store) > 1), out))
     for one, claims in programs.claims(app):
         say('%s claims: %s' % (one, ', '.join(claims) or 'nothing'))
     if project.archive:
@@ -135,9 +165,11 @@ def command(options):
     say('built for a real iPhone in %.1f s, %.2f MB. It is signed for nobody: an iPhone takes it only when it is signed again with a certificate and a profile of yours'
         % (time.monotonic() - began, out.stat().st_size / 1e6))
     print(out)
+    return check(out) if options.check else 0
 
 
 def add(commands):
     one = flb.project_words(commands.add_parser('ipa', help='build the app for a real iPhone; the last line is the path of the .ipa'))
     one.add_argument('--out', metavar='PATH', help='where it goes: a name that ends in .ipa, or a folder (the cache)')
+    one.add_argument('--check', action='store_true', help='read the .ipa as an iPhone and Apple would, and name each mistake; with a finished .ipa, .xcarchive or .app as PATH nothing is built')
     one.set_defaults(call=command)
