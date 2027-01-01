@@ -174,6 +174,13 @@ fl-ibtool/patches/0026-fl-ibtool-rare-parts-that-stopped-the-build.patch
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/patches/0036-fl-ibtool-screens-tabs-and-split-views.patch
+    after crates/paron/src/ib/storyboard/controller_nib.rs, crates/paron/src/ib/storyboard/controller.rs, crates/paron/src/ib/storyboard/tab_bar.rs, crates/paron/src/ib/storyboard/bar_items.rs, crates/paron/src/ib/storyboard/gesture.rs, crates/paron/src/ib/storyboard/guides.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: which screens are class swappers, what a split view, a tab and a gesture hold, and which pages have the old layout guides.
+    The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/tests/pages
     the storyboards and xibs are from fixtures/StoryboardSample of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there but for ids that began with sec- and now begin with prt-; SafeLayoutGuides and Versions-old are LayoutGuides and Versions with the change that

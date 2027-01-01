@@ -159,7 +159,7 @@ collectionView	<frame>	same	Backgrounds.storyboard Collections.storyboard Nested
 collectionView	alwaysBounceHorizontal	same	Collections.storyboard
 collectionView	clipsSubviews	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
 collectionView	contentMode	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
-collectionView	dataMode	unsaid	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
+collectionView	dataMode	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
 collectionView	keyboardDismissMode	same	Collections.storyboard
 collectionView	multipleTouchEnabled	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
 collectionView	prefetchingEnabled	same	Collections.storyboard
@@ -241,7 +241,7 @@ constraint	priority	same	Variations.storyboard
 constraint	relation	same	Holders.storyboard Objects.xib
 constraint	secondAttribute	same	Backgrounds.storyboard Bars.storyboard Cell.xib Collections.storyboard
 constraint	symbolic	same	SizeClasses.storyboard
-containerView	<autoresizingMask>	same	Sizes.storyboard
+containerView	<autoresizingMask>	same	Segues.storyboard Sizes.storyboard
 containerView	<frame>	same	Controllers.storyboard Objects.storyboard Segues.storyboard Sizes.storyboard
 containerView	contentMode	same	Controllers.storyboard Objects.storyboard Segues.storyboard Sizes.storyboard
 containerView	opaque	same	Controllers.storyboard Objects.storyboard Segues.storyboard
@@ -290,8 +290,8 @@ edgeInsets	bottom	same	Rows.storyboard Settings.storyboard Values.storyboard
 edgeInsets	left	same	Rows.storyboard Settings.storyboard Values.storyboard
 edgeInsets	right	same	Rows.storyboard Settings.storyboard Values.storyboard
 edgeInsets	top	same	Rows.storyboard Settings.storyboard Values.storyboard
-eventButtonMask	primary	unsaid	Gestures.storyboard
-eventButtonMask	secondary	unsaid	Gestures.storyboard
+eventButtonMask	primary	same	Gestures.storyboard
+eventButtonMask	secondary	same	Gestures.storyboard
 extendedEdge	bottom	same	Older.storyboard
 extendedEdge	top	same	Older.storyboard
 font	metaFont	told	Text.storyboard
@@ -323,7 +323,7 @@ glkViewController	preferredFramesPerSecond	same	Controllers.storyboard
 hostingController	customClass	same	Controllers.storyboard
 hostingController	title	same	Controllers.storyboard
 hybridMapConfiguration	showsTraffic	told	Frameworks.storyboard
-imagePickerController	allowsImageEditing	told	Controllers.storyboard
+imagePickerController	allowsImageEditing	same	Controllers.storyboard
 imagePickerController	hidesBarsOnSwipe	same	Controllers.storyboard
 imagePickerController	navigationBarHidden	same	Controllers.storyboard
 imagePickerController	toolbarHidden	same	Controllers.storyboard
@@ -497,7 +497,7 @@ navigationItem	leftItemsSupplementBackButton	same	Bars.storyboard
 navigationItem	prompt	same	Bars.storyboard Scenes.storyboard Translations.storyboard
 navigationItem	style	same	Bars.storyboard
 navigationItem	title	same	Bars.storyboard Bars.xib Controllers.storyboard Controllers.xib
-nil	name	unsaid	Segues.storyboard
+nil	name	same	Segues.storyboard
 offsetWrapper	horizontal	same	Bars.storyboard TextInputs.storyboard
 offsetWrapper	vertical	same	Bars.storyboard Tabs.storyboard TextInputs.storyboard
 outlet	property	other	Backgrounds.storyboard
@@ -556,7 +556,7 @@ pickerView	horizontalHuggingPriority	same	Pickers.storyboard
 pickerView	opaque	same	Pickers.storyboard
 pickerView	userInteractionEnabled	same	Pickers.storyboard
 pongPressGestureRecognizer	allowableMovement	same	Gestures.storyboard
-pongPressGestureRecognizer	minimumPressDuration	other	Gestures.storyboard
+pongPressGestureRecognizer	minimumPressDuration	same	Gestures.storyboard Gestures.xib
 pongPressGestureRecognizer	numberOfTapsRequired	same	Gestures.storyboard
 pongPressGestureRecognizer	numberOfTouchesRequired	same	Gestures.storyboard
 popoverArrowDirection	down	same	Controllers.storyboard
@@ -568,9 +568,9 @@ preferredSymbolConfiguration	configurationType	unsaid	Buttons.storyboard Missing
 preferredSymbolConfiguration	pointSize	other	Missing.storyboard SymbolFonts.xib
 preferredSymbolConfiguration	scale	same	Buttons.storyboard Settings.storyboard SymbolFonts.xib
 preferredSymbolConfiguration	weight	same	Buttons.storyboard Missing.storyboard SymbolFonts.xib
-pressTypeMask	playPause	unsaid	Gestures.storyboard
-pressTypeMask	select	unsaid	Gestures.storyboard
-pressTypeMask	upArrow	unsaid	Gestures.storyboard
+pressTypeMask	playPause	same	Gestures.storyboard
+pressTypeMask	select	same	Gestures.storyboard
+pressTypeMask	upArrow	same	Gestures.storyboard
 progressView	<autoresizingMask>	same	Controls.xib Scrolls.storyboard
 progressView	<frame>	same	Controls.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
 progressView	<heightClass=compact>	told	SizeClasses.storyboard
@@ -693,10 +693,10 @@ segmentedControl	selectedSegmentIndex	same	Pickers.storyboard Pickers.xib
 segmentedControl	springLoaded	same	Pickers.storyboard
 segmentedControl	toolTip	same	Pickers.storyboard
 segmentedControl	verticalHuggingPriority	same	Pickers.storyboard
-segue	<popoverArrowDirection>	other	Controllers.storyboard
-segue	animates	other	Controllers.storyboard
+segue	<popoverArrowDirection>	same	Controllers.storyboard
+segue	animates	same	Controllers.storyboard Segues.storyboard
 segue	customClass	same	Order.storyboard Segues.storyboard Tabs.storyboard
-segue	customModule	unsaid	Segues.storyboard
+segue	customModule	same	Segues.storyboard
 segue	destinationCreationSelector	same	Controllers.storyboard
 segue	inheritsFrom	told	Previews.storyboard
 segue	kind	same	Backgrounds.storyboard Bars.storyboard Controllers.storyboard Gestures.storyboard
@@ -741,15 +741,15 @@ slider	verticalHuggingPriority	same	Controls.storyboard
 splitViewController	allowDoubleColumnStyle	same	Controllers.storyboard
 splitViewController	behavior	same	Controllers.storyboard
 splitViewController	maximumPrimaryColumnWidth	same	Controllers.storyboard
-splitViewController	maximumSupplementaryColumnWidth	told	Controllers.storyboard
+splitViewController	maximumSupplementaryColumnWidth	same	Controllers.storyboard
 splitViewController	minimumPrimaryColumnWidth	same	Controllers.storyboard
-splitViewController	minimumSupplementaryColumnWidth	told	Controllers.storyboard
-splitViewController	preferredDisplayMode	other	Controllers.storyboard
+splitViewController	minimumSupplementaryColumnWidth	same	Controllers.storyboard
+splitViewController	preferredDisplayMode	same	Controllers.storyboard
 splitViewController	preferredPrimaryColumnWidthFraction	same	Controllers.storyboard
-splitViewController	preferredSupplementaryColumnWidthFraction	told	Controllers.storyboard
+splitViewController	preferredSupplementaryColumnWidthFraction	same	Controllers.storyboard
 splitViewController	presentsWithGesture	same	Controllers.storyboard
 splitViewController	primaryBackgroundStyle	same	Controllers.storyboard
-splitViewController	primaryEdge	told	Controllers.storyboard
+splitViewController	primaryEdge	same	Controllers.storyboard
 splitViewController	title	same	Controllers.storyboard
 stackView	<autoresizingMask>	same	Controls.xib Scrolls.storyboard
 stackView	<default>	same	SizeClasses.storyboard
@@ -795,7 +795,7 @@ stepper	wraps	same	Controls.storyboard
 string	base64-UTF8	other	SpecialTexts.storyboard
 swipeGestureRecognizer	customClass	same	Gestures.xib
 swipeGestureRecognizer	customModule	same	Gestures.xib
-swipeGestureRecognizer	direction	other	Gestures.storyboard
+swipeGestureRecognizer	direction	same	Gestures.storyboard Gestures.xib
 swipeGestureRecognizer	numberOfTouchesRequired	same	Gestures.storyboard
 switch	<autoresizingMask>	same	Controls.xib Details.xib
 switch	<frame>	same	Controllers.storyboard Controls.storyboard Controls.xib Details.xib
@@ -933,19 +933,19 @@ tableViewCellContentView	opaque	same	Backgrounds.storyboard Cell.xib CellIdentif
 tableViewCellContentView	preservesSuperviewLayoutMargins	same	Backgrounds.storyboard Cell.xib CellIdentifiers.storyboard Gestures.storyboard
 tableViewCellContentView	tableViewCell	same	Cell.xib
 tableViewController	<edgesForExtendedLayout>	same	Older.storyboard
-tableViewController	clearsSelectionOnViewWillAppear	other	Tables.storyboard
+tableViewController	clearsSelectionOnViewWillAppear	same	Tables.storyboard
 tableViewController	customClass	same	Rows.storyboard Tables.storyboard
 tableViewController	title	same	Tables.storyboard
 tableViewSection	footerTitle	same	Tables.storyboard
 tableViewSection	headerTitle	same	Rows.storyboard Tables.storyboard
-tapGestureRecognizer	<allowedPressTypes>	told	Gestures.storyboard
-tapGestureRecognizer	<buttonMaskRequired>	told	Gestures.storyboard
+tapGestureRecognizer	<allowedPressTypes>	same	Gestures.storyboard
+tapGestureRecognizer	<buttonMaskRequired>	same	Gestures.storyboard
 tapGestureRecognizer	cancelsTouchesInView	same	Gestures.storyboard
 tapGestureRecognizer	customClass	same	Gestures.storyboard
 tapGestureRecognizer	delaysTouchesBegan	same	Gestures.storyboard
 tapGestureRecognizer	delaysTouchesEnded	same	Gestures.storyboard
 tapGestureRecognizer	enabled	same	Gestures.storyboard
-tapGestureRecognizer	numberOfTapsRequired	other	Gestures.storyboard
+tapGestureRecognizer	numberOfTapsRequired	same	Gestures.storyboard Gestures.xib
 tapGestureRecognizer	numberOfTouchesRequired	same	Gestures.storyboard
 textAttributes	<fontDescription>	same	Bars.storyboard
 textAttributes	<textColor>	same	Bars.storyboard Missing.storyboard
@@ -1000,7 +1000,7 @@ textView	<frame>	same	Details.xib Fonts.storyboard LayoutGuides.storyboard SafeL
 textView	<heightClass=compact>	same	SizeClasses.storyboard
 textView	<text>	same	SizeClasses.storyboard TextInputs.storyboard TextInputs.xib
 textView	<textColor>	told	TextInputs.storyboard
-textView	<textInputTraits>	same	Fonts.storyboard
+textView	<textInputTraits>	same	Fonts.storyboard LayoutGuides.storyboard
 textView	<tintColor>	same	TextInputs.storyboard
 textView	adjustsFontForContentSizeCategory	same	TextInputs.storyboard
 textView	allowsEditingTextAttributes	same	TextInputs.storyboard TextInputs.xib
@@ -1126,7 +1126,7 @@ viewController	<edgesForExtendedLayout>	same	Older.storyboard
 viewController	<title>	same	SpecialTexts.storyboard
 viewController	autoresizesArchivedViewToFullSize	same	Controllers.xib Frameworks.storyboard Settings.storyboard
 viewController	customClass	same	Controllers.xib Holders.storyboard OutletOrder.storyboard Scenes.storyboard
-viewController	customModule	same	OutletOrder.storyboard Scenes.storyboard
+viewController	customModule	same	OutletOrder.storyboard Scenes.storyboard Segues.storyboard
 viewController	hidesBottomBarWhenPushed	same	Controllers.xib
 viewController	interactionActivityTrackingBaseName	told	Settings.storyboard
 viewController	modalPresentationStyle	same	Controllers.xib Scenes.storyboard

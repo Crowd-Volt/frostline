@@ -13,7 +13,7 @@ viewController: MKLookAroundViewController-map-vc-001 to UIViewController
 gestureRecognizers: UIView to UpstreamPlaceholder-1 and UpstreamPlaceholder-2
 perform:: UIControl to UpstreamPlaceholder-3
 view: IBFilesOwner to UIView
-UIClassSwapper: MKNavigationEnabled=True, MKPointOfInterestFilter=None, MKShowsRoadLabels=False, UIClassName='MKLookAroundViewController', UIOriginalClassName='MKLookAroundViewController'
+MKLookAroundViewController: MKNavigationEnabled=True, MKPointOfInterestFilter=None, MKShowsRoadLabels=False
 UIClassSwapper: UIChildViewControllerSelectors=NSArray('makeRoot:'), UIChildViewControllers=NSMutableArray(UIClassSwapper), UIClassName='UINavigationController', UINavigationBar=UINavigationBar, UIOriginalClassName='UINavigationController', UIViewControllers=NSMutableArray(UIClassSwapper)
 UIClassSwapper: UIClassName='_TtC5Other8Scribble', UIGestureRecognizer.allowedTouchTypes=15, UIGestureRecognizer.requiresExclusiveTouchType=True, UIOriginalClassName='UIGestureRecognizer'
 UINavigationItem: UIAttributedTitle=NSAttributedString, UICenterItemGroups=NSArray(), UILargeTitleDisplayMode=0, UITitle='Beside the page'

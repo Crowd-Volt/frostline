@@ -193,7 +193,7 @@ said=$("${ib[@]}" --warnings --compile "$out/Sea.storyboardc" "$out/Sea.storyboa
 # a page for looking around, and a page that a method of the app makes.
 said=$("${ib[@]}" --warnings --compile "$out/Rare.storyboardc" "$files/Rare.storyboard" 2>&1) || fail "a rare part of a page stops the build: $said (patch 0026)"
 [ -z "$said" ] || fail "Rare.storyboard brings a warning: $said (patch 0026)"
-{ python3 -I "$here/leads.py" "$out/Rare.storyboardc"; python3 -I "$here/nib.py" "$out/Rare.storyboardc" | grep -E '^(UINavigationItem|UIScreenEdge|UIVisualEffect|UIClassSwapper: (MK|UIChild|.*Scribble))'; } |
+{ python3 -I "$here/leads.py" "$out/Rare.storyboardc"; python3 -I "$here/nib.py" "$out/Rare.storyboardc" | grep -E '^(MKLook|UINavigationItem|UIScreenEdge|UIVisualEffect|UIClassSwapper: (UIChild|.*Scribble))'; } |
   diff "$files/Rare.txt" - >&2 || fail "a rare part of a page is another one (patch 0026)"
 # What makes a class of the app: the build names the module; when it does not, the document does.
 "$bin" ibtool --errors --minimum-deployment-target 15.0 --compile "$out/Module.storyboardc" "$files/Beside.storyboard" >/dev/null || fail "Beside.storyboard does not compile without a module"
@@ -209,9 +209,11 @@ for text in 'UITextField: .*UIAutocorrectionType=1, .*UISecureTextEntry=True' "U
   'UIDatePicker: .*UIBounds=(0 0 320 216), UICenter=(180 448), UICountDownDuration=300.000,' "UISwitch: .*UIViewContentHuggingPriority='{250, 250}'" 'UITableView: .*UIEstimatedRowHeight=2.000' 'UIButton: .*UIFontPointSize=15.000'; do
   grep -q "$text" <<< "$said" || fail "a control has another value than Xcode gives it: $text (patch 0028)"
 done
-for text in 'UIActivityIndicatorView: .*UIHidden' 'UIProgressView: .*UIProgress=-' 'UISlider: .*UIValue' '_UILayoutGuide:'; do
+for text in 'UIActivityIndicatorView: .*UIHidden' 'UIProgressView: .*UIProgress=-' 'UISlider: .*UIValue'; do
   ! grep -q "$text" <<< "$said" || fail "a control has a value that Xcode leaves out: $text (patch 0028)"
 done
+[ "$(awk '/^== / { page = $2 } /^_UILayoutGuide:/ { print page }' <<< "$said" | sort | uniq -c | tr -s ' ')" = " 2 con-vc-001-view-con-vw-001.nib" ] ||
+  fail "a page without a safe area has no old layout guides, or a table as the page of a controller has some (patches 0028 and 0036)"
 sed '/<dependencies>/,/<\/dependencies>/d' "$files/Controls.storyboard" > "$out/ByHand.storyboard"
 "${ib[@]}" --compile "$out/ByHand.storyboardc" "$out/ByHand.storyboard" >/dev/null || fail "a storyboard without dependencies does not compile"
 grep -q 'UIButton: .*UIFontPointSize=17.000' <<< "$(python3 -I "$here/nib.py" "$out/ByHand.storyboardc")" || fail "a button of a document that names no plug-in has another font than Xcode gives it (patch 0028)"
