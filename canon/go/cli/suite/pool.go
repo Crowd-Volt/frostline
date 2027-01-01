@@ -205,6 +205,7 @@ func (p *pool) settle(env Env, device string, w *work, pin, retry bool) {
 		p.streak[device] = 0
 		p.ran++
 		p.ranS += a.Seconds
+	case a.unbegun: // the host's refusal, not the device's
 	case len(w.tries) == 1 && isInfra(a.Code) && time.Duration(a.Seconds*float64(time.Second)) < fastInfra:
 		// Only a flow's first try counts: a flow that ended infra on another device already may be at fault itself.
 		p.streak[device]++

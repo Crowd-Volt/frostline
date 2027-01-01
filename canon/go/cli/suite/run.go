@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,9 @@ type Env struct {
 	// RoomPoll is how often a device waiting for CPU room reads the box's pressure (default 5 s), and RoomAdmitted how long an up
 	// goes on before the next device may ask (default 2 s): see gate.
 	RoomPoll, RoomAdmitted time.Duration
+	// HostPause is the pause before a flow the host refused before it began is asked again (default 5 s), and HostWait how long such
+	// refusals may go on without a flow beginning before one counts as the flow's try (default 2 min): see hostWait.
+	HostPause, HostWait time.Duration
 }
 
 // Exit codes of a suite, as one flow's: 0 every flow passed, 11 a flow failed at a step, 2 a flow the engine refused (usage). A flow
@@ -73,6 +77,7 @@ type Attempt struct {
 	Message string  `json:"message,omitempty"`
 	Code    int     `json:"exit"`
 	Seconds float64 `json:"seconds"`
+	unbegun bool    // the host refused the call before the flow began (hostBusy)
 }
 
 // Row is one flow's result.
@@ -137,7 +142,7 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 	for i, f := range flows {
 		rows[i] = Row{File: f.Rel, Name: f.Name, Status: "not-run"}
 	}
-	p := newPool()
+	p, h := newPool(), &hostWait{}
 	for i, f := range flows {
 		if f.Pin && !o.DryRun {
 			p.pins = append(p.pins, &work{i: i})
@@ -159,7 +164,7 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			runDevice(ctx, env, o, flows, rows, p, device)
+			runDevice(ctx, env, o, flows, rows, p, h, device)
 		}()
 	}
 	if o.DryRun {
@@ -248,13 +253,13 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 }
 
 // runDevice runs flows on device until the pool has none left for it.
-func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Row, p *pool, device string) {
+func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Row, p *pool, h *hostWait, device string) {
 	for {
 		w, pin := p.next(ctx, device)
 		if w == nil {
 			return
 		}
-		w.tries = append(w.tries, runTry(ctx, env, o, flows[w.i], device, len(w.tries)+1))
+		w.tries = append(w.tries, runTry(ctx, env, o, flows[w.i], h, device, len(w.tries)+1))
 		a := w.tries[len(w.tries)-1]
 		infra := !o.DryRun && ctx.Err() == nil && isInfra(a.Code)
 		retry := infra && len(w.tries) < 2
@@ -444,8 +449,9 @@ func isInfra(code int) bool {
 	return code != exitPassed && code != exitStepFailed && code != exitUsage
 }
 
-// runTry runs try n of one flow on device.
-func runTry(ctx context.Context, env Env, o *Options, f Flow, device string, n int) Attempt {
+// runTry runs try n of one flow on device. A call the host refused before the flow began is no try: it is asked again after a pause,
+// on the same device, for as long as h lets it.
+func runTry(ctx context.Context, env Env, o *Options, f Flow, h *hostWait, device string, n int) Attempt {
 	out := flowOut(o, f)
 	args := []string{"test", "flow", filepath.Join(o.Dir, filepath.FromSlash(f.Rel)), "--flow-root", o.Dir}
 	if o.DryRun {
@@ -457,9 +463,66 @@ func runTry(ctx context.Context, env Env, o *Options, f Flow, device string, n i
 		args = append(args, "--app", o.App, "--output", out)
 	}
 	args = append(args, o.Pass...)
-	a0 := env.Now()
-	code, last := callLogged(ctx, env, device, args, fmt.Sprintf("%s.try%d.log", out, n))
-	return Attempt{Device: device, Code: code, Seconds: seconds(env.Now().Sub(a0)), Message: message(last)}
+	for {
+		a0 := env.Now()
+		code, last := callLogged(ctx, env, device, args, fmt.Sprintf("%s.try%d.log", out, n))
+		a := Attempt{Device: device, Code: code, Seconds: seconds(env.Now().Sub(a0)), Message: message(last), unbegun: hostBusy(last)}
+		if !a.unbegun {
+			h.began(a0)
+			return a
+		}
+		if ctx.Err() != nil || !h.again(ctx, env, f, &a) {
+			return a
+		}
+	}
+}
+
+// hostWait is how long a suite's flows are refused by the host before they begin. Nothing is wrong with the flow or its device then
+// (the core makes no private folder while it cannot tell that no device sees it, service.WhyHostBusy), so the call is asked again. The
+// bound is the suite's, not a flow's: refusals that go on for it with no flow begun since count as tries from then on, so a suite on a
+// host that refuses every flow still ends.
+type hostWait struct {
+	since time.Time // the first refusal since a flow last began; zero: none
+	mu    sync.Mutex
+}
+
+// began says a call that started at t was let through.
+func (h *hostWait) began(t time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t.After(h.since) { // one from before the refusals says nothing of them
+		h.since = time.Time{}
+	}
+}
+
+// again waits out the pause before the refused call a is asked again; false when the refusals have gone on too long, or the call ended.
+func (h *hostWait) again(ctx context.Context, env Env, f Flow, a *Attempt) bool {
+	pause, limit := cmp.Or(env.HostPause, 5*time.Second), cmp.Or(env.HostWait, 2*time.Minute)
+	now := env.Now()
+	h.mu.Lock()
+	first := h.since.IsZero()
+	if first {
+		h.since = now
+	}
+	spent := now.Sub(h.since)
+	h.mu.Unlock()
+	if spent+pause > limit {
+		return false
+	}
+	if first {
+		env.Say(fmt.Sprintf("WAIT    %s  %s: %s; nothing of it ran, and it is asked again every %s for up to %s", f.Rel, a.Device,
+			clip(a.Message, 300), pause, limit))
+	}
+	retry := sampler.Steps(sampler.Retry, pause)
+	return retry.Wait(ctx) == nil
+}
+
+// hostBusy is whether the host refused a call before it began for what another device was doing at that moment.
+func hostBusy(last []byte) bool {
+	var answer struct {
+		Why string `json:"why"`
+	}
+	return json.Unmarshal(last, &answer) == nil && answer.Why == "host-busy"
 }
 
 // finishRow is one flow's row from its tries, and tells it.

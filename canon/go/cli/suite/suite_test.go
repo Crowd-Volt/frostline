@@ -403,6 +403,59 @@ func TestPinnedFlowsMoveOffABrokenFirstDevice(t *testing.T) {
 	}
 }
 
+// hostBusy is a box whose core refuses the first n flow calls before the flow begins, in the core's own answer.
+func hostBusy(b *fakeBox, n int) suite.Caller {
+	var mu sync.Mutex
+	b.running = map[string]bool{}
+	return func(ctx context.Context, device string, args []string, w io.Writer) (int, []byte) {
+		mu.Lock()
+		refuse := args[0] == "test" && n != 0
+		if refuse {
+			n--
+		}
+		mu.Unlock()
+		if refuse {
+			return 22, []byte(`{"cmd":"test","error":"device-failed","message":"could not start the command: the flow's folder could not be made","why":"host-busy","ok":false}`)
+		}
+		return b.call(ctx, device, args, w)
+	}
+}
+
+// A host that will not start any flow for a while says nothing about the devices: they took two such refusals each for their own
+// fault, and one device of four ran a whole suite. The calls are asked again, and no flow loses a try to them.
+func TestAHostThatRefusesFlowsForAWhileCostsNoDeviceAndNoTry(t *testing.T) {
+	b := &fakeBox{}
+	env := suite.Env{Call: hostBusy(b, 12), Say: func(string) {}, Now: time.Now, HostPause: 5 * time.Millisecond, HostWait: time.Minute}
+	o := &suite.Options{Dir: flatTree(t, 30), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 0 || s.Totals["passed"] != 30 || s.Ran != 3 {
+		t.Fatalf("exit %d totals %v ran %d, flow calls %v", code, s.Totals, s.Ran, b.flowCalls())
+	}
+	for _, r := range s.Flows {
+		if len(r.Attempts) != 1 {
+			t.Errorf("%s: a refusal counted as a try: %+v", r.File, r.Attempts)
+		}
+	}
+}
+
+// The wait for such a host ends: its refusals are the flows' results then, and still no device's fault.
+func TestTheWaitForAHostThatRefusesEveryFlowIsBounded(t *testing.T) {
+	b := &fakeBox{}
+	var said []string
+	var mu sync.Mutex
+	say := func(line string) { mu.Lock(); defer mu.Unlock(); said = append(said, line) }
+	env := suite.Env{Call: hostBusy(b, -1), Say: say, Now: time.Now, HostPause: 5 * time.Millisecond, HostWait: 50 * time.Millisecond}
+	o := &suite.Options{Dir: flatTree(t, 30), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runEnv(t.Context(), t, o, env)
+	if code != 22 || s.Totals["infra"] != 30 || s.WallS > 20 {
+		t.Fatalf("exit %d totals %v wall %.1f", code, s.Totals, s.WallS)
+	}
+	all := strings.Join(said, "\n")
+	if strings.Contains(all, "takes no more") || strings.Count(all, "WAIT ") != 1 {
+		t.Errorf("said:\n%s", all)
+	}
+}
+
 // The last healthy device keeps running: with one device, every flow still gets its two tries, so a wrong guess never leaves a
 // flow unrun.
 func TestTheLastDeviceIsNeverQuarantined(t *testing.T) {

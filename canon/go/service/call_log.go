@@ -23,7 +23,8 @@ type FailureDetail struct {
 	// Hint and Or are the rest of the next step: words for a person, and other commands that are a way on.
 	Hint      string `json:"hint,omitempty"`
 	ReadState string `json:"read_state,omitempty"`
-	// Why names the step a read failed at when no better class fits (evidence-unavailable).
+	// Why names the step a read failed at when no better class fits (evidence-unavailable), and a call that never began but may be
+	// let through later (WhyHostBusy).
 	Why string   `json:"why,omitempty"`
 	Or  []string `json:"or,omitempty"`
 }
