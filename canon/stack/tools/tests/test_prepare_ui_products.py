@@ -124,13 +124,19 @@ class PrepareUITests(unittest.TestCase):
                     module="ExampleTests",
                     child_env={},
                     env={},
-                    only_identifiers=["First/testOne", "ExampleTests.Second/testTwo"],
+                    only_identifiers=[
+                        "First/testOne",
+                        "ExampleTests.Second/testTwo",
+                        "Third/three()",
+                        "Fourth",
+                    ],
                 )
                 configured = ft.configure(cfg, root / "skip.txt")
                 self.assertEqual(
                     (root / "only.txt").read_text(),
-                    # Xcode writes no module; XCTest finds some names only with it
-                    "First/testOne\nExampleTests.First/testOne\nExampleTests.Second/testTwo\n",
+                    # Xcode writes no module; XCTest finds some names only with it, and runs a method once for each spelling
+                    "First/testOne\nExampleTests.Second/testTwo\n"
+                    "Third/three()\nExampleTests.Third/three()\nFourth\nExampleTests.Fourth\n",
                 )
                 self.assertEqual(
                     configured["child_env"]["FROSTLINE_XCT_ONLY_FILE"],
