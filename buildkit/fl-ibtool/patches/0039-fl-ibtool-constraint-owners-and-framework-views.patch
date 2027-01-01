@@ -1,0 +1,564 @@
+SweetPad: constraints at their views, and the settings of framework views. A constraint goes to the view that is around both of its views. Maps, web views, scenes of SceneKit and SpriteKit and Metal views keep what the document says. A view that stands by its distances to the edges has a place, and the old value of a constraint counts the margins that a view has.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index debbfef..acf2f85 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -12,6 +12,7 @@ use super::{remarks, uikit};
+ /// Gives the size classes of the screen that it was drawn for.
+ pub(super) fn prepare(document: &mut Element, major: Option<u32>) -> uikit::Condition {
+     content_views(document);
++    place_insets(document, None);
+     without_their_outlets(document);
+     if document.attr("useAutolayout") == Some("NO") {
+         by_masks(document);
+@@ -65,6 +66,7 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) -> uikit::Cond
+             break;
+         }
+     }
++    constraints_to_their_views(document);
+     // A xib for iOS 17 or later has what is there without a condition.
+     let screen = match screen(document) {
+         Some(screen) if old || document.child("scenes").is_some() => size_class(screen),
+@@ -378,6 +380,171 @@ fn alone(document: &mut Element, major: Option<u32>) {
+     }
+ }
+ 
++/// Gives each constraint to the view that holds it in the page. It stays where
++/// it is when it relates the view that holds it, and when neither of the two that
++/// it relates is around the other; otherwise it goes to the outer one.
++///
++/// The rule is that of `holders.rs` in Paron (<https://github.com/matinzd/paron>),
++/// Copyright (c) 2026 Matin Zadeh Dolatabad, MIT License.
++fn constraints_to_their_views(document: &mut Element) {
++    let mut around = HashMap::new();
++    views_around(document, None, &mut around);
++    let mut moved: HashMap<String, Vec<Element>> = HashMap::new();
++    take_constraints(document, &around, &mut moved);
++    if !moved.is_empty() {
++        give_constraints(document, &mut moved);
++    }
++}
++
++/// The view around each object of the document, by id. A cell has a page of its
++/// own, and a controller or an item of a bar is no view.
++fn views_around(element: &Element, holder: Option<&str>, around: &mut HashMap<String, Option<String>>) {
++    let cell = matches!(
++        element.name.as_str(),
++        "tableViewCell" | "collectionViewCell" | "collectionReusableView"
++    );
++    let holder = holder.filter(|_| !cell);
++    let id = element.peek("id");
++    if let Some(id) = id {
++        around
++            .entry(id.to_string())
++            .or_insert_with(|| holder.map(str::to_string));
++    }
++    let inner = match id {
++        Some(_) => id.filter(|_| cell || uikit::view_class(element).is_ok()),
++        None => holder,
++    };
++    for child in &element.children {
++        views_around(child, inner, around);
++    }
++}
++
++fn take_constraints(
++    element: &mut Element,
++    around: &HashMap<String, Option<String>>,
++    moved: &mut HashMap<String, Vec<Element>>,
++) {
++    // `outer` is `inner`, or is around it.
++    let is_around = |outer: &str, inner: &str| {
++        let mut at = Some(inner);
++        // Two that hold each other stand in a broken document alone.
++        for _ in 0..around.len() {
++            match at {
++                Some(one) if one == outer => return true,
++                Some(one) => at = around.get(one).and_then(Option::as_deref),
++                None => break,
++            }
++        }
++        false
++    };
++    if let Some(own) = element.peek("id").map(str::to_string) {
++        for list in element
++            .children
++            .iter_mut()
++            .filter(|list| list.name == "constraints")
++        {
++            for constraint in std::mem::take(&mut list.children) {
++                let outer = match (constraint.peek("firstItem"), constraint.peek("secondItem")) {
++                    (Some(first), Some(second)) if first != own && second != own => {
++                        if is_around(first, second) {
++                            Some(first)
++                        } else if is_around(second, first) {
++                            Some(second)
++                        } else {
++                            None
++                        }
++                    }
++                    // The size of one view in a list of another.
++                    _ => None,
++                };
++                match outer.map(str::to_string) {
++                    Some(outer) => moved.entry(outer).or_default().push(constraint),
++                    None => {
++                        list.children.push(constraint);
++                    }
++                }
++            }
++        }
++    }
++    for child in &mut element.children {
++        take_constraints(child, around, moved);
++    }
++}
++
++fn give_constraints(element: &mut Element, moved: &mut HashMap<String, Vec<Element>>) {
++    if let Some(constraints) = element.peek("id").and_then(|id| moved.remove(id)) {
++        match element.children.iter_mut().find(|list| list.name == "constraints") {
++            Some(list) => list.children.extend(constraints),
++            None => element.children.push(Element {
++                name: "constraints".to_string(),
++                attributes: Vec::new(),
++                children: constraints,
++                text: String::new(),
++            }),
++        }
++    }
++    for child in &mut element.children {
++        give_constraints(child, moved);
++    }
++}
++
++/// Gives a frame to each view whose place the document has as distances to the
++/// edges of the view around it, which is as large as `outer`. The rule is that of
++/// `layout.rs` in Paron, see [`screen`].
++fn place_insets(element: &mut Element, outer: Option<(f64, f64)>) {
++    let may = |word: &str| {
++        element
++            .child("autoresizingMask")
++            .is_some_and(|mask| mask.peek(word) == Some("YES"))
++    };
++    let across = [may("flexibleMinX"), may("widthSizable"), may("flexibleMaxX")];
++    let down = [may("flexibleMinY"), may("heightSizable"), may("flexibleMaxY")];
++    if let Some(outer) = outer
++        && let Some(inset) = element
++            .children
++            .iter_mut()
++            .find(|one| one.name == "frame" && one.peek("key") == Some("frameInset"))
++    {
++        let sides = |names: [&str; 3]| names.map(|name| of(inset, name).unwrap_or(0.0));
++        let across = from_edges(across, sides(["minX", "width", "maxX"]), outer.0);
++        let down = from_edges(down, sides(["minY", "height", "maxY"]), outer.1);
++        if let (Some((x, width)), Some((y, height))) = (across, down) {
++            inset.name = "rect".to_string();
++            inset.attributes = vec![("key".to_string(), "frame".to_string())];
++            for (name, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
++                inset.attributes.push((name.to_string(), value.to_string()));
++            }
++        }
++    }
++    let size = element
++        .children
++        .iter()
++        .find(|rect| rect.name == "rect" && rect.peek("key") == Some("frame"))
++        .map(|rect| {
++            let side = |name| of(rect, name).unwrap_or(0.0);
++            match [side("x"), side("y"), side("width"), side("height")] {
++                [0.0, 0.0, 0.0, 0.0] => (1000.0, 1000.0),
++                [.., width, height] => (width, height),
++            }
++        });
++    for child in &mut element.children {
++        place_insets(child, size.or(outer));
++    }
++}
++
++/// Where a view starts and how long it is. `may` says what changes with the
++/// space around it: the part before it, the view, and the part behind it.
++fn from_edges(may: [bool; 3], [before, size, after]: [f64; 3], outer: f64) -> Option<(f64, f64)> {
++    match may {
++        [false, false, _] => Some((before, size)),
++        [true, false, false] => Some((outer - after - size, size)),
++        [false, true, false] => Some((before, outer - before - after)),
++        // The space before it is a part of all the space.
++        [true, false, true] => Some(((outer - size) * before, size)),
++        _ => None,
++    }
++}
++
+ /// Xcode 4 wrote the content view of a table's cell as any other view.
+ fn content_views(element: &mut Element) {
+     if element.name == "tableViewCell" {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 2c904a2..8cc4784 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -99,6 +99,9 @@ pub(super) struct Encoder<'a> {
+     /// What the screen is that the document was drawn for.
+     screen: presence::Condition,
+     current_trait_root: Option<Id>,
++    /// Frostline: the margins that the document gives a view: top, left or
++    /// leading, bottom, right or trailing.
++    margins: HashMap<String, [f64; 4]>,
+     /// Frostline: which views there are for which size classes.
+     presence: presence::Presence,
+ }
+@@ -537,8 +540,11 @@ impl<'a> Encoder<'a> {
+             .collect();
+         let mut constrained = HashSet::new();
+         collect_constraints(document, &mut constrained);
++        let mut margins = HashMap::new();
++        collect_margins(document, &mut margins);
+         Encoder {
+             constrained,
++            margins,
+             graph: Graph::default(),
+             frame_overrides: HashMap::new(),
+             document,
+@@ -1379,7 +1385,8 @@ impl<'a> Encoder<'a> {
+         }
+         self.graph.set(object, "NSShouldBeArchived", true);
+         let legacy_constant =
+-            constant - margin_offset(first_attribute) + margin_offset(second_attribute);
++            constant - self.margin_offset(element.attr("firstItem").unwrap_or(owner), first_attribute)
++                + self.margin_offset(element.attr("secondItem").unwrap_or_default(), second_attribute);
+         if legacy_constant != 0.0 {
+             self.graph.set(object, "NSConstant", legacy_constant);
+         }
+@@ -1840,6 +1847,12 @@ fn own_hugging(element: &Element) -> (f64, f64) {
+         "activityIndicatorView" | "navigationBar" | "pageControl" | "pickerView" | "searchBar"
+         | "stepper" | "switch" | "tabBar" | "toolbar" => (750.0, 750.0),
+         "progressView" | "segmentedControl" | "slider" => (250.0, 750.0),
++        "datePicker"
++            if element.attr("style") == Some("wheels")
++                && element.attr("datePickerMode") == Some("countDownTimer") =>
++        {
++            (750.0, 750.0)
++        }
+         "button"
+             if matches!(
+                 element.attr("buttonType"),
+@@ -2171,11 +2184,44 @@ fn legacy_attribute(attribute: i64) -> i64 {
+         _ => attribute,
+     }
+ }
+-fn margin_offset(attribute: i64) -> f64 {
+-    match attribute {
+-        13 | 15 | 17 => 8.0,
+-        14 | 16 | 18 => -8.0,
+-        _ => 0.0,
++
++impl Encoder<'_> {
++    /// Frostline: how far a margin of a view is from its edge or its center. The
++    /// old value of a constraint says it without margins.
++    fn margin_offset(&self, view: &str, attribute: i64) -> f64 {
++        let [top, left, bottom, right] = self.margins.get(view).copied().unwrap_or([8.0; 4]);
++        match attribute {
++            13 | 17 => left,
++            14 | 18 => -right,
++            15 => top,
++            16 => -bottom,
++            // These are whole points.
++            19 => ((left - right) / 2.0).round(),
++            20 => ((top - bottom) / 2.0).round(),
++            _ => 0.0,
++        }
++    }
++}
++
++fn collect_margins(element: &Element, margins: &mut HashMap<String, [f64; 4]>) {
++    let own = keyed(element, "edgeInsets", "layoutMargins")
++        .map(|own| (own, ["top", "left", "bottom", "right"]))
++        .or_else(|| {
++            keyed(element, "directionalEdgeInsets", "directionalLayoutMargins")
++                .map(|own| (own, ["top", "leading", "bottom", "trailing"]))
++        });
++    if let Some(id) = element.peek("id") {
++        // These have none when the document does not say any, a bar never.
++        let without = matches!(element.name.as_str(), "stackView" | "mapView" | "navigationBar");
++        let own = own.filter(|_| element.name != "navigationBar").map(|(own, sides)| {
++            sides.map(|name| own.peek(name).and_then(|side| side.parse().ok()).unwrap_or(0.0))
++        });
++        if let Some(own) = own.or(without.then_some([0.0; 4])) {
++            margins.insert(id.to_string(), own);
++        }
++    }
++    for child in &element.children {
++        collect_margins(child, margins);
+     }
+ }
+ 
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs b/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
+index 1620014..1390902 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
+@@ -28,8 +28,11 @@ impl Encoder<'_> {
+         if !(1..=30).contains(&interval) || 60 % interval != 0 {
+             return Err("date picker minuteInterval must divide 60 and be between 1 and 30".into());
+         }
+-        // The editor always writes it. Without the word there is none.
+-        if element.attr("minuteInterval").is_none() {
++        // The editor always writes it. Without the word there is none, and none in a
++        // small field for days alone; wheels for days keep theirs.
++        if element.attr("minuteInterval").is_none()
++            || (mode == 1 && element.attr("style") == Some("compact"))
++        {
+             self.graph.set(object, "UIMinuteInterval", 0_i64);
+         } else if interval != 1 {
+             self.graph.set(object, "UIMinuteInterval", interval);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
+index 0d48857..59f97bf 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
+@@ -50,6 +50,13 @@ impl Encoder<'_> {
+                     &[("iconAndLabel", 0), ("iconOnly", 1), ("labelOnly", 2)],
+                     0,
+                 );
++                // Without any setting it has the style of a new one, but in a xib for
++                // iOS 17 or later.
++                let plain = (self.document.child("scenes").is_some()
++                    || self.screen != super::Condition::default())
++                    && element.attr("displayMode").is_none()
++                    && element.attr("cornerRadius").is_none()
++                    && keyed(element, "color", "baseBackgroundColor").is_none();
+                 let corner = words::word(
+                     element,
+                     "cornerStyle",
+@@ -61,7 +68,7 @@ impl Encoder<'_> {
+                         ("large", 3),
+                         ("capsule", 4),
+                     ],
+-                    -2,
++                    if plain { 0 } else { -2 },
+                 );
+                 for (key, value) in [
+                     ("DisplayMode", Value::Int(shown)),
+@@ -85,9 +92,20 @@ impl Encoder<'_> {
+     fn metal_view(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         let color = super::words::word(element, "colorPixelFormat", PIXELS, 80);
+         let depth = super::words::word(element, "depthStencilPixelFormat", PIXELS, 252);
++        // Frostline: the color that the view is cleared with.
++        let parts = match keyed(element, "color", "clearColor") {
++            Some(color) => match self.look(color)? {
++                Fallback::Rgb(red, green, blue, alpha) => [red, green, blue, alpha],
++                Fallback::White(white, alpha) => [white, white, white, alpha],
++            },
++            None => [0.0; 4],
++        };
+         let clear = self.graph.object("NSData");
+-        self.graph
+-            .set(clear, "NS.bytes", Value::Data(vec![0; 4 * 8]));
++        let bytes = parts.iter().flat_map(|part| part.to_le_bytes()).collect();
++        self.graph.set(clear, "NS.bytes", Value::Data(bytes));
++        // Kept in 32 bits without a sign.
++        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
++        let stencil = i64::from(integer(element, "clearStencil")?.unwrap_or(0) as u32);
+         for (key, value) in [
+             ("NumberColorPixelFormats", Value::Int(1)),
+             (
+@@ -106,10 +124,7 @@ impl Encoder<'_> {
+                 "ClearDepth",
+                 Value::Float(super::single(number(element, "clearDepth")?.unwrap_or(1.0))),
+             ),
+-            (
+-                "ClearStencil",
+-                Value::Int(integer(element, "clearStencil")?.unwrap_or(0)),
+-            ),
++            ("ClearStencil", Value::Int(stencil)),
+             (
+                 "PreferredFramesPerSecond",
+                 Value::Int(integer(element, "preferredFramesPerSecond")?.unwrap_or(60)),
+@@ -121,10 +136,7 @@ impl Encoder<'_> {
+             ("Paused", Value::Bool(yes(element, "paused"))),
+             // ibtool writes YES whatever framebufferOnly says.
+             ("FramebufferOnly", Value::Bool(true)),
+-            (
+-                "PresentsWithTransaction",
+-                Value::Bool(yes(element, "presentsWithTransaction")),
+-            ),
++            ("PresentsWithTransaction", Value::Bool(false)),
+             (
+                 "AutoResizeDrawable",
+                 Value::Bool(!no(element, "autoResizeDrawable")),
+@@ -238,7 +250,25 @@ impl Encoder<'_> {
+             .string(source.attr("applicationNameForUserAgent").unwrap_or(""));
+         self.graph
+             .set(configuration, "applicationNameForUserAgent", agent);
+-        self.graph.set(configuration, "dataDetectorTypes", 127_i64);
++        // Frostline: what becomes a link in a page, one bit for each kind.
++        let detectors = source.child("dataDetectorTypes").map_or(127, |types| {
++            [
++                "phoneNumber",
++                "link",
++                "address",
++                "calendarEvent",
++                "trackingNumber",
++                "flightNumber",
++                "lookupSuggestion",
++            ]
++            .iter()
++            .enumerate()
++            .filter(|(_, kind)| yes(types, kind) || yes(types, "all"))
++            .map(|(bit, _)| 1_i64 << bit)
++            .sum()
++        });
++        self.graph
++            .set(configuration, "dataDetectorTypes", detectors);
+         // Frostline: WKSelectionGranularity.
+         let granularity = enumeration(
+             source,
+@@ -277,7 +307,9 @@ impl Encoder<'_> {
+                 .filter(|(name, _)| detectors.map_or(*name == "phoneNumber", |d| yes(d, name)))
+                 .map(|(_, flag)| flag)
+                 .sum();
+-                self.graph.set(object, "UIDataDetectorTypes", found);
++                if found != 0 {
++                    self.graph.set(object, "UIDataDetectorTypes", found);
++                }
+             }
+             "glkView" => {
+                 for (attribute, key, words) in [
+@@ -321,35 +353,64 @@ impl Encoder<'_> {
+                     ("playing", "playing"),
+                     ("autoenablesDefaultLighting", "autoenablesDefaultLighting"),
+                     ("jitteringEnabled", "jitteringEnabled"),
+-                    ("temporalAntialiasingEnabled", "temporalAntialiasingEnabled"),
+                     ("allowsCameraControl", "allowsCameraControl"),
+                 ] {
+                     self.graph.set(object, key, yes(element, attribute));
+                 }
+-                self.graph.set(object, "backgroundColor", Value::Nil);
++                self.graph.set(object, "temporalAntialiasingEnabled", false);
++                let background = keyed(element, "color", "backgroundColor")
++                    .map(|color| self.color(color))
++                    .transpose()?;
++                self.graph.set(object, "backgroundColor", background);
+                 let scene = element
+                     .attr("sceneName")
+                     .map(|name| self.graph.string(name));
+                 self.graph.set(object, "ibSceneName", scene);
+-                self.graph.set(object, "ibWantsMultisampling", false);
+-                self.graph.set(object, "ibPreferredRenderingAPI", 0_i64);
++                self.graph.set(
++                    object,
++                    "ibWantsMultisampling",
++                    yes(element, "wantsMultisampling"),
++                );
++                // Interface Builder's compiler reads a number alone here; a name
++                // is 0, which is Metal.
++                let drawn = element
++                    .peek("preferredRenderingAPI")
++                    .and_then(|one| one.parse::<i64>().ok());
++                if drawn.is_some() || element.peek("preferredRenderingAPI") == Some("metal") {
++                    let _ = element.attr("preferredRenderingAPI");
++                }
++                self.graph
++                    .set(object, "ibPreferredRenderingAPI", drawn.unwrap_or(0));
+             }
+             _ => {
+-                self.graph.replace(object, "UIOpaque", true);
++                // Frostline: it goes by the setting alone.
++                if yes(element, "allowsTransparency") {
++                    self.graph.remove(object, "UIOpaque");
++                } else {
++                    self.graph.replace(object, "UIOpaque", true);
++                }
+                 self.graph.set(object, "_version", 1_i64);
+                 self.graph.set(object, "_frame", doubles(&frame));
+-                let empty = self.graph.dictionary("NSMutableDictionary", &[]);
+-                self.graph.set(object, "_info", empty);
++                let scene = element.attr("sceneName").map(|scene| {
++                    let key = self.graph.string("_ib_SceneName");
++                    (key, self.graph.string(scene))
++                });
++                let info = self.graph.fresh_dictionary("NSMutableDictionary", scene.as_slice());
++                self.graph.set(object, "_info", info);
+                 self.graph.set(object, "_scene", Value::Nil);
+-                self.graph.set(object, "_preferredFramesPerSecond", 60_i64);
+-                for (key, value) in [
+-                    ("_paused", false),
+-                    ("_asynchronous", true),
+-                    ("_allowsTransparency", false),
+-                    ("_ignoresSiblingOrder", false),
+-                    ("_shouldCullNonVisibleNodes", true),
++                let rate = integer(element, "preferredFramesPerSecond")?.unwrap_or(60);
++                self.graph.set(object, "_preferredFramesPerSecond", rate);
++                for (attribute, default) in [
++                    ("paused", false),
++                    ("asynchronous", true),
++                    ("allowsTransparency", false),
++                    ("ignoresSiblingOrder", false),
++                    ("shouldCullNonVisibleNodes", true),
+                 ] {
+-                    self.graph.set(object, key, value);
++                    let value = element
++                        .attr(attribute)
++                        .map_or(default, |value| value == "YES");
++                    self.graph.set(object, &format!("_{attribute}"), value);
+                 }
+             }
+         }
+@@ -386,20 +447,34 @@ impl Encoder<'_> {
+             .children
+             .iter()
+             .find(|c| c.attr("key") == Some("preferredConfiguration"));
+-        let kind = match chosen.map(|c| c.name.as_str()) {
+-            Some("standardMapConfiguration") => 0,
+-            Some("imageryMapConfiguration") => 1,
+-            Some("hybridMapConfiguration") => 2,
++        let realistic = chosen.is_some_and(|c| {
++            words::word(c, "elevationStyle", &[("flat", 0), ("realistic", 1)], 0) == 1
++        });
++        let kind = match chosen.map(|c| (c, c.name.as_str())) {
++            Some((chosen, "standardMapConfiguration")) => {
++                match words::word(chosen, "emphasisStyle", &[("default", 0), ("muted", 1)], 0) {
++                    1 => 5,
++                    _ => 0,
++                }
++            }
++            Some((_, "imageryMapConfiguration")) => if realistic { 3 } else { 1 },
++            Some((_, "hybridMapConfiguration")) => if realistic { 4 } else { 2 },
+             _ => kind,
+         };
++        let pictures = matches!(kind, 1 | 3);
++        // Pictures of a configuration show no traffic.
++        let traffic = match chosen {
++            Some(chosen) => !pictures && yes(chosen, "showsTraffic"),
++            None => yes(element, "showsTraffic"),
++        };
+         self.graph.set(object, "MKMapType", kind);
++        self.graph.set(object, "MKShowsTraffic", traffic);
+         for (attribute, key, default) in [
+             ("zoomEnabled", "MKZoomEnabled", true),
+             ("scrollEnabled", "MKScrollEnabled", true),
+             ("showsUserLocation", "MKShowsUserLocation", false),
+             ("pitchEnabled", "MKPitchEnabled", true),
+             ("rotateEnabled", "MKRotateEnabled", true),
+-            ("showsTraffic", "MKShowsTraffic", false),
+             ("showsCompass", "MKShowsCompass", true),
+             ("showsScale", "MKShowsScaleKey", false),
+             ("showsPointsOfInterest", "MKShowsPointsOfInterest", true),
+@@ -435,18 +510,14 @@ impl Encoder<'_> {
+         });
+         self.graph
+             .set(object, "MKPreferredConfiguration", configuration);
+-        let realistic = matches!(kind, 3 | 4)
+-            || chosen.is_some_and(|c| c.attr("elevationStyle") == Some("realistic"));
++        let realistic = realistic || matches!(kind, 3 | 4);
+         self.graph.set(
+             configuration,
+             "MKMapConfigurationElevationStyle",
+             i64::from(realistic),
+         );
+         for (key, value) in [
+-            (
+-                "MKMapConfigurationShowsTraffic",
+-                !no(element, "showsTraffic") && element.attr("showsTraffic") == Some("YES"),
+-            ),
++            ("MKMapConfigurationShowsTraffic", traffic && !pictures),
+             ("MKMapConfigurationShowsHiking", false),
+             ("MKMapConfigurationShowsTopographicFeatures", false),
+         ] {

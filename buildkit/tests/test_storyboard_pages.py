@@ -42,7 +42,7 @@ class Pages(unittest.TestCase):
     def test_no_setting_falls_silent(self):
         """Settings that do nothing and are not told of: this number may only go down."""
         unsaid = [line for line in coverage.SETTINGS.read_text().splitlines() if line.split('\t')[2] == 'unsaid']
-        self.assertLessEqual(len(unsaid), 39, 'a setting is dropped without a warning')
+        self.assertLessEqual(len(unsaid), 31, 'a setting is dropped without a warning')
 
 
 if __name__ == '__main__':
