@@ -24,7 +24,7 @@ else
   DNS_BUILD_PY="$R/tool/fastloop-app5-taskBfix/runtime-verdict10/arm-dnssd/build.py"
   DNS_ARCHIVE="$R/arm-dnssd/verdict10-fresh2/product/upstream.tar.gz"
 fi
-mkdir -p "$RUN"; rm -f "$RUN/timeline.jsonl" "$RUN/wrapper-phase.jsonl" "$RUN/phases.jsonl"
+mkdir -p "$RUN"; rm -f "$RUN/timeline.jsonl" "$RUN/wrapper-phase.jsonl" "$RUN/phases.jsonl" "$RUN/prefix-storage.json" "$RUN/dns-build.exit"
 read -r NS < /proc/sys/kernel/random/uuid; NS="dn-${NS:0:8}"   # 32 random bits from the kernel, without a Python (25 ms of each boot)
 PREFIX="$R/$NS/p"
 mkdir -m 700 "$R/$NS"; mkdir -m 700 "$PREFIX"
@@ -109,6 +109,22 @@ mount_prefix(){
 }
 BUILD_OUT="$R/arm-dnssd/task7-$NS"
 phase(){ printf '{"phase":"%s","t":%s}\n' "$1" "$(date +%s.%N)" >> "$RUN/phases.jsonl"; }
+BUILD_RECORD="$BUILD_OUT/product/build.json"
+# An installed kit's launcher starts beside the DNS-SD build, which it needs only when it has its command line together (45 ms of each
+# boot): it waits for dns-build.exit itself. The lab's launcher takes the record's digest as an argument, and its fixture starts a front first.
+BESIDE=0; [ -n "${FROSTLINE_HOME:-}" ] && [ -z "${FROSTLINE_FIXTURE:-}" ] && [ "${FROSTLINE_DNSSD_REUSE:-on}" != off ] && BESIDE=1
+# the build's end: its record and digest are named, and only then is its exit written. The supervisor looks into the prefix from that
+# line on, so the prefix has its file system before it
+build_ended(){
+  if [ "$1" = 0 ]; then
+    for _ in {1..3000}; do [ -s "$RUN/prefix-storage.json" ] && break; sleep 0.01; done
+    BUILD_SHA=$(sha256sum "$BUILD_RECORD" | awk '{print $1}')
+    phase dns-build-done
+    echo "prefix=$PREFIX build_sha=$BUILD_SHA"
+  fi
+  echo "$1" > "$RUN/dns-build.exit"
+}
+build_failed(){ [ "$(cat "$RUN/dns-build.exit" 2>/dev/null)" != 0 ] && { echo "DNS build failed"; tail -5 "$RUN/dns-build.stderr"; }; }
 
 # Preflight: a private DNS-SD daemon still holding host UDP/5353 would make this fresh build refuse to start.
 # canon4.1 H03: this run never kills another run's processes; the previous run's own cleanup (below) stops its
@@ -128,8 +144,8 @@ done
 if held5353; then echo "UDP/5353 still held by this user:"; ss -lunp 2>/dev/null | grep ':5353 '; exit 6; fi
 fi
 
-# canon4.6 H08: the DNS-SD build runs while the front starts and the precheck runs (it only needs PREFIX); the launch
-# waits for it below. Beside it the prefix gets its file system: a template takes nothing of the prefix but its name (60 ms of each boot).
+# canon4.6 H08: the DNS-SD build runs while the front starts and the precheck runs (it only needs PREFIX); the launcher
+# waits for it where it needs it. Beside it the prefix gets its file system: a template takes nothing of the prefix but its name (60 ms of each boot).
 # canon4.11 H13 (fresh-VM K2): helper steps (DNS-SD build and daemon) run on the host app set, never a literal list
 export FROSTLINE_APP_CPUS="${FROSTLINE_APP_CPUS:-$(python3 -B "$STACK/tools/frostline_config.py" --app-cpus "${CANON3_VARIANT:-}")}"
 phase dns-build-start
@@ -144,16 +160,17 @@ if [ "${FROSTLINE_DNSSD_REUSE:-on}" != off ]; then
   ( python3 -B "$STACK/tools/dnssd_reuse.py" --build-py "$DNS_BUILD_PY" \
         --archive "$DNS_ARCHIVE" --out "$BUILD_OUT/product" --prefix "$PREFIX" \
         --state "$DNS_STATE" "${KITDNS[@]}" \
-        > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
+        > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; build_ended $? ) &
 else
 mount_prefix   # this build looks into the prefix
 ( python3 -B "$DNS_BUILD_PY" \
       --out "$BUILD_OUT/product" --prefix "$PREFIX" \
       --archive "$DNS_ARCHIVE" \
-      > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
+      > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; build_ended $? ) &
 fi
 DPID=$!
 [ "${FROSTLINE_DNSSD_REUSE:-on}" = off ] || mount_prefix
+printf '{"prefix_tmpfs":%s,"limit_bytes":%s}\n' "$PREFIX_TMPFS" "${PREFIX_BYTES:-0}" > "$RUN/prefix-storage.json"
 
 # The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness) names it here, so
 # that the launcher uses the same name the stop below ends, before the monitor starts, which follows that unit alone,
@@ -164,7 +181,6 @@ if [ -z "${FROSTLINE_LAUNCH_UNIT:-}" ]; then
 fi
 APPARGS=()
 stop_front(){ :; }
-printf '{"prefix_tmpfs":%s,"limit_bytes":%s}\n' "$PREFIX_TMPFS" "${PREFIX_BYTES:-0}" > "$RUN/prefix-storage.json"
 if [ -n "${APP_DIR:-}" ]; then APPARGS=(--app-directory "$APP_DIR" --app-receipt-sha256 "$APP_RECEIPT_SHA"); fi
 # canon4.9 H11 frostline test: the XCTest run config (launch.py --xct)
 if [ -n "${XCT_CONFIG:-}" ]; then APPARGS+=(--xct "$XCT_CONFIG"); fi
@@ -175,12 +191,12 @@ else
   echo '{"front":false}' > "$RUN/readiness.json"
   phase precheck-done
 fi
-wait "$DPID"
-if [ "$(cat "$RUN/dns-build.exit" 2>/dev/null)" != 0 ]; then echo "DNS build failed"; tail -5 "$RUN/dns-build.stderr"; exit 3; fi
-phase dns-build-done
-BUILD_RECORD="$BUILD_OUT/product/build.json"
-BUILD_SHA=$(sha256sum "$BUILD_RECORD" | awk '{print $1}')
-echo "prefix=$PREFIX build_sha=$BUILD_SHA"
+BUILD_ARG=(--build-ended "$RUN/dns-build.exit")
+if [ "$BESIDE" = 0 ]; then
+  wait "$DPID"
+  if build_failed; then exit 3; fi
+  BUILD_ARG=(--build-sha256 "$(sha256sum "$BUILD_RECORD" | awk '{print $1}')")
+fi
 # the route the controller readers take (frostline_launch._lab_route): an installed kit names both, the lab route neither
 echo "frostline_state=${FROSTLINE_STATE:-unset} frostline_home=${FROSTLINE_HOME:-unset}"
 
@@ -200,13 +216,15 @@ phase launch-start
 EXTRA=""
 [ "$CACHE" = "on" ] && EXTRA="--cache"
 CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"
-python3 -B "$STACK/runner/launch_main.py" --build-record "$BUILD_RECORD" --build-sha256 "$BUILD_SHA" \
+python3 -B "$STACK/runner/launch_main.py" --build-record "$BUILD_RECORD" "${BUILD_ARG[@]}" \
     --recipe "$RECIPE" --recipe-sha256 "$RECIPE_SHA" --variant "${CANON3_VARIANT:-}" --app-seconds "${APP_SECONDS:-600}" $CENSUS \
     "${APPARGS[@]}" "${OVERLAY[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
 WEXIT=$?
 echo "wrapper-exit=$WEXIT"
 # canon4.9 H11: a failed launch (launch.py refused or crashed) ends the run now instead of at the monitor bound
 [ "$WEXIT" != 0 ] && kill "$MPID" 2>/dev/null
+wait "$DPID"   # also when the launcher refused before it needed the build, whose output goes with this launch
+if build_failed; then kill "$MPID" 2>/dev/null; wait "$MPID"; exit 3; fi
 phase launch-returned
 wait "$MPID"
 echo "monitor-exit=$?"
