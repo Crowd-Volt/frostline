@@ -15,6 +15,7 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -76,6 +77,9 @@ class UpOverADeadSupervisor(unittest.TestCase):
             preflight=self.preflight,
             live_sessions=lambda: [],
             _run_up_preparation=lambda *_a, **_k: ready,
+            _UpPreparation=lambda *_a, **_k: SimpleNamespace(
+                result=lambda _deadline: ready, end=lambda: None
+            ),
         )
         patches.start()
         self.addCleanup(patches.stop)

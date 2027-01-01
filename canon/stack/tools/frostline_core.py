@@ -5194,6 +5194,28 @@ def _run_up_preparation(argv, deadline, limit=None, **kwargs):
                    preparation=Path(argv[2]).name if len(argv) > 2 else Path(argv[0]).name)
 
 
+class _UpPreparation:
+    """a step of the preparation that runs while `up` goes on. result(deadline) is its end, as _run_up_preparation's; end() leaves none behind"""
+    def __init__(self, argv: list[str], cwd: str | Path) -> None:
+        self.argv, self.done = argv, None
+        self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd)
+
+    def result(self, deadline: float) -> subprocess.CompletedProcess:
+        if self.done is None:
+            try:
+                out, err = self.proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                self.end()
+                raise Fail('timeout', 'launch preparation exhausted the host timeout', preparation=Path(self.argv[2]).name) from None
+            self.done = subprocess.CompletedProcess(self.argv, self.proc.returncode, out, err)
+        return self.done
+
+    def end(self) -> None:
+        if self.done is None and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.communicate()
+
+
 def _launch_lock(fd, mode, timeout=30, solo: bool = False):
     """L4-0160: allow a finishing background build to release its lock, with a hard bound (SOLO: free pool standbys yield)"""
     deadline = time.monotonic() + timeout

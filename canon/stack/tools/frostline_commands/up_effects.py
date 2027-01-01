@@ -374,11 +374,17 @@ def launch(a: argparse.Namespace, host: Host) -> Launched | Result:
     host._sweep_launch_secrets()  # REVIEW-1561 P1: a killed launch's payload is gone by the next launch or down
     a._locks = []  # lock fds still this process's: closed on every refusal
     a._pending_launch_secrets = None
+    a._kit_check = None
     try:
         reservation = reserve_launch(a, host, intent)
         intent = replace(intent, deadline=intent.deadline + reservation.waited_s)
         with _label_lock(label, host) as label_fd:
-            staged = stage_launch(a, host, intent, reservation, label_fd=label_fd)
+            try:
+                staged = stage_launch(a, host, intent, reservation, label_fd=label_fd)
+            except Exception:
+                # a kit that changed is the cause, whatever it broke
+                kit_verified(a, host, max(intent.deadline, time.monotonic() + 5))
+                raise
             proc, cache_warning = start_supervisor(a, host, intent, reservation, staged)
     finally:
         while a._locks:
@@ -387,6 +393,8 @@ def launch(a: argparse.Namespace, host: Host) -> Launched | Result:
             with contextlib.suppress(OSError):
                 a._pending_launch_secrets.unlink()
             a._pending_launch_secrets = None
+        if a._kit_check is not None:
+            a._kit_check.end()
     return Launched(intent, staged, proc, reservation.free_gb, cache_warning)
 
 
@@ -800,21 +808,26 @@ def reserve_launch(
         host.CANON / "tools/kit_verify.py" if host.INSTALLED else host.CANON / "seal.py"
     )  # canon4.10 H13: the kit + setup outputs
     verify_args = ["--read-only"] if overlay_expected is not None else []
-    v = host._run_up_preparation(
-        ["python3", "-B", str(verifier), "verify", *verify_args],
-        up_deadline,
-        capture_output=True,
-        text=True,
-        cwd=host.CANON,
+    a._kit_check = host._UpPreparation(  # kit_verified takes its answer
+        ["python3", "-B", str(verifier), "verify", *verify_args], cwd=host.CANON
     )
-    if v.returncode:
-        msg, extra = host.ERR.verify_failed(
-            verifier.name, v.stdout + v.stderr
-        )  # tooling lane: the first file that differs
-        raise host.Fail("verify", msg, output=(v.stdout + v.stderr)[-600:], **extra)
     return Reservation(
         lock_fd, host_fd, free_gb, trace_stop, ls_wait, bg_stopped, ns_prune, waited
     )
+
+
+def kit_verified(a: argparse.Namespace, host: Host, deadline: float) -> None:
+    """refuses the start when the kit, or what `setup` made of it, is not as it was. The check began when this start had its locks, and runs
+    beside the staging of the app: no record, secret or supervisor of this start is there before its answer."""
+    check = getattr(a, "_kit_check", None)
+    if check is None:
+        return
+    v = check.result(deadline)
+    if v.returncode:
+        msg, extra = host.ERR.verify_failed(
+            Path(v.args[2]).name, v.stdout + v.stderr
+        )  # tooling lane: the first file that differs
+        raise host.Fail("verify", msg, output=(v.stdout + v.stderr)[-600:], **extra)
 
 
 class Localhost(NamedTuple):
@@ -1260,6 +1273,7 @@ def stage_launch(
     slots = getattr(a, "slots", None) or int(
         os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
     )
+    kit_verified(a, host, intent.deadline)
     publish_session(a, host, s, want, slots, label_fd)
     return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
 
