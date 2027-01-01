@@ -1232,6 +1232,11 @@ def _pool_wait_gone(fl: ModuleType, s: dict[str, Any], timeout: float = 30.0) ->
 
 def _pool_wait_standby(fl: ModuleType, s: dict[str, Any], deadline: float) -> Record:
     """a refill still booting this device's standby: wait for it to be ready (the device is held until it is)"""
+
+    def has_control(cur: dict[str, Any]) -> bool:
+        own = cur.get("state") == "launching" and fl.own_app_run(cur)
+        return bool(own) and (fl.R / "control" / own.name).is_dir()
+
     while time.monotonic() < deadline:
         cur = fl.read_session() or {}
         if (
@@ -1240,12 +1245,12 @@ def _pool_wait_standby(fl: ModuleType, s: dict[str, Any], deadline: float) -> Re
             or cur.get("state") not in STANDBY_BOOTING + ("standby",)
         ):
             return cur
-        own = cur.get("state") == "launching" and fl.own_app_run(cur)
-        if cur.get("state") == "standby" or (
-            own and (fl.R / "control" / own.name).is_dir()
-        ):
+        if cur.get("state") == "standby" or has_control(cur):
             return cur  # fix b: a launching standby is claimed once its runner has a control folder
-        time.sleep(0.1)
+        # the record, which the core is asked for, is read ten times a second; the folder is looked for a hundred times
+        again = min(deadline, time.monotonic() + 0.1)
+        while time.monotonic() < again and not has_control(cur):
+            time.sleep(0.01)
     return fl.read_session() or {}
 
 
