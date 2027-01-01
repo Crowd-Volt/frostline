@@ -244,3 +244,15 @@ head="<tableViewCell key=\"tableHeaderView\" contentMode=\"scaleToFill\" id=\"ce
 sed "0,/<prototypes>/s//$head&/" "$files/Cells.storyboard" > "$out/Headed.storyboard"
 said=$("${ib[@]}" --warnings --compile "$out/Headed.storyboardc" "$out/Headed.storyboard" 2>&1) || fail "a cell as the header of a table stops the build: $said (patch 0024)"
 [ -z "$said" ] && grep -aqr UITableHeaderView "$out/Headed.storyboardc" || fail "a table with cells has lost its header: $said (patch 0024)"
+# Colours that the document only names: the tint of a filled button, the text of a Mac, two of older documents. The button is as red as the system's red.
+said=$("${ib[@]}" --warnings --compile "$out/Named.storyboardc" "$files/Named.storyboard" 2>&1) || fail "a colour of the system stops the build: $said (patch 0025)"
+[ -z "$said" ] || fail "a colour of the system brings a warning: $said (patch 0025)"
+said=$(python3 -I "$here/nib.py" "$out/Named.storyboardc")
+for text in 'UIBackgroundConfiguration: .*backgroundColor=UIColor([^)]*UIBlue=0.235, .*UIGreen=0.220, .*UIRed=1.000)' "UILabel: .*UITextColor=UIColor([^)]*UISystemColorName='darkTextColor'" \
+  "UIView: .*UIBackgroundColor=UIColor([^)]*UIBlue=0.741, .*UISystemColorName='underPageBackgroundColor')"; do
+  grep -q "$text" <<< "$said" || fail "a colour that the document only names looks different: $text (patch 0025)"
+done
+sed 's/systemColor="underPageBackgroundColor"/name="Sea"/' "$files/Named.storyboard" > "$out/Sea.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Sea.storyboardc" "$out/Sea.storyboard" 2>&1) || fail "a background that only the asset catalog has stops the build: $said (patch 0025)"
+[[ $said == *'warning: the document does not say how the color Sea of <color key="backgroundColor"> in <view key="view"> nam-vw-001 looks, so the app needs it in its asset catalog'* ]] ||
+  fail "a colour that the document does not describe is not told: $said (patch 0025)"
