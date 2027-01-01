@@ -10,16 +10,16 @@
 |------------------------|---------:|---------:|--------------:|---------------:|--------------------:|
 | Size classes           |       36 |       12 |             0 |             24 |                   0 |
 | Gestures               |       29 |       29 |             0 |              0 |                   0 |
-| Bars and their buttons |      148 |      141 |             0 |              0 |                   7 |
-| Tables and collections |      138 |      131 |             1 |              1 |                   5 |
+| Bars and their buttons |      148 |      143 |             0 |              0 |                   5 |
+| Tables and collections |      138 |      132 |             1 |              1 |                   4 |
 | Screens and segues     |       73 |       71 |             0 |              2 |                   0 |
 | Menus                  |       15 |       15 |             0 |              0 |                   0 |
-| Texts and fonts        |       60 |       44 |             5 |              7 |                   4 |
-| Colours and pictures   |       50 |       38 |             7 |              4 |                   1 |
+| Texts and fonts        |       60 |       49 |             4 |              4 |                   3 |
+| Colours and pictures   |       50 |       41 |             5 |              4 |                   0 |
 | Places and constraints |       45 |       32 |             5 |              1 |                   7 |
-| Controls               |      348 |      300 |             9 |             25 |                  14 |
-| Other views and things |      239 |      198 |             6 |             23 |                  12 |
-| **All**                |     1181 |     1011 |            33 |             87 |                  50 |
+| Controls               |      348 |      304 |             8 |             25 |                  11 |
+| Other views and things |      239 |      199 |             6 |             22 |                  12 |
+| **All**                |     1181 |     1027 |            29 |             83 |                  42 |
 
 - **as Xcode**: the setting brings our file nearer to the one of Xcode.
 - **another value**: it is written, with a value that Xcode does not have.
@@ -32,9 +32,9 @@ Settings that are in none of these pages are not counted.
 
 |                                                  | outputs |
 |--------------------------------------------------|--------:|
-| every value as in Xcode                          |      23 |
-| everything there, a value or an order is another |      35 |
-| something of Xcode is missing                    |      87 |
+| every value as in Xcode                          |      25 |
+| everything there, a value or an order is another |      40 |
+| something of Xcode is missing                    |      80 |
 | refused                                          |       0 |
 
 The pages are a hard test, not a picture of usual apps. Nothing here says how a page looks on a phone.
@@ -43,18 +43,16 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 
 - `attributes`: `NSColor`
 - `button`: `tintColor`
-- `buttonConfiguration`: `preferredSymbolConfigurationForImage`, `style`
+- `buttonConfiguration`: `style`
 - `color`: `cocoaTouchSystemColor`, `colorSpace`, `xcode11CocoaTouchSystemColor`
 - `constraint`: `multiplier`
 - `directionalEdgeInsets`: `bottom`, `leading`, `top`, `trailing`
-- `fontDescription`: `name`
-- `imageView`: `autoresizingMask`, `preferredSymbolConfiguration`, `translatesAutoresizingMaskIntoConstraints`
+- `imageView`: `autoresizingMask`, `translatesAutoresizingMaskIntoConstraints`
 - `integer`: `value`
 - `label`: `attributedText`, `textColor`, `usesAttributedText`
 - `mtkView`: `clearStencil`
 - `mutableString`: `base64-UTF8`
 - `outlet`: `property`
-- `preferredSymbolConfiguration`: `pointSize`
 - `progressView`: `verticalHuggingPriority`
 - `refreshControl`: `tintColor`
 - `state`: `titleColor`
@@ -73,13 +71,11 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `audiovisualMediaTypes`: `none`
 - `barButtonItem`: `selected`
 - `button`: `translatesAutoresizingMaskIntoConstraints`
-- `buttonConfiguration`: `attributedSubtitle`, `attributedTitle`
 - `collectionReusableView`: `autoresizingMask`
 - `collectionView`: `translatesAutoresizingMaskIntoConstraints`
 - `collectionViewCell`: `autoresizingMask`
 - `control`: `toolTip`
 - `datePicker`: `contentHorizontalAlignment`
-- `fontDescription`: `family`
 - `frame`: `height`, `maxX`, `maxY`, `minX`, `minY`, `width`
 - `glkView`: `autoresizingMask`
 - `mapView`: `autoresizingMask`
@@ -87,17 +83,14 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `navigationBar`: `translatesAutoresizingMaskIntoConstraints`
 - `navigationBarAppearance`: `buttonAppearance`
 - `paragraphStyle`: `tighteningFactorForTruncation`
-- `preferredSymbolConfiguration`: `configurationType`
 - `refreshControl`: `contentHorizontalAlignment`, `contentVerticalAlignment`
 - `sceneKitView`: `autoresizingMask`
-- `searchBar`: `searchResultsButtonSelected`, `selectedScopeButtonIndex`
 - `segmentedControl`: `alpha`, `segmentControlStyle`
 - `skView`: `autoresizingMask`
 - `slider`: `contentHorizontalAlignment`, `contentVerticalAlignment`
 - `switch`: `toolTip`
 - `tabBarAppearance`: `stackedLayoutAppearance`
-- `tableView`: `dataMode`, `translatesAutoresizingMaskIntoConstraints`
-- `textField`: `attributedText`
+- `tableView`: `dataMode`
 - `toolbarAppearance`: `buttonAppearance`
 - `url`: `string`
 - `view`: `simulatedStatusBarMetrics`
@@ -109,25 +102,21 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 ## Left out, with a warning
 
 - `activityIndicatorView`: `heightClass=compact`
-- `attributes`: `NSStrokeColor`
 - `backgroundConfiguration`: `imageContentMode`
 - `blurEffect`: `style`
 - `colorWell`: `widthClass=regular`
 - `constraint`: `userInterfaceIdiom=mac`
 - `control`: `enabled`, `selected`
 - `dataDetectorTypes`: `address`, `flightNumber`, `phoneNumber`
-- `font`: `metaFont`
-- `fontDescription`: `weight`
+- `fontDescription`: `name`
 - `hybridMapConfiguration`: `showsTraffic`
-- `imageReference`: `variableValue`
-- `imageView`: `heightClass=compact`, `image`
+- `imageView`: `heightClass=compact`, `preferredSymbolConfiguration`
 - `label`: `backgroundColor`, `displayGamut=P3-userInterfaceIdiom=mac`, `displayGamut=P3`, `displayGamut=sRGB`, `heightClass=compact-userInterfaceStyle=dark`, `heightClass=regular-widthClass=regular-userInterfaceIdiom=mac`, `heightClass=regular-widthClass=regular`, `userInterfaceIdiom=mac`, `userInterfaceStyle=dark`, `userInterfaceStyle=light`, `widthClass=regular-userInterfaceIdiom=mac`
 - `mapView`: `preferredConfiguration`
 - `mtkView`: `clearColor`
 - `pageControl`: `heightClass=compact`
-- `paragraphStyle`: `alignment`
+- `preferredSymbolConfiguration`: `pointSize`
 - `progressView`: `heightClass=compact`
-- `real`: `value`
 - `refreshControl`: `attributedTitle`
 - `sceneKitView`: `wantsMultisampling`
 - `segmentedControl`: `heightClass=compact`

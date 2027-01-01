@@ -37,7 +37,7 @@ attributes	<NSLigature>	same	Text.storyboard
 attributes	<NSLink>	unsaid	Text.storyboard
 attributes	<NSParagraphStyle>	same	Pickers.storyboard Text.storyboard TextInputs.storyboard
 attributes	<NSStrikethrough>	same	Text.storyboard
-attributes	<NSStrokeColor>	told	Text.storyboard
+attributes	<NSStrokeColor>	same	Text.storyboard
 attributes	<NSStrokeWidth>	same	Text.storyboard
 attributes	<NSUnderline>	same	Text.storyboard TextInputs.storyboard
 audiovisualMediaTypes	all	same	Frameworks.storyboard
@@ -122,13 +122,13 @@ button	springLoaded	same	Settings.storyboard
 button	tag	same	Previews.storyboard
 button	toolTip	same	Controls.storyboard
 button	translatesAutoresizingMaskIntoConstraints	unsaid	Missing.storyboard OtherScenes.storyboard Previews.storyboard
-buttonConfiguration	<attributedSubtitle>	unsaid	Text.storyboard
-buttonConfiguration	<attributedTitle>	unsaid	Text.storyboard
+buttonConfiguration	<attributedSubtitle>	same	Text.storyboard
+buttonConfiguration	<attributedTitle>	same	Text.storyboard
 buttonConfiguration	<background>	same	Buttons.storyboard ContentModes.xib
 buttonConfiguration	<baseBackgroundColor>	same	Buttons.storyboard
 buttonConfiguration	<baseForegroundColor>	same	Buttons.storyboard
 buttonConfiguration	<contentInsets>	same	Buttons.storyboard
-buttonConfiguration	<preferredSymbolConfigurationForImage>	other	Missing.storyboard
+buttonConfiguration	<preferredSymbolConfigurationForImage>	same	Buttons.storyboard
 buttonConfiguration	<subtitleFontDescription>	same	Buttons.storyboard
 buttonConfiguration	<title>	same	Buttons.storyboard
 buttonConfiguration	<titleFontDescription>	same	Buttons.storyboard
@@ -294,15 +294,15 @@ eventButtonMask	primary	same	Gestures.storyboard
 eventButtonMask	secondary	same	Gestures.storyboard
 extendedEdge	bottom	same	Older.storyboard
 extendedEdge	top	same	Older.storyboard
-font	metaFont	told	Text.storyboard
+font	metaFont	same	Colours.storyboard Colours.xib Text.storyboard TextInputs.storyboard
 font	name	same	Fonts.storyboard
 font	size	same	Colours.storyboard Colours.xib Fonts.storyboard TextInputs.storyboard
-fontDescription	family	unsaid	Fonts.storyboard SymbolFonts.xib Values.storyboard
-fontDescription	name	other	Values.storyboard
+fontDescription	family	same	SymbolFonts.xib
+fontDescription	name	told	SymbolFonts.xib
 fontDescription	pointSize	same	Backgrounds.storyboard Bars.storyboard Details.xib Effects.storyboard
 fontDescription	style	same	Buttons.storyboard Missing.storyboard Settings.storyboard
 fontDescription	type	same	Backgrounds.storyboard Bars.storyboard Buttons.storyboard Settings.storyboard
-fontDescription	weight	told	SymbolFonts.xib
+fontDescription	weight	same	Bars.storyboard Settings.storyboard SymbolFonts.xib
 fragment	content	same	Colours.storyboard Colours.xib Fonts.storyboard Older.storyboard
 frame	height	unsaid	Collections.storyboard
 frame	maxX	unsaid	Collections.storyboard
@@ -331,12 +331,12 @@ imageReference	catalog	same	Bars.storyboard Pickers.storyboard Settings.storyboa
 imageReference	image	same	Bars.storyboard Settings.storyboard Tabs.storyboard
 imageReference	renderingMode	same	Values.storyboard Values.xib
 imageReference	symbolScale	same	Pickers.storyboard Settings.storyboard Tabs.storyboard Values.storyboard
-imageReference	variableValue	told	Values.storyboard Values.xib
+imageReference	variableValue	same	Values.storyboard Values.xib
 imageView	<autoresizingMask>	other	Backgrounds.storyboard
 imageView	<frame>	same	Backgrounds.storyboard Missing.storyboard Settings.storyboard SizeClasses.storyboard
 imageView	<heightClass=compact>	told	SizeClasses.storyboard
-imageView	<image>	told	Values.storyboard Values.xib
-imageView	<preferredSymbolConfiguration>	other	Missing.storyboard
+imageView	<image>	same	Settings.storyboard Values.storyboard Values.xib
+imageView	<preferredSymbolConfiguration>	told	SymbolFonts.xib
 imageView	<tintColor>	same	Settings.storyboard
 imageView	adjustsImageSizeForAccessibilityContentSizeCategory	same	Settings.storyboard
 imageView	adjustsImageWhenAncestorFocused	same	Settings.storyboard
@@ -527,7 +527,7 @@ pageViewController	transitionStyle	same	Controllers.storyboard
 panGestureRecognizer	delaysTouchesEnded	same	Gestures.xib
 panGestureRecognizer	maximumNumberOfTouches	same	Gestures.storyboard
 panGestureRecognizer	minimumNumberOfTouches	same	Gestures.storyboard Gestures.xib
-paragraphStyle	alignment	told	Text.storyboard
+paragraphStyle	alignment	same	Pickers.storyboard Text.storyboard TextInputs.storyboard
 paragraphStyle	baseWritingDirection	same	Pickers.storyboard Text.storyboard TextInputs.storyboard
 paragraphStyle	firstLineHeadIndent	same	Text.storyboard
 paragraphStyle	headIndent	same	Text.storyboard
@@ -563,9 +563,9 @@ popoverArrowDirection	down	same	Controllers.storyboard
 popoverArrowDirection	left	same	Controllers.storyboard
 popoverArrowDirection	right	same	Controllers.storyboard
 popoverArrowDirection	up	same	Controllers.storyboard
-preferredSymbolConfiguration	<fontDescription>	same	Buttons.storyboard Settings.storyboard
-preferredSymbolConfiguration	configurationType	unsaid	Buttons.storyboard Missing.storyboard Settings.storyboard SymbolFonts.xib
-preferredSymbolConfiguration	pointSize	other	Missing.storyboard SymbolFonts.xib
+preferredSymbolConfiguration	<fontDescription>	same	Buttons.storyboard Settings.storyboard SymbolFonts.xib
+preferredSymbolConfiguration	configurationType	same	Buttons.storyboard Settings.storyboard SymbolFonts.xib
+preferredSymbolConfiguration	pointSize	told	SymbolFonts.xib
 preferredSymbolConfiguration	scale	same	Buttons.storyboard Settings.storyboard SymbolFonts.xib
 preferredSymbolConfiguration	weight	same	Buttons.storyboard Missing.storyboard SymbolFonts.xib
 pressTypeMask	playPause	same	Gestures.storyboard
@@ -586,7 +586,7 @@ progressView	translatesAutoresizingMaskIntoConstraints	same	Controls.xib
 progressView	verticalHuggingPriority	other	SizeClasses.storyboard
 range	length	same	Settings.storyboard
 range	location	same	Settings.storyboard
-real	value	told	Text.storyboard
+real	value	same	Settings.storyboard Text.storyboard Values.storyboard Values.xib
 rect	height	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
 rect	width	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
 rect	x	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
@@ -640,7 +640,7 @@ scrollView	scrollEnabled	same	Scrolls.storyboard
 scrollView	showsHorizontalScrollIndicator	same	Scrolls.storyboard
 scrollView	showsVerticalScrollIndicator	same	Scrolls.storyboard
 scrollView	translatesAutoresizingMaskIntoConstraints	same	Controls.xib Scrolls.storyboard
-searchBar	<autoresizingMask>	same	TextInputs.xib
+searchBar	<autoresizingMask>	same	TextInputs.storyboard TextInputs.xib
 searchBar	<barTintColor>	same	TextInputs.storyboard
 searchBar	<frame>	same	SpecialTexts.storyboard TextInputs.storyboard TextInputs.xib
 searchBar	<searchFieldBackgroundPositionAdjustment>	same	TextInputs.storyboard
@@ -657,14 +657,14 @@ searchBar	placeholder	same	TextInputs.storyboard TextInputs.xib
 searchBar	prompt	same	TextInputs.storyboard
 searchBar	scopeBarBackgroundImage	same	TextInputs.storyboard
 searchBar	searchBarStyle	same	TextInputs.storyboard
-searchBar	searchResultsButtonSelected	unsaid	TextInputs.storyboard
-searchBar	selectedScopeButtonIndex	unsaid	TextInputs.storyboard
+searchBar	searchResultsButtonSelected	same	TextInputs.storyboard
+searchBar	selectedScopeButtonIndex	same	TextInputs.storyboard
 searchBar	showsBookmarkButton	same	TextInputs.storyboard
 searchBar	showsCancelButton	same	TextInputs.storyboard
 searchBar	showsScopeBar	same	SpecialTexts.storyboard TextInputs.storyboard
 searchBar	showsSearchResultsButton	same	TextInputs.storyboard
 searchBar	text	same	SpecialTexts.storyboard TextInputs.storyboard
-searchBar	translatesAutoresizingMaskIntoConstraints	same	TextInputs.xib
+searchBar	translatesAutoresizingMaskIntoConstraints	same	TextInputs.storyboard TextInputs.xib
 searchBar	translucent	same	TextInputs.storyboard
 searchBar	verticalHuggingPriority	same	TextInputs.storyboard
 segment	<image>	same	Pickers.storyboard
@@ -894,7 +894,7 @@ tableView	sectionHeaderHeight	same	Backgrounds.storyboard CellIdentifiers.storyb
 tableView	separatorStyle	same	Backgrounds.storyboard CellIdentifiers.storyboard Tables.storyboard Values.storyboard
 tableView	springLoaded	same	Rows.storyboard
 tableView	style	same	Controllers.xib Details.xib
-tableView	translatesAutoresizingMaskIntoConstraints	unsaid	OtherScenes.storyboard TextInputs.storyboard
+tableView	translatesAutoresizingMaskIntoConstraints	same	TextInputs.storyboard
 tableViewCell	<accessibilityConfiguration>	same	Tables.storyboard
 tableViewCell	<autoresizingMask>	same	Backgrounds.storyboard Cell.xib CellIdentifiers.storyboard Details.xib
 tableViewCell	<backgroundColor>	same	Rows.storyboard Tables.storyboard
@@ -951,7 +951,7 @@ textAttributes	<fontDescription>	same	Bars.storyboard
 textAttributes	<textColor>	same	Bars.storyboard Missing.storyboard
 textAttributes	<textShadowColor>	same	Bars.storyboard
 textAttributes	<textShadowOffset>	same	Bars.storyboard
-textField	<attributedText>	unsaid	Text.storyboard Translations.storyboard Versions-old.storyboard Versions.storyboard
+textField	<attributedText>	same	Text.storyboard Translations.storyboard Versions-old.storyboard Versions.storyboard
 textField	<autoresizingMask>	same	Fields.storyboard
 textField	<fontDescription>	same	Fields.storyboard Fonts.storyboard Objects.storyboard Objects.xib
 textField	<frame>	same	Fields.storyboard Fonts.storyboard Objects.storyboard Objects.xib
@@ -978,7 +978,7 @@ textField	selected	same	Settings.storyboard
 textField	text	same	Fields.storyboard Fonts.storyboard Settings.storyboard TextInputs.xib
 textField	textAlignment	same	Fields.storyboard Objects.storyboard
 textField	translatesAutoresizingMaskIntoConstraints	same	Objects.storyboard Objects.xib
-textField	usesAttributedText	same	Text.storyboard Translations.storyboard Versions-old.storyboard Versions.storyboard
+textField	usesAttributedText	same	Text.storyboard Translations.storyboard Versions.storyboard
 textInputTraits	autocapitalizationType	same	Fields.storyboard Fonts.storyboard TextInputs.storyboard
 textInputTraits	autocorrectionType	same	Fields.storyboard TextInputs.storyboard
 textInputTraits	enablesReturnKeyAutomatically	same	Fields.storyboard TextInputs.storyboard
@@ -992,7 +992,7 @@ textInputTraits	smartQuotesType	same	Fields.storyboard TextInputs.storyboard
 textInputTraits	spellCheckingType	same	Fields.storyboard TextInputs.storyboard
 textInputTraits	textContentType	same	Fields.storyboard TextInputs.storyboard
 textView	<attributedText>	same	TextInputs.storyboard
-textView	<autoresizingMask>	same	Details.xib
+textView	<autoresizingMask>	same	Details.xib TextInputs.storyboard
 textView	<backgroundColor>	same	SizeClasses.storyboard TextInputs.storyboard
 textView	<dataDetectorTypes>	same	TextInputs.storyboard
 textView	<fontDescription>	same	Details.xib Fonts.storyboard LayoutGuides.storyboard SafeLayoutGuides.storyboard
@@ -1022,7 +1022,7 @@ textView	selectable	same	TextInputs.storyboard
 textView	showsHorizontalScrollIndicator	same	TextInputs.storyboard
 textView	text	told	Details.xib
 textView	textAlignment	same	Fonts.storyboard SizeClasses.storyboard TextInputs.storyboard
-textView	translatesAutoresizingMaskIntoConstraints	same	LayoutGuides.storyboard SafeLayoutGuides.storyboard TextInputs.xib
+textView	translatesAutoresizingMaskIntoConstraints	same	LayoutGuides.storyboard SafeLayoutGuides.storyboard TextInputs.storyboard TextInputs.xib
 textView	usesAttributedText	same	TextInputs.storyboard
 toolbar	<autoresizingMask>	same	Bars.storyboard Bars.xib Controllers.storyboard
 toolbar	<barTintColor>	same	Bars.storyboard

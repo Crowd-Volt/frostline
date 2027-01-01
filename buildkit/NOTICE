@@ -181,6 +181,13 @@ fl-ibtool/patches/0036-fl-ibtool-screens-tabs-and-split-views.patch
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/patches/0037-fl-ibtool-rich-texts-and-symbols.patch
+    after crates/paron/src/ib/storyboard/text.rs, crates/paron/src/ib/storyboard/text_field.rs, crates/paron/src/ib/storyboard/input.rs, crates/paron/src/ib/storyboard/image.rs, crates/paron/src/ib/storyboard/button.rs, crates/paron/src/ib/storyboard/label.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: which values the texts, text inputs and symbols of a storyboard have.
+    The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/tests/pages
     the storyboards and xibs are from fixtures/StoryboardSample of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there but for ids that began with sec- and now begin with prt-; SafeLayoutGuides and Versions-old are LayoutGuides and Versions with the change that
