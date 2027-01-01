@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import sys
@@ -22,6 +23,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, NoReturn
 from xml.etree import ElementTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from failures import Checkout, md_text  # noqa: E402
 
 MAX_FILE = 64 << 20
 COUNTS = ('run', 'passed', 'failed', 'skipped', 'crashed', 'expected_failure')
@@ -31,15 +35,6 @@ SHOWN = 50   # failed tests named in summary.md; the JUnit file has them all
 def stop(message: str) -> NoReturn:
     print('report: ' + message, file=sys.stderr)
     raise SystemExit(2)
-
-
-def md_text(text: str) -> str:
-    """text as markdown that shows it as typed: md.sh's md_text, which says why each mark is there"""
-    out = ''.join('\\' + c if c in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~' and c != '@' else c for c in text.translate({10: ' ', 13: ' ', 9: ' '}))
-    out = out.replace('@', '@&#8203;').replace('\\#', '\\#&#8203;').replace('\\$', '&#8203;\\$&#8203;')
-    for gh in ('GH', 'Gh', 'gH', 'gh'):
-        out = out.replace(gh + '\\-', gh + '\\-&#8203;')
-    return out
 
 
 def read(file: Path) -> bytes | None:
@@ -167,7 +162,7 @@ def junit(suites: list[dict[str, Any]]) -> bytes:
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ElementTree.tostring(root) + b'\n'
 
 
-def markdown(suites: list[dict[str, Any]]) -> str:
+def markdown(suites: list[dict[str, Any]], checkout: Checkout) -> str:
     good = all(s['ok'] for s in suites)
     lines = ['### %s' % ('✅ iOS tests passed' if good else '❌ iOS tests failed'), '', '| Suite | Result | Passed | Shards | Longest shard |', '| --- | --- | --- | --- | --- |']
     for s in suites:
@@ -179,9 +174,10 @@ def markdown(suites: list[dict[str, Any]]) -> str:
         said += ['- %s: %s' % (md_text(s['target']), md_text(p)) for p in s['problems'] if not p.startswith('shard ') or s['failed'] + s['crashed'] == 0]
         bad = [t for t in s['tests'] if t['result'] in ('failed', 'crashed', 'no-result')]
         for t in bad[:SHOWN]:
-            why = (t.get('failures') or [''])[0]
+            name = '%s/%s' % (t['class'], t['name'])
+            why = checkout.told(name, t['failures'][0]) if t.get('failures') else ''
             where = 'shard %d%s' % (t['shard'], ', ' + t['device'] if t.get('device') else '')
-            said.append('- %s %s (%s)%s' % (md_text('%s/%s' % (t['class'], t['name'])), md_text(t['result']), md_text(where), ': ' + md_text(why[:300]) if why else ''))
+            said.append('- %s %s (%s)%s' % (md_text(name), md_text(t['result']), md_text(where), ': ' + why if why else ''))
         if len(bad) > SHOWN:
             said.append('- and %d more: the JUnit file has them all' % (len(bad) - SHOWN))
         said += ['- %s: %s' % (md_text(s['target']), md_text(n)) for n in s['notes']]
@@ -243,7 +239,7 @@ def main(argv: list[str]) -> int:
         where = a.out if len(suites) == 1 else a.out / name
         where.mkdir(exist_ok=True)
         (where / 'summary.json').write_text(json.dumps(s, indent=1) + '\n')
-    text = markdown(suites)
+    text = markdown(suites, Checkout(os.environ.get('GITHUB_WORKSPACE'), os.environ.get('GITHUB_REPOSITORY')))
     (a.out / 'summary.md').write_text(text)
     print(text)
     return 0 if all(s['ok'] for s in suites) else 1

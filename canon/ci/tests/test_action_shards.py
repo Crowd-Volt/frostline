@@ -124,6 +124,16 @@ class Report(unittest.TestCase):
         self.assertEqual((joined['run'], len(joined['tests']), joined['seconds'], joined['machine_seconds']), (6, 6, 30, 60))
         self.assertEqual(joined['tests'][0]['seconds'], 2.0)   # --timings reads the report as it reads one run
 
+    def test_a_failure_is_named_with_the_repositorys_path(self):
+        out = self.shard(1, 1, results={'CartTests/testTotal': 'failed'})
+        file = out / 'summary.json'
+        file.write_text(file.read_text().replace('no <b>', '/Users/runner/work/Shop/Shop/My Tests/CartTests.swift:12: 3 is not 2'))
+        for env, said in (({'GITHUB_REPOSITORY': 'team/Shop'}, r'failed (shard 1): 3 is not 2 (My Tests\/CartTests\.swift\:12)'),   # the last job of a matrix has no checkout
+                          ({}, r'failed (shard 1): CartTests\.swift\:12\: 3 is not 2')):
+            r = subprocess.run([sys.executable, '-I', str(REPORT), str(self.root / 'in'), '--out', str(self.root / 'out')], text=True, capture_output=True, env=env)
+            self.assertEqual((r.returncode, r.stderr), (1, ''))
+            self.assertIn(said + '\n', (self.root / 'out/summary.md').read_text())
+
     def test_a_missing_shard_is_red_and_named(self):
         self.shard(1)
         self.shard(3)
