@@ -196,3 +196,13 @@ for text in "UIClassName='_TtC5Smoke6Button'.*UIOriginalClassName='UIBarButtonIt
   "UINibKeyValuePair: .*UIValue='calm'" "UINibKeyValuePair: .*UIValue='tall'"; do
   grep -q "$text" <<< "$said" || fail "a class of the app's own is missing: $text (patch 0030)"
 done
+# A cell with a content configuration shows its texts in a list content view: margins, second font, colours and the line under the cell follow the style.
+said=$("${ib[@]}" --warnings --compile "$out/RowTexts.storyboardc" "$files/RowTexts.storyboard" 2>&1) || fail "RowTexts.storyboard does not compile: $said"
+[ -z "$said" ] || fail "RowTexts.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/RowTexts.storyboardc")
+for text in "UIListContentTextProperties: .*text='Bread'" "UIListContentTextProperties: .*text='Warm'" "UIListContentConfiguration: .*defaultStyle=2,.*prefersSideBySideTextAndSecondaryText=True, .*textToSecondaryTextHorizontalPadding=9.500" \
+  "UIListContentConfiguration: .*defaultStyle=5,.*directionalLayoutMargins='{17, 8, 6, 8}'" "UIListContentTextProperties: .*text='Shelf', .*transform=1" "UIListContentTextProperties: .*minimumScaleFactor=0.900, .*text='Door'" \
+  "UITableViewCell: .*UIContentConfigurationIdentifier='UIListContentConfiguration'" '_UITableViewCellSeparatorView: .*UIBounds=(0 0 377 1)' '_UITableViewCellSeparatorView: .*UIBounds=(0 0 371 1)' \
+  'UITableView: .*UICellLayoutMarginsFollowReadableWidth=True.*UIUsingCustomLayoutMargins=True'; do
+  grep -q "$text" <<< "$said" || fail "a cell with a configuration has no $text (patch 0031)"
+done
