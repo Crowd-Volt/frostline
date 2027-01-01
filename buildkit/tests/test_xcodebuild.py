@@ -121,6 +121,18 @@ class Words(unittest.TestCase):
         self.assertEqual([one for one in options if one not in xcodeline.KNOWN], [])
         self.assertEqual(xcodeline.Line(['-prepareDeviceSupport', '-platform', 'iOS', '-osVersion', '27.3', '-modelCode', 'iPhone18,1', '-architecture', 'arm64e']).question(), '-prepareDeviceSupport')
 
+    def test_how_often_a_failed_test_runs(self):
+        """Xcode's three without a number, and the most that Frostline takes. What a line asks beyond that is told and not done."""
+        again, number, fresh = ['-retry-tests-on-failure'], lambda n: ['-test-iterations', n], lambda word: ['-test-repetition-relaunch-enabled', word]
+        for words, runs, without in (([], 1, 0), (again, 3, 0), ([*again, *number('5')], 5, 0), ([*number('1'), *again], 1, 0), ([*again, *number('100')], 20, 1), (number('5'), 1, 1), (['-run-tests-until-failure'], 1, 1),
+                                     ([*again, *fresh('YES')], 3, 0), ([*again, *fresh('NO')], 3, 1), (fresh('YES'), 1, 1)):
+            with self.subTest(words):
+                line = xcodeline.Line([*SIMULATOR, *words])
+                self.assertEqual((line.runs(), len(line.without)), (runs, without), line.without)
+        for words in (number('0'), number('many'), number('-3'), [*again, '-run-tests-until-failure']):
+            with self.subTest(words), self.assertRaises(xcodeline.Refused):
+                xcodeline.Line([*SIMULATOR, *words]).runs()
+
     def test_every_option_has_one_meaning(self):
         kinds = [xcodeline.TAKEN, set(xcodeline.SWITCHES), xcodeline.IDLE_VALUES, xcodeline.FULFILLED_VALUES, xcodeline.FLAGS, xcodeline.FULFILLED, xcodeline.IDLE, xcodeline.SETUP, set(xcodeline.REFUSED)]
         self.assertEqual(sum(map(len, kinds)), len(xcodeline.KNOWN))

@@ -19,7 +19,7 @@ from listen import Fail
 
 KIT = Path(__file__).resolve().parents[1]
 PLATFORM, ROOT = '__PLATFORMS__/iPhoneSimulator.platform/Developer', '__TESTROOT__'
-RIGHT = ('passed', 'skipped', 'expected_failure')
+RIGHT = ('passed', 'skipped', 'expected_failure', 'flaky')           # flaky: it failed and passed when it ran again
 PLACE = re.compile(r'(?P<path>[^\s:][^:\n]*\.\w+):(?P<line>\d+)(?::(?P<column>\d+))?: (?P<text>.*)', re.S)      # what XCTest and Swift Testing write before a failure
 FATAL = re.compile(r'^(?P<path>[^\s:][^:\n]*\.swift):(?P<line>\d+): (?P<text>(?:Fatal error|Precondition failed|Assertion failed)\b.*)$', re.M)
 ENDED = re.compile(r'^(?:\*\*\* Terminating app|dyld).*|^.*\bFatal error: .*', re.M)                    # what a program says last
@@ -69,7 +69,7 @@ class Bundle:
 
 
 class Result:
-    """STATE: Frostline's word (passed, failed, skipped, crashed, expected_failure) or 'missing'. FAILURES: [(path, line, text)], a path or line is '' where none is known"""
+    """STATE: Frostline's word (passed, failed, skipped, crashed, expected_failure, flaky) or 'missing'. FAILURES: [(path, line, text)], a path or line is '' where none is known"""
     def __init__(self, name, state, seconds=None, failures=(), step='', test=None):
         self.name, self.state, self.seconds, self.failures, self.step, self.test, self.picture = name, state, seconds, list(failures), step, test, None
 
@@ -146,9 +146,9 @@ def selection(bundle):
 
 
 class Phone:
-    """`frostline test xctest` on the phone DEVICE for the bundles that lie in PRODUCTS. KEPT: where the results of each bundle go; NAME: what Frostline keeps them under, with the bundle's name and the time behind it"""
-    def __init__(self, device, name, products, kept, minutes, hang=None):
-        self.device, self.name, self.products, self.kept, self.minutes, self.hang = device, name, Path(products), Path(kept), minutes, hang
+    """`frostline test xctest` on the phone DEVICE for the bundles that lie in PRODUCTS. KEPT: where the results of each bundle go; NAME: what Frostline keeps them under, with the bundle's name and the time behind it; RUNS: how often a test that fails may run"""
+    def __init__(self, device, name, products, kept, minutes, hang=None, runs=1):
+        self.device, self.name, self.products, self.kept, self.minutes, self.hang, self.runs = device, name, Path(products), Path(kept), minutes, hang, runs
         self.file = self.products / 'flb.xctestrun'
 
     def describe(self, bundle):
@@ -196,7 +196,7 @@ class Phone:
         kept, end = self.folder(bundle), time.monotonic() + 60 * self.minutes
         shutil.rmtree(kept, ignore_errors=True)
         results, lacking = now, _ = self.once(bundle, kept, 60 * self.minutes)
-        while bundle.kind == 'logic' and any(one.state == 'crashed' for one in now) and end - time.monotonic() > 10:
+        while bundle.kind == 'logic' and any(one.state in ('crashed', 'flaky') for one in now) and end - time.monotonic() > 10:
             rest = copy.copy(bundle)                                                # a program that ended in a test of Swift Testing is not started again by Frostline
             rest.chosen = [one.test for one in now if one.state == 'missing' and one.test]
             if not rest.chosen:
@@ -210,6 +210,7 @@ class Phone:
         kept.mkdir(parents=True)
         hang = self.hang or (600 if bundle.kind == 'ui' else 150)
         words = ['--target', bundle.name, '--junit', kept / 'junit.xml', '--test-hang', hang, *(word for one in bundle.shown for word in ('--same-path', one))]
+        words += ['--retry-tests-on-failure', '--test-iterations', self.runs] if self.runs > 1 else []
         if bundle.kind == 'logic':                                                  # the phone stays up after them, for the next of this kind
             only = [word for test in bundle.chosen or () for word in ('--only', test.identifier)]
             said = self.ask(['--headless', *words, *only, '--timeout', seconds, '--up=settings', *flb.KIND], kept / 'test.log', self.minutes + 15)
@@ -265,8 +266,8 @@ def read(kept):
     found = []
     for one in ElementTree.parse(kept / 'junit.xml').getroot().iter('testcase'):
         inside = {each.tag: each for each in one}
-        state = next((word for tag, word in (('failure', 'failed'), ('error', 'crashed'), ('skipped', 'skipped'), ('system-out', 'expected_failure')) if tag in inside), 'passed')
-        text = inside['failure'].text or '' if state == 'failed' else ''
+        state = next((word for tag, word in (('failure', 'failed'), ('error', 'crashed'), ('flakyFailure', 'flaky'), ('skipped', 'skipped'), ('system-out', 'expected_failure')) if tag in inside), 'passed')
+        text = one.find({'failed': 'failure', 'flaky': 'flakyFailure'}[state]).text or '' if state in ('failed', 'flaky') else ''       # the first time, of several
         found.append({'class': one.get('classname'), 'name': one.get('name'), 'result': state, 'seconds': float(one.get('time') or 0), 'failures': apart(text)})
     return found or None
 
@@ -319,7 +320,7 @@ def sorted_out(bundle, found, said, kept):
                 alike.remove(test)
             shown = str(test or '%s/%s/%s' % (bundle.name, suite, name))
         failures, step = [], ''
-        if one['result'] in ('failed', 'crashed'):
+        if one['result'] in ('failed', 'crashed', 'flaky'):
             failures, step = log.failures(one)
             failures = [each if each[0] else (*declared(bundle.sources, test.suite if test else suite, bare), each[2]) for each in failures]
         results.append(Result(shown, one['result'], one.get('seconds'), failures, step, test))
@@ -475,6 +476,8 @@ def junit(outcomes):
             text = '\n'.join(told(each) for each in one.failures) or one.state
             if not one.right:
                 ElementTree.SubElement(case, 'failure' if one.state == 'failed' else 'error', message=text.splitlines()[0][:300]).text = text
+            elif one.state == 'flaky':                                              # Surefire's word
+                ElementTree.SubElement(case, 'flakyFailure', message=text.splitlines()[0][:300]).text = text
             elif one.state == 'skipped':
                 ElementTree.SubElement(case, 'skipped')
         if lacking:

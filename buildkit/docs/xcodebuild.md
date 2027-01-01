@@ -35,10 +35,11 @@ The folder can be moved and packed; no path in the file leads out of it. [Tests]
 | `-testPlan NAME` | this test plan alone; without it a file for each plan of the scheme, and `test-without-building` with a scheme takes the default one |
 | `-only-testing:TARGET/SUITE/TEST`, `-skip-testing:...` | at the build they go into the file, at the run they choose from it |
 | `-only-test-configuration NAME`, `-skip-test-configuration NAME` | which configuration of the test plan. The tests run once: of several the first one is taken, and that is said |
+| `-retry-tests-on-failure`, `-test-iterations N` | where tests run: those that failed or crashed run again, in a fresh start of the app, until they pass or have had N runs in all (3, and 20 at most). One that passes then is called flaky, with what it said at first, and the line succeeds. It needs a Frostline whose `test xctest` has the same words |
 | `test-without-building -scheme NAME` | runs what `build-for-testing` left for the same `-derivedDataPath`. It never builds: when nothing is there it says so and fails |
 
-Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-resultBundlePath` and running tests again have no effect,
-and that is said once. Nor has `-enableCodeCoverage YES` where tests run. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
+Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-resultBundlePath`, `-run-tests-until-failure` and
+`-test-iterations` without `-retry-tests-on-failure` have no effect, and that is said once. Nor has `-enableCodeCoverage YES` where tests run. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
 
 In the folder of a Swift package the same lines work with `-scheme` and the package's name. Its libraries and resources lie in its test bundle.
 

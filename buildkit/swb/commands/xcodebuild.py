@@ -76,6 +76,7 @@ class Lined(flb.Project):
 
 class Call:
     def __init__(self, line):
+        self.runs = 1                                           # how often a test that fails may run
         self.line, self.sdk = line, json.loads((flb.KIT / 'sdk/default/SDK/SDKSettings.json').read_text())['Version'] if (flb.KIT / 'sdk/default/SDK/SDKSettings.json').is_file() else ''
 
     def run(self):
@@ -86,6 +87,7 @@ class Call:
         line.refuse(self.sdk)
         self.path = None if line.has('-xctestrun') else self.container()
         self.tests(actions)                                     # before anything is built
+        self.runs = line.runs()
         if line.has('-resultBundlePath'):
             line.without.append('-resultBundlePath (no result bundle is written)')
         if line.has('-scheme', '-target') and all(line.has(one) for one in ('-scheme', '-target')):
@@ -271,6 +273,7 @@ class Call:
         products = flb.ours('products')
         try:
             options = self.for_tests()
+            options.runs = self.runs
             if self.path:
                 project = flb.Project(self.path, options)
                 options.path = str(self.path)
@@ -287,7 +290,7 @@ class Call:
     def test(self):
         if self.is_package():
             options = self.for_tests()
-            options.scheme = None                               # the package itself, all its tests
+            options.scheme, options.runs = None, self.runs      # the package itself, all its tests
             return self.ended(flb.ours('commands.test').test(options))
         line, given = self.line, self.options()
         words = [given.path, '--config', given.config, '--jobs', str(given.jobs)]
@@ -295,7 +298,7 @@ class Call:
             for one in line.given.get(option, []):
                 words += [ours, one]
         options = flb.ours('commands.test').parsed(words)
-        options.words, options.settings, options.data = given.words, given.settings, given.data
+        options.words, options.settings, options.data, options.runs = given.words, given.settings, given.data, self.runs
         options.configurations = tuple(line.given.get('-only-test-configuration', ())), tuple(line.given.get('-skip-test-configuration', ()))
         try:
             code = options.call(options) or 0
