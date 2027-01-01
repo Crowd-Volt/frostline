@@ -150,7 +150,9 @@ class OwnCacheLaunch(unittest.TestCase):
                         table['BackBoardServices'] = n.value.value
                 asked[path.name] = table[path.name]
                 return table[path.name]
-            inputs, env = self.frameworks(t, None, sha)
+            self.assertEqual(self.frameworks(t, None, sha)[1]['LINUX_DISPLAY_CHECKED_FILES'], '')   # they changed moments before: DisplayHost reads them
+            with mock.patch.object(runner, 'CHECKED_FILE_YOUNG_NS', 0):
+                inputs, env = self.frameworks(t, None, sha)
             self.assertEqual({k: v[:8] for k, v in asked.items()}, want)
             for name, flag in FLAGS.items():
                 install = next(i for i in ROW['images'] if i.endswith('/' + name))
@@ -170,6 +172,9 @@ class OwnCacheLaunch(unittest.TestCase):
             copy.parent.mkdir(parents=True)
             copy.write_bytes(b'x')
             rows, bytes_are = [], ['f5']
+            old = mock.patch.object(runner, 'CHECKED_FILE_YOUNG_NS', 0)   # the copy is as old as the view
+            old.start()
+            self.addCleanup(old.stop)
 
             def named(view, cache=None, env=None):
                 inputs = {'UIKitCore': {'path': '/runtime/' + relative, 'sha256': 'f5', 'bytes': 1}}

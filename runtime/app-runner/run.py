@@ -577,12 +577,19 @@ def sha(path):
     return h.hexdigest()
 
 
+CHECKED_FILE_YOUNG_NS = 2 * 10**9   # file_digest.h FL_FILE_YOUNG_NS
+
+
 def checked_file(path, digest, digest_of):
     """PATH's row for DisplayHost (file_digest.h fl_files_checked) when it has this DIGEST, else None: with it DisplayHost takes the file
-    with this inode, size and these times for read through. A file that changed meanwhile gets no identity that it still has."""
+    with this inode, size and these times for read through. A file that changed meanwhile gets no identity that it still has, and one that
+    changed moments before (CHECKED_FILE_YOUNG_NS, as there) no row but '': another change in the same tick of the kernel's clock would
+    look like none, so DisplayHost reads it."""
     s = os.stat(path)
     if digest_of(path) != digest:
         return None
+    if time.time_ns() - s.st_ctime_ns < CHECKED_FILE_YOUNG_NS:
+        return ''
     return '%s %d %d %d.%09d %d.%09d;' % (digest, s.st_ino, s.st_size, *divmod(s.st_mtime_ns, 10**9), *divmod(s.st_ctime_ns, 10**9))
 
 
@@ -11406,7 +11413,7 @@ def main(config=DEFAULT_CONFIG):
                 directory = 'Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks'
                 path = Path(runtime['runtime_root']) / 'System/Library' / directory / (name + '.framework') / name
                 row = checked_file(path, digest, sha) if path.is_file() else None
-                assert row, name + ' differs from the pinned UIS input'
+                assert row is not None, name + ' differs from the pinned UIS input'
                 checked.append(row)
                 framework_inputs[name] = {'path': str(path), 'sha256': digest, 'bytes': path.stat().st_size}
             if checked:

@@ -3,11 +3,14 @@
  * UIKitCore alone takes 50 ms to read through, while the app and the services beside it wait for DisplayHost (MEASURED: three times a start).
  *
  * So a file that this process has read through is known by its identity: device, inode, size, and when it was last written and changed,
- * to the nanosecond. Only the kernel sets the last one, at every write, rename, link and change of mode. What was learned is the file's
- * digest, whatever it is: each caller still compares it with the digest it wants. A file that changed while it was read is not remembered,
- * nor one that changed moments before: the kernel's clock for it goes by ticks, and another change in the same tick would look like none.
- * The runner has read these files before the phone started, and says what it found and the identity they had then (fl_files_checked): such a
- * file is not read through here at all, as long as it is still the same one.
+ * to the nanosecond. Only the kernel sets the last one, at every write(2), rename, link and change of mode. It does not at a store through a
+ * shared mapping that is open already: who may write a file that way (the account that owns it) can change it unseen here, as it can any file
+ * that Frostline knows by its identity. What was learned is the file's digest, whatever it is: each caller still compares it with the digest
+ * it wants. A file that changed while it was read is not remembered, nor one that changed moments before: the kernel's clock for it goes by
+ * ticks, and another change in the same tick would look like none.
+ * The runner compares these files before the phone starts, and says their digest and the identity they had then (fl_files_checked): such a file
+ * is not read through here at all, as long as it is still the same one. The runner goes by identity too: its answer may come from the verdict
+ * store, where it is kept for some days (runtime/ui-runtime-inputs/verdicts.py), and not from a read in this very start.
  * One table for the whole process (the weak definitions of all its objects are one). No Apple type but CommonCrypto's:
  * canon/stack/runner/tests/test_file_digest.py builds this with the host's cc. */
 #ifndef FL_FILE_DIGEST_H

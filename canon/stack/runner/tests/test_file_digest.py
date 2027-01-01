@@ -9,11 +9,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[4]
 SOURCE = ast.parse((REPO / "runtime/app-runner/run.py").read_text())
-RUN: dict = {"os": os}   # the runner's function alone
-exec(compile(ast.Module([n for n in SOURCE.body if isinstance(n, ast.FunctionDef) and n.name == "checked_file"], []), "run.py", "exec"), RUN)
+RUN: dict = {"os": os, "time": time}   # the runner's function alone, and its number
+exec(compile(ast.Module([n for n in SOURCE.body if "checked_file" == getattr(n, "name", "") or
+                         isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "CHECKED_FILE_YOUNG_NS"], []), "run.py", "exec"), RUN)
 DIGEST = r"""
 #ifndef MADE_UP_DIGEST
 #define MADE_UP_DIGEST
@@ -162,8 +164,18 @@ class FileDigest(unittest.TestCase):
         said = [self.ask(digest, path) for path, digest in digests.items()]
         self.assertEqual(said, ["same 0"] * 15 + ["same 100"] * 5)   # with the first file sixteen
 
+    def test_the_runner_says_nothing_of_a_file_that_changed_moments_before(self) -> None:
+        header = (REPO / "runtime/arm-genuine-ca/file_digest.h").read_text()
+        self.assertIn(f"#define FL_FILE_YOUNG_NS {RUN['CHECKED_FILE_YOUNG_NS']}ll\n", header)
+        self.file.touch()
+        self.assertEqual(RUN["checked_file"](self.file, "ab" * 32, lambda path: "ab" * 32), "")
+        self.assertIsNone(RUN["checked_file"](self.file, "ab" * 32, lambda path: "cd" * 32))
+
     def test_what_the_runner_checked_is_not_read_here(self) -> None:
         runner = RUN["checked_file"]
+        young = mock.patch.dict(RUN, CHECKED_FILE_YOUNG_NS=50_000_000)   # as the program here is built
+        young.start()
+        self.addCleanup(young.stop)
         image, rows = self.file.with_name("framework"), self.file.with_name("rows")
         image.write_bytes(os.urandom(70_000))
         time.sleep(0.08)
