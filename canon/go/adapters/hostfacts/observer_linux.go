@@ -273,7 +273,11 @@ func (o observer) Frame(ctx context.Context) (ports.Pixels, error) {
 		return ports.Pixels{}, fmt.Errorf("read the frame: %w", err)
 	}
 	size := pixels.Size()
-	return ports.Pixels{RGBA: raw, Width: size.X, Height: size.Y, Media: capture.Receipt.RenderMedia}, nil
+	stands, err := o.session.Orientation(ctx) // after the capture: the display says it before the first picture that is turned so
+	if err != nil {
+		stands = 0
+	}
+	return ports.Pixels{RGBA: raw, Width: size.X, Height: size.Y, Media: capture.Receipt.RenderMedia, Orientation: stands}, nil
 }
 
 func (o observer) PNG(ctx context.Context) ([]byte, error) {

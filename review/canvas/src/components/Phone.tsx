@@ -49,9 +49,14 @@ export function Phone(p: Props) {
   const { width } = p
   const stands = p.host && p.device && !p.still ? p.host.stands(p.device) : null
   const { height, radius } = shape(width, stands)
-  // the panel as the device has it, laid on its side where the phone is held so
-  const panel: CSSProperties = stands?.turned
-    ? { width: height, height: width, transformOrigin: '0 0', transform: `translateX(${width}px) rotate(90deg)` }
+  // the panel as the device has it, turned so that its app is upright
+  const turn = stands?.turn ?? 0
+  const panel: CSSProperties = turn
+    ? {
+        ...(turn === 180 ? { width, height } : { width: height, height: width }),
+        transformOrigin: '0 0',
+        transform: `translate(${turn === 270 ? 0 : width}px, ${turn === 90 ? 0 : height}px) rotate(${turn}deg)`,
+      }
     : { width: '100%', height: '100%' }
   const canvas = useRef<HTMLCanvasElement>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -123,7 +128,7 @@ export function Phone(p: Props) {
       {p.still ? (
         <img src={p.still} alt="" draggable={false} className="absolute inset-0 size-full select-none object-cover" />
       ) : (
-        <div data-panel={stands?.turned ? 'turned' : ''} className="absolute left-0 top-0" style={panel}>
+        <div data-panel={turn ? 'turned' : ''} className="absolute left-0 top-0" style={panel}>
           <canvas ref={canvas} className="absolute inset-0 size-full" style={{ opacity: hasFrame ? 1 : 0 }} />
           {p.host?.drawn && p.device && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
         </div>
@@ -211,7 +216,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
   const toPoints = (clientX: number, clientY: number) => {
     const r = layer.current!.getBoundingClientRect()
     const size = host.size(device) || { w: 402, h: 874 }
-    const { x, y } = panelPoint((clientX - r.left) / r.width, (clientY - r.top) / r.height, size, !!host.stands(device)?.turned)
+    const { x, y } = panelPoint((clientX - r.left) / r.width, (clientY - r.top) / r.height, size, host.stands(device)?.turn ?? 0)
     return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, cssX: clientX - r.left, cssY: clientY - r.top }
   }
   const send = async (b: InputBody) => {
@@ -246,10 +251,10 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
       const w = wheel.current || { x: p.x, y: p.y, dx: 0, dy: 0, timer: 0 }
       const r = el.getBoundingClientRect()
       const size = host.size(device) || { w: 402, h: 874 }
-      const turned = !!host.stands(device)?.turned
-      const k = size.h / (turned ? r.width : r.height)
-      w.dx += (turned ? e.deltaY : e.deltaX) * k
-      w.dy += (turned ? -e.deltaX : e.deltaY) * k
+      const turn = host.stands(device)?.turn ?? 0
+      const [from, to] = [panelPoint(0, 0, size, turn), panelPoint(e.deltaX / r.width, e.deltaY / r.height, size, turn)]
+      w.dx += to.x - from.x
+      w.dy += to.y - from.y
       clearTimeout(w.timer)
       w.timer = window.setTimeout(async () => {
         const g = wheel.current

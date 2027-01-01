@@ -1118,7 +1118,7 @@ test('a SNAPSHOT that cannot be applied leaves no scene, and a commit past the b
 });
 
 test('the page is told of each loss once, by each worker it starts', () => {
-  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
+  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], offsetWidth: 10, offsetHeight: 20,
     transferControlToOffscreen: () => ({}) });
   const fakes = { document: { createElement: el }, window: {}, location: { href: 'http://x/' }, getComputedStyle: () => ({ position: 'relative' }),
     OffscreenCanvas: class {}, ResizeObserver: class { observe() {} disconnect() {} }, fetch: () => Promise.reject(new Error('no kit')),
@@ -1150,7 +1150,7 @@ test('the page is told of each loss once, by each worker it starts', () => {
 
 test('a first draw that takes seconds keeps its worker; a draw after it that stops answering ends it', () => {
   assert.ok(FIRST_DRAW_MS < START_MS && FIRST_DRAW_MS >= 4000);   // first: an unbounded allowance would loop below, not fail
-  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
+  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], offsetWidth: 10, offsetHeight: 20,
     transferControlToOffscreen: () => ({}) });
   let now = 0, beat = null;
   const fakes = { document: { createElement: el }, window: {}, location: { href: 'http://x/' }, getComputedStyle: () => ({ position: 'relative' }),
@@ -1186,7 +1186,7 @@ test('a first draw that takes seconds keeps its worker; a draw after it that sto
 });
 
 test('a worker that hangs in its first draw is ended at FIRST_DRAW_MS; the next session starts another, at most STARTS (SEC-3489 FU-2)', () => {
-  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
+  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], offsetWidth: 10, offsetHeight: 20,
     transferControlToOffscreen: () => ({}) });
   let now = 0, beat = null, made = 0;
   const fakes = { document: { createElement: el }, window: {}, location: { href: 'http://x/' }, getComputedStyle: () => ({ position: 'relative' }),

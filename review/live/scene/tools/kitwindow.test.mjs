@@ -15,7 +15,7 @@ const hex = b => createHash('sha256').update(b).digest('hex');
 const pins = { 'canvaskit.js': hex(script), 'canvaskit.wasm': hex(wasm) };
 
 function page() {
-  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ width: 10, height: 20 }),
+  const el = () => ({ style: {}, append() {}, after() {}, remove() {}, querySelectorAll: () => [], offsetWidth: 10, offsetHeight: 20,
     transferControlToOffscreen: () => ({}) });
   const env = { now: 0, beat: null, workers: [] };
   const fakes = { document: { createElement: el }, window: {}, location: { href: 'http://x/' }, getComputedStyle: () => ({ position: 'relative' }),

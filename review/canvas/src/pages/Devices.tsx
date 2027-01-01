@@ -541,7 +541,9 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack, news }: { host: Ho
           : 'Click to tap, drag to swipe, type to enter text.'}
     </p>
   )
-  const rotate = () => control({ kind: 'rotate', to: 'landscape-left' })
+  const rotate = () => control({ kind: 'rotate', to: host.stands(d.name)?.asHeld === false ? 'portrait' : 'landscape-left' })
+  const app = appName(d)
+  useEffect(() => host.onStayed(d.name, (upright) => say1(`${app} only works ${upright ? 'upright' : 'on its side'}.`)), [host, d.name, app])
   const phone = (
     <Phone
       width={size.w}

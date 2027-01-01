@@ -33,13 +33,14 @@ import (
 //
 //	{"live":1,"w":402,"h":874,"device":"a","inputs":["tap",...],"times":200}   first: the kinds stdin takes, a key's most times. Again, with
 //	                                                                        the other size, when a phone that folds lights its other screen
-//	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
+//	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"orientation":1,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
 //	{"input":K,"kind":"tap","ok":true,"sent_ms":12.3}                       one per stdin line, when it was sent (or why not)
 //	{"call":C,"row":{"t":T,"argv":[...],"result":{...}}}                    each call made on the device by anyone else
 //	{"screen":"home"|"locked"|"stalled"|"shown"[,"error":"..."]}            the screen stopped or started flowing
 //
 // SEQ is the display's presentation count (the `look --now` frame seq): a frame is sent when it moves, and a frame whose
-// pixels equal the last one sent is skipped. presented_unix_ms is when the screen last changed, on the host's clock (absent when
+// pixels equal the last one sent is skipped. Its picture is the panel's; orientation is how the app stands on it (UIInterfaceOrientation,
+// 1 to 4; absent when not known). presented_unix_ms is when the screen last changed, on the host's clock (absent when
 // it cannot be told). A screen record says why frames stop and that they flow again: "home" (`device home` sent the app to the
 // background), "locked" (`device lock`) or "stalled" (the display did not draw a frame in time; its "error" is a fixed sentence
 // saying which way) say the last frame sent stays the screen until a "shown" record, which comes just before the next frame.
@@ -127,7 +128,9 @@ type liveRecord struct { //nolint:govet // wire key order
 	Type      string          `json:"type,omitempty"`
 	W         int             `json:"w,omitempty"`
 	H         int             `json:"h,omitempty"`
-	Bytes     int             `json:"bytes,omitempty"`
+	// Orientation is how the app stands on the panel a frame shows
+	Orientation model.Orientation `json:"orientation,omitempty"`
+	Bytes       int               `json:"bytes,omitempty"`
 }
 
 // liveOut writes whole records: the frame pump and the input loop share it.
@@ -340,6 +343,7 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 	var sent int
 	var last uint64
 	var digest [32]byte
+	var stood model.Orientation
 	checked := time.Now()
 	owed := true // a capture is due whatever the count says: the first frame, and the next one after a hold or a stall
 	told := ports.SceneShown
@@ -380,10 +384,10 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 		}
 		last, owed = count, false
 		sum := sha256.Sum256(pixels.RGBA)
-		if sum == digest && told == ports.SceneShown {
+		if sum == digest && pixels.Orientation == stood && told == ports.SceneShown {
 			continue
 		}
-		digest = sum
+		digest, stood = sum, pixels.Orientation
 		body, err := encodeJPEG(&pixels)
 		if err != nil {
 			return sent, err
@@ -391,7 +395,7 @@ func pump(ctx context.Context, obs ports.Observer, out *liveOut) (int, error) {
 		if werr := tell(ports.SceneShown, ""); werr != nil {
 			return sent, werr
 		}
-		head := &liveRecord{Frame: &count, Type: "image/jpeg", W: pixels.Width, H: pixels.Height, Bytes: len(body)}
+		head := &liveRecord{Frame: &count, Type: "image/jpeg", W: pixels.Width, H: pixels.Height, Orientation: pixels.Orientation, Bytes: len(body)}
 		if pixels.Media > 0 { // the page draws its scene at this picture's moment wherever the picture shows through
 			media := pixels.Media
 			head.Media = &media

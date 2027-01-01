@@ -1,6 +1,8 @@
 // How big the phones are. The overview never shrinks a phone below MIN_W (about half scale: an app's layout and its large
 // text stay legible). Columns reflow with the window; past that the page scrolls and the next row peeks in.
 
+import type { Orientation } from './contract'
+
 export const ASPECT = 874 / 402
 export const RADIUS = 55 / 402 // the screen corner of an iPhone 17, as a share of its width
 export const MIN_W = 200
@@ -30,14 +32,29 @@ export function onItsSide(posture: string | null | undefined, screen: Screen | n
   return !!posture && !!screen && screen.w > 600
 }
 
+/** how far the page turns a panel's picture clockwise, so that what it shows is upright */
+export type Turn = 0 | 90 | 180 | 270
+const TURNS: Record<Orientation, Turn> = { 1: 0, 2: 180, 3: 270, 4: 90 }
+
+/** the turn for an app that stands so on the panel (null: not known yet, as the phone is held) */
+export function turnOf(stands: Orientation | null, onSide: boolean): Turn {
+  return stands ? TURNS[stands] : onSide ? 90 : 0
+}
+
 /** the size of a screen as the page shows it */
-export function shown(screen: Screen, turned: boolean): Screen {
-  return turned ? { w: screen.h, h: screen.w } : screen
+export function shown(screen: Screen, turn: Turn): Screen {
+  return turn % 180 ? { w: screen.h, h: screen.w } : screen
 }
 
 /** a place on the shown screen (0 to 1 from its left and its top) in the panel's own points, which is what the device takes */
-export function panelPoint(left: number, top: number, screen: Screen, turned: boolean): { x: number; y: number } {
-  return turned ? { x: top * screen.w, y: (1 - left) * screen.h } : { x: left * screen.w, y: top * screen.h }
+export function panelPoint(left: number, top: number, screen: Screen, turn: Turn): { x: number; y: number } {
+  const [x, y] = turn === 90 ? [top, 1 - left] : turn === 180 ? [1 - left, 1 - top] : turn === 270 ? [1 - top, left] : [left, top]
+  return { x: x * screen.w, y: y * screen.h }
+}
+
+/** the other way round: a place in the panel's points in points of the shown screen */
+export function shownPoint(x: number, y: number, screen: Screen, turn: Turn): { x: number; y: number } {
+  return panelPoint(x / screen.w, y / screen.h, shown(screen, turn), ((360 - turn) % 360) as Turn)
 }
 
 export interface Grid {

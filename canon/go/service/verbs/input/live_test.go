@@ -179,6 +179,7 @@ type liveScreen struct {
 	checks  int
 	hold    ports.SceneHold
 	media   float64 // each frame's render time: this, plus a millisecond a present (0: none said)
+	stands  model.Orientation
 	gone    bool
 	// homeOnCapture sends the app home during a capture that fails: Home landing after the pump looked at the scene
 	homeOnCapture bool
@@ -243,7 +244,7 @@ func (s *liveScreen) Frame(context.Context) (ports.Pixels, error) {
 	if at > 0 {
 		at += float64(s.count) / 1000
 	}
-	return ports.Pixels{RGBA: s.frames[i], Width: 2, Height: 2, Media: at}, nil
+	return ports.Pixels{RGBA: s.frames[i], Width: 2, Height: 2, Media: at, Orientation: s.stands}, nil
 }
 
 func (s *liveScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
@@ -284,6 +285,33 @@ func records(t *testing.T, raw []byte) ([]liveRecord, [][]byte) {
 			t.Fatalf("short body: %v", err)
 		}
 		heads, bodies = append(heads, h), append(bodies, body)
+	}
+}
+
+// A frame says how the app stands on its panel, and an app that turned is told even when its picture is the same.
+func TestALiveFrameSaysHowTheAppStands(t *testing.T) {
+	t.Parallel()
+	screen := &liveScreen{presents: make(chan struct{}), changes: make(chan func()), ended: make(chan struct{}), frames: [][]byte{make([]byte, 16)}, stands: model.Portrait}
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		defer close(screen.ended)
+		if _, err := pump(ctx, screen, &liveOut{w: &buf}); err != nil {
+			t.Errorf("pump: %v", err)
+		}
+	}()
+	screen.change(func() {})
+	screen.change(func() { screen.stands = model.LandscapeRight })
+	screen.change(func() {})
+	screen.change(func() {})
+	cancel()
+	<-screen.ended
+	heads, _ := records(t, buf.Bytes())
+	if len(heads) != 2 || heads[0].Orientation != model.Portrait || heads[1].Orientation != model.LandscapeRight {
+		t.Errorf("the frames said %+v", heads)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte(`"orientation":3`)) {
+		t.Errorf("the record does not name it: %q", buf.Bytes())
 	}
 }
 

@@ -106,6 +106,8 @@ type Pixels struct {
 	// Media is when the device rendered this frame, in seconds of FLS1's media clock (the host's CLOCK_MONOTONIC): the
 	// scene a page draws beside the picture is the one committed by then. Guest-reported; 0: not known.
 	Media float64
+	// Orientation is how the app stands on the panel these pixels show. Guest-reported; 0: not known.
+	Orientation model.Orientation
 }
 
 // Observer is one device's screen, as the observation verbs that wait read it. It is opened for one call.
