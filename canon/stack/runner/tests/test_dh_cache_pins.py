@@ -16,6 +16,7 @@ The real 23F77 table is checked against the C sources (the declared set, and the
 import ast
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 import plistlib
@@ -461,7 +462,7 @@ class RunnerWiring(unittest.TestCase):
     RUN = ROOT / 'runtime/app-runner/run.py'
     KEYS = ('DYLD_SHARED_CACHE_DIR', 'DYLD_SHARED_REGION', 'LINUX_DISPLAYHOST_DYLD_CACHE', 'LINUX_DISPLAYHOST_ISLANDS')
 
-    def runner(self, root, verdict=None, admitted=True, args_extra=None):
+    def runner(self, root, verdict=None, admitted=True, args_extra=None, store=None, view='v1', receipt='r1', mounted='fake'):
         block = node(self.RUN, lambda n: isinstance(n, ast.If) and ast.unparse(n.test).startswith('args.dyld_cache_root is not None'))
         helpers = [node(self.RUN, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')]   # the block is self-contained
         calls = []
@@ -470,7 +471,7 @@ class RunnerWiring(unittest.TestCase):
         def admit(*a, **kw):
             if not admitted:
                 raise FileNotFoundError('synthetic miss')
-            return {'directory': '/cache/new'}
+            return {'directory': '/cache/new', 'key': 'new', 'receipt_sha256': receipt}
         cache.admit = admit
         def check(directory, view, src):
             calls.append((directory, view, src))
@@ -478,15 +479,18 @@ class RunnerWiring(unittest.TestCase):
                 raise verdict
             return dict(verdict)
         real = pins
-        stub = NS(check=check, islands_env=real.islands_env)
+        stub = NS(check=check, islands_env=real.islands_env, DISPLAYHOST_SOURCES=('src',), TABLES=Path(root) / 'tables')
         args = NS(**dict(dict(dyld_cache_root=root, dyld_cache_tools=root, runtime_base_layer_receipt='base', runtime_receipt='runtime',
                   daemon_dyld_cache=False, dyld_cache_generate=False, displayhost_dyld_cache=True,
-                  no_displayhost_dyld_cache=False), **(args_extra or {})))
+                  no_displayhost_dyld_cache=False, verdict_cache=root), **(args_extra or {})))
         ctx = dict(os=os, sys=sys, Path=Path, args=args, load=lambda name, path: stub if name == 'dh_cache_pins' else cache,
                    SRC=root, sha=lambda p: 'sha', runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},
-                   h=NS(MLDR='mldr'), record={'view_cache': {'state': 'reused', 'key': 'view'}}, env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/fake'},
+                   h=NS(MLDR='mldr'), record={'view_cache': {'state': 'reused', 'key': 'view'}}, env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/' + mounted},
                    verdict_module=NS(protected=True), _VERDICTS=NS(enabled=True), core={'capabilities': ['tpidrro-shared-cache']}, files={'usr/lib/dyld': 'dyld'}, guest_roots=[],
                    prefix=root, preparation_stage=lambda *a: None, dyld_cache_pending=None, dyld_cache_leases=[], overlay_doc=None, shutil=None, json=json)
+        if store is not None:   # a start on a machine: the protected store, and the view's own identity
+            ctx['_VERDICTS'] = store
+            ctx['record']['resource_view'] = {'view_generation': {'key': 'view', 'identity': view}}
         exec(compile(ast.Module(body=helpers + [block], type_ignores=[]), '<run.py>', 'exec'), ctx)
         return ctx, calls
 
@@ -506,6 +510,50 @@ class RunnerWiring(unittest.TestCase):
         self.assertEqual(env['DYLD_SHARED_CACHE_DIR'], '/Volumes/SystemRoot/cache/new')
         self.assertEqual(env['LINUX_DISPLAYHOST_ISLANDS'], '/a>/b@0x3f00+0x100')
         self.assertEqual((env['DYLD_SHARED_REGION'], env['LINUX_DISPLAYHOST_DYLD_CACHE']), ('private', '1'))
+
+    def test_the_answer_is_kept_for_the_same_cache_view_sources_and_tables(self):
+        spec = importlib.util.spec_from_file_location('pins_verdicts', ROOT / 'runtime/ui-runtime-inputs/verdicts.py')
+        V = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(V)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'FROSTLINE_DYLD_CARRY': '0'}, clear=True), \
+                patch.object(sys, 'argv', ['run.py']), patch.object(V, 'RACY_S', -1), \
+                patch.object(V, 'LOCAL_FS', frozenset(V._mount_types().values())):
+            root = Path(tmp)
+            for folder in ('src/deep', 'tables', 'store'):
+                (root / folder).mkdir(parents=True)
+            (root / 'store').chmod(0o700)
+            (root / 'src/deep/a.h').write_text('pins')
+            (root / 'tables/t.json').write_text('{}')
+
+            places = iter(range(100))
+
+            def start(verdict=self.PASS, **kw):   # a start of its own: its view mounted elsewhere, the store read anew and written at its end
+                store = V.Store(root / 'store', [])
+                self.assertTrue(store.enabled, store.reason)
+                ctx, calls = self.runner(root, verdict=verdict, store=store, mounted='dn-%d/p' % next(places), **kw)
+                store.flush()
+                rec = ctx['record']['displayhost_cache']
+                self.assertEqual(rec.get('reason'), verdict['reason'])
+                self.assertEqual(ctx['env'].get('LINUX_DISPLAYHOST_ISLANDS'), '/a>/b@0x3f00+0x100' if verdict['ok'] else None)
+                self.assertEqual(rec['state'], 'mapped' if verdict['ok'] else 'uncached')
+                return len(calls), bool(rec.get('kept'))
+            asked, kept = (1, False), (0, True)
+            self.assertEqual([start(), start(), start()], [asked, kept, kept])
+            for change in ({'view': 'v2'}, {'receipt': 'r2'}):
+                self.assertEqual([start(**change), start(**change)], [asked, kept], change)
+            self.assertEqual([start(), start()], [asked, kept])
+            for path in ('src/deep/a.h', 'tables/t.json'):
+                (root / path).write_text((root / path).read_text())   # the same bytes: what changed is when
+                self.assertEqual([start(), start()], [asked, kept], path)
+            (root / 'src/b.h').write_text('')
+            self.assertEqual([start(), start()], [asked, kept])
+            (root / 'src/b.h').unlink()
+            refused = {'ok': False, 'reason': 'planted'}
+            self.assertEqual([start(refused), start(refused), start(), start()], [asked, asked, asked, kept])   # a refusal is never kept
+            with patch.object(V, 'RACY_S', 3600):   # too young to be told from a change that follows at once
+                self.assertEqual([start(view='v3'), start(view='v3')], [asked, asked])
+            with patch.object(V, 'MAX_AGE_S', 0):
+                self.assertEqual(start(), asked)
 
     def test_a_refusal_a_checker_error_and_a_pass_without_reservations_change_nothing(self):
         for verdict in ({'ok': False, 'reason': 'planted'}, RuntimeError('planted'), dict(self.PASS, reservations=[])):

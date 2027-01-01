@@ -102,7 +102,8 @@ def _tree(directory):
     return out
 
 
-def verify(directory, digest):
+def verify(directory, digest, unchanged=False):
+    """the receipt's record, every file checked against it. UNCHANGED: the tree is as it was when all of it was checked (verify_kept)"""
     directory = Path(directory).resolve(strict=True)
     receipt = directory / 'receipt.json'
     assert sha(receipt) == digest, 'additive runtime receipt differs from its launch pin'
@@ -123,9 +124,10 @@ def verify(directory, digest):
         assert not relative.startswith('/') and '..' not in relative.split('/'), 'resource path escapes'
         assert relative != RELATIVE
         path = '%s/%s/%s' % (directory, RESOURCES, relative)
-        held = os.lstat(path) if os.path.lexists(path) else None
-        assert held is not None and stat.S_ISREG(held.st_mode), 'resource missing: ' + relative
-        assert held.st_size == item['size'] and sha(path) == item['sha256'], 'resource bytes changed: ' + relative
+        if not unchanged:
+            held = os.lstat(path) if os.path.lexists(path) else None
+            assert held is not None and stat.S_ISREG(held.st_mode), 'resource missing: ' + relative
+            assert held.st_size == item['size'] and sha(path) == item['sha256'], 'resource bytes changed: ' + relative
         mode = item.get('mode', 0o444)
         assert mode in (0o444, 0o555), 'resource mode is neither read-only nor read-only executable: ' + relative
         expected[RESOURCES + '/' + relative] = 'file'
@@ -136,7 +138,7 @@ def verify(directory, digest):
         resources.append({'relative': relative, 'source': path, 'size': item['size'],
                           'sha256': item['sha256'], 'origin': item['origin'], 'mode': mode,
                           **({'replaces': item['replaces']} if 'replaces' in item else {})})
-    assert _tree(directory) == expected, 'additive tree inventory changed'
+    assert unchanged or _tree(directory) == expected, 'additive tree inventory changed'
     return {'directory': str(directory), 'receipt_sha256': digest, 'file': str(source),
             'sha256': pins['sha256'], 'bytes': pins['size'], 'install_relative': RELATIVE,
             'runtime_build': record['runtime_build'],
@@ -145,8 +147,22 @@ def verify(directory, digest):
             'resources': resources}
 
 
-def install(directory, digest, prefix, prefix_files):
-    record = verify(directory, digest)
+def verify_kept(directory, digest, store):
+    """verify() for a start: about 1,000 small files are read and hashed once, and looked at after that (verdicts.py Store.answer: the
+    identity of every entry of the tree), for this receipt, these pins and this code. STORE None: every file, each time"""
+    if store is None:
+        return verify(directory, digest)
+    tree = [str(Path(directory).resolve(strict=True))]
+    about = [digest, tree[0], sha(__file__), hashlib.sha256(json.dumps(RUNTIME_PINS, sort_keys=True).encode()).hexdigest()]
+    kept, before = store.answer('runtime-additions', about, tree)
+    record = verify(directory, digest, unchanged=kept is True)
+    if kept is not True:
+        store.answer_record('runtime-additions', before, tree, True)
+    return record
+
+
+def install(directory, digest, prefix, prefix_files, store=None):
+    record = verify_kept(directory, digest, store)
     destination = Path(prefix) / RELATIVE
     assert RELATIVE not in prefix_files and not destination.exists() and not destination.is_symlink()
     assert destination.parent.resolve().is_relative_to(Path(prefix).resolve())

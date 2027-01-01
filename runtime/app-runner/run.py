@@ -10337,7 +10337,7 @@ def main(config=DEFAULT_CONFIG):
         if args.runtime_additions is not None:
             additions = load('runtime_additions', SRC / 'ui-runtime-inputs/additions.py')
             record['runtime_additions_source_sha256'] = sha(SRC / 'ui-runtime-inputs/additions.py')
-            record['runtime_additions'] = additions.install(args.runtime_additions, args.runtime_additions_receipt, prefix, files)
+            record['runtime_additions'] = additions.install(args.runtime_additions, args.runtime_additions_receipt, prefix, files, store=_VERDICTS)
         preparation_stage('additions-installed')
         app_copy = Path(prefix) / 'Applications' / receipt['app_name']
         if args.software_display:
@@ -11625,7 +11625,18 @@ def main(config=DEFAULT_CONFIG):
                     try:
                         pins = load('dh_cache_pins', SRC / 'ui-runtime-inputs/dh_cache_pins.py')
                         record['dh_cache_pins_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dh_cache_pins.py')
-                        verdict = pins.check(admitted['directory'], cache_view, SRC)
+                        # the answer of the same cache (its receipt names every file's digest, checked above) in the same view for the
+                        # same sources and tables: the check takes 90 ms of a start (MEASURED). Not for where the view
+                        # is mounted: every start has a place of its own
+                        kept = before = None
+                        if view_binding:
+                            name = 'dh-cache-pins:' + admitted['key']
+                            reads = [str(SRC / d) for d in pins.DISPLAYHOST_SOURCES] + [str(pins.TABLES)]
+                            kept, before = _VERDICTS.answer(name, [admitted['receipt_sha256'], view_binding,
+                                                                   record['dh_cache_pins_source_sha256']], reads)
+                        verdict = dict(kept, kept=True) if kept else pins.check(admitted['directory'], cache_view, SRC)
+                        if before and verdict.get('ok') and not kept:
+                            _VERDICTS.answer_record(name, before, reads, verdict)
                         islands = pins.islands_env(verdict) if verdict.get('ok') else None
                         if verdict.get('ok') and not islands:
                             verdict = dict(verdict, ok=False, reason='no island reservations in a passing verdict')
