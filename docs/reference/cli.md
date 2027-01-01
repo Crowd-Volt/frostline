@@ -12,7 +12,7 @@ with examples.
 - [When things go wrong](#when-things-go-wrong): doctor, logs, autopsy, report, status, gc
 - [Tests and agents](#tests-and-agents): test, run, mcp
 - [Laptops and teams](#laptops-and-teams): connect, serve, token, team
-- [More commands](#more-commands): agent-device, appium, artifacts, compare, context, fork, frame, help, login, net, rn, update, version
+- [More commands](#more-commands): agent-device, appium, artifacts, compare, context, fork, frame, help, login, net, rn, simctl, update, version
 - [Kit extensions](#kit-extensions)
 
 ## Start
@@ -2547,6 +2547,47 @@ Flags
 See also
   frostline net status
   frostline help team
+```
+
+### `frostline simctl`
+
+```text
+Apple's simctl for build scripts and CI lines
+
+Answers seven words of xcrun simctl with Apple's texts and exit codes, so that a line written for
+a Mac goes on working. Every phone type is a simulator with each iOS that is set up here, under a
+UDID that stays the same on every machine. The build tools' xcrun simctl comes here too.
+
+Usage
+  frostline simctl WORD ...
+
+Examples
+  frostline simctl list devices available -j
+  frostline simctl bootstatus 'iPhone 17' -b
+  frostline simctl io booted screenshot screen.png
+
+Words
+  list [-j] [SECTION] [TERM]  device types, runtimes, devices and pairs, as text or JSON
+  boot DEVICE                 start a phone; it is up when the command ends
+  bootstatus DEVICE [-b]      wait until it is up; -b starts it
+  install DEVICE PATH.app     add an app, for all phones of your account (frostline app add)
+  launch DEVICE BUNDLE        end what is open on the phone and start an added app; prints BUNDLE:
+                              PID
+  io DEVICE screenshot FILE   write the screen as a PNG; - is the output
+  shutdown DEVICE|all         end a phone; all ends those that simctl started, and no other phone
+                              of yours
+
+DEVICE
+  A UDID, a name, or booted. With a name that several iOS have, the phone that is up is taken,
+  else the one of the default iOS. A name and booted mean phones that simctl started; one that
+  frostline up started is in the list too, and only its UDID names it.
+
+Other words
+  Any other word of Apple's is refused by its name with exit 69, and nothing is done; the message
+  names the command of Frostline that does the same, where there is one.
+
+See also
+  frostline help up
 ```
 
 ### `frostline update`

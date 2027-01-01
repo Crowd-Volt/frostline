@@ -1094,7 +1094,7 @@ func TestTheStepsWithoutAPhoneAreTheCatalogsVerbsWithoutOne(t *testing.T) {
 	apart := map[string]string{
 		"wait": "reads the screen of a phone, and has no gate because --for asks about the machine too",
 		"on":   "Code Mode's own", "when": "Code Mode's own", "all": "Code Mode's own",
-		"agent-device": "serves one named phone", "appium": "starts phones",
+		"agent-device": "serves one named phone", "appium": "starts phones", "simctl": "its words name the phone",
 		"doctor": "looks at the machine", "gc": "looks at the account's records", "app": "the account's apps, whatever the action",
 		"run": "a script runs for the phone that the call names", "run -": "the same, from stdin",
 		"run show": "without a run's name it shows the last run of the phone that the call names",

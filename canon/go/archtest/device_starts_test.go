@@ -27,6 +27,7 @@ var deviceStarts = map[string]string{ //nolint:gochecknoglobals // the rule's ta
 	"cli/agentdevice/commands.go cmdOpen":            "",
 	"cli/compare/run.go launch":                      "",
 	"cli/reviewflow/phone_linux.go open":             "",
+	"cli/simctl/simctl.go up":                        "",
 	"cli/rn/session.go hold":                         "",
 	"cli/suite/run.go bringUp":                       "",
 }

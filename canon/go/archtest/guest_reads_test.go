@@ -415,6 +415,7 @@ func commandReadHelper(file, function string) bool {
 		"cli/suite/select.go:readHead",                               // host: a flow or config of that suite, O_NOFOLLOW, 1 MiB
 		"cli/suite/run.go:readReport",                                // host: the report.json a flow call of this suite wrote in the folder it named
 		"cli/suite/testplan.go:testTimes",                            // host: the earlier run's summary.json the caller named with --timings
+		"cli/simctl/launch.go:io",                                    // host: the picture that this call just wrote in a folder of its own
 		"cli/suite/testrun.go:readPart",                              // host: the summary.json a part of this run wrote in the folder it named
 		"cli/suite/coverage.go:findLLVM",                             // host: the names of LLVM's tools in the caller's PATH
 		"cli/suite/coverage.go:coverage",                             // host: the counts that the parts of this run wrote in the folders it named

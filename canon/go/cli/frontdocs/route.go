@@ -84,6 +84,8 @@ func Front(name string) *argparse.Page {
 		return &AgentDevicePage
 	case "appium":
 		return &AppiumPage
+	case "simctl":
+		return &SimctlPage
 	case "view":
 		return &ViewPage
 	case "rn":

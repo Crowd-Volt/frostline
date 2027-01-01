@@ -20338,6 +20338,13 @@
    "impl": "front",
    "doc": "Run WebDriverAgent on a device so Appium's XCUITest driver drives it through appium:webDriverAgentUrl."
    },
+  "simctl": {
+   "cli_only": "Apple's words for build scripts that were written for a Mac; a script has d.up, d.look and the other operations",
+   "exposure": "cli-only",
+   "site": "caller",
+   "impl": "front",
+   "doc": "Answer seven words of Apple's simctl (list, boot, bootstatus, install, launch, io screenshot, shutdown) with its texts and exit codes."
+  },
   "view": {
    "cli_only": "starts a server for a person's browser and prints a link that holds their token; a script has d.look",
    "exposure": "cli-only",
