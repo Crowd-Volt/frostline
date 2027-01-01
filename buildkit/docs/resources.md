@@ -37,6 +37,14 @@ and starts, and does not find it when it asks for it. These are left out today:
 
 `half` is computed with 32 bits and not rounded to 16, so the last digits of such numbers can differ from an iPhone's.
 
+## PDFs and SVGs in an asset catalog
+
+The build makes a picture of each at every scale, as Xcode does, with the same size. What can look different:
+
+- Text in an SVG is drawn in a font of this machine. The build names such a file; text that was turned into outlines looks as in Xcode.
+- Colours for print (CMYK) in a PDF are a little different from those of Xcode.
+- An SVG that cannot be read has no picture in the app. The build names it, with the reason.
+
 ## Texture atlases of SpriteKit
 
 A folder `Coins.atlas` with `.png` and `.jpg` pictures becomes `Coins.atlasc` in the app, as in Xcode: a few large pictures for each scale and device, and a

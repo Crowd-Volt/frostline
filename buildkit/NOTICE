@@ -93,6 +93,11 @@ swb/kotlin/native.py, swb/kotlin/framework.py
     written after tools/launcher/core/src/dev/build/kmp.rs of the same commit of x86sim, GPL-3.0-or-later: how Kotlin's compiler is told that it runs on a Mac, and which
     words of a Gradle project it is given
 
+assets/patches/0009-vector-pictures.patch
+    the size that Xcode gives a picture of an SVG or a PDF, and how it mixes the colours of a gradient, with the numbers of the colour profile, follow Paron,
+    https://github.com/matinzd/paron, commit defc047, crates/vector/src/svg.rs, pdf.rs and gradient.rs, MIT,
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug

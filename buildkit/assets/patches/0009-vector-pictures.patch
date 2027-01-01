@@ -1,0 +1,486 @@
+accord: pictures of PDFs and SVGs with the size, place and colours that Xcode gives them.
+
+A page that a PDF turns is drawn as it is. An inch of an SVG has 72 points, and a part of a point takes a whole one. The colours of a gradient are mixed
+in the profile that Xcode uses. An SVG that cannot be read, or whose text needs a font, is told. Edges are finer.
+
+diff --git a/src/catalog.rs b/src/catalog.rs
+index 6cfd8b4..1b2616c 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -581,42 +581,41 @@ impl AssetCatalog {
+                 vec_rend.csi_override = Some(csi);
+                 renditions.push(vec_rend);
+ 
+-                let (svg_w, svg_h) = svg_raster::parse_svg_dimensions(&svg_data);
+-                if svg_w > 0 && svg_h > 0 {
+-                    for &raster_scale in self.raster_scales() {
+-                        let pixel_data = svg_raster::rasterize_svg(
+-                            &svg_data,
+-                            svg_w,
+-                            svg_h,
+-                            raster_scale as u32,
+-                        )?;
+-                        let pw = svg_w * raster_scale as u32;
+-                        let ph = svg_h * raster_scale as u32;
+-                        let (pd, pw, ph, pf) =
+-                            bgra_to_best_format(pixel_data, pw, ph, self.force_bgra);
+-                        let cs_id = if &pf == b" 8AG" { 2 } else { 1 };
+-                        renditions.push(Rendition {
+-                            name: filename.to_string(),
+-                            identifier: ident,
+-                            element: car::ELEMENT_UNIVERSAL,
+-                            part: car::PART_REGULAR,
+-                            scale: raster_scale,
+-                            width: pw,
+-                            height: ph,
+-                            pixel_data: pd,
+-                            pixel_format: pf,
+-                            appearance,
+-                            direction,
+-                            layout: car::LAYOUT_ONE_PART_SCALE,
+-                            template_rendering_intent: template_intent,
+-                            is_svg_rasterization: true,
+-                            locale: locale.clone(),
+-                            colorspace_id: cs_id,
+-                            min_deploy: self.min_deploy.clone(),
+-                            platform: self.platform.clone(),
+-                            ..Rendition::default()
+-                        });
+-                    }
++                if svg_raster::has_text(&svg_data) {
++                    eprintln!("accord: warning: {}: its text is drawn in a font of this machine, which may look different from Xcode's: turn the text into outlines", img_path.display());
++                }
++                for &raster_scale in self.raster_scales() {
++                    let (pw, ph, pixel_data) = match svg_raster::picture_of_svg(&svg_data, raster_scale as u32) {
++                        Ok(picture) => picture,
++                        Err(error) => {
++                            eprintln!("accord: warning: {}: no picture of it is in the app: {error}", img_path.display());
++                            break;
++                        }
++                    };
++                    let (pd, pw, ph, pf) =
++                        bgra_to_best_format(pixel_data, pw, ph, self.force_bgra);
++                    let cs_id = if &pf == b" 8AG" { 2 } else { 1 };
++                    renditions.push(Rendition {
++                        name: filename.to_string(),
++                        identifier: ident,
++                        element: car::ELEMENT_UNIVERSAL,
++                        part: car::PART_REGULAR,
++                        scale: raster_scale,
++                        width: pw,
++                        height: ph,
++                        pixel_data: pd,
++                        pixel_format: pf,
++                        appearance,
++                        direction,
++                        layout: car::LAYOUT_ONE_PART_SCALE,
++                        template_rendering_intent: template_intent,
++                        is_svg_rasterization: true,
++                        locale: locale.clone(),
++                        colorspace_id: cs_id,
++                        min_deploy: self.min_deploy.clone(),
++                        platform: self.platform.clone(),
++                        ..Rendition::default()
++                    });
+                 }
+                 stamp_traits(renditions, img_rend_start, idiom_num, img_info);
+                 continue;
+diff --git a/src/gradient.rs b/src/gradient.rs
+new file mode 100644
+index 0000000..767f418
+--- /dev/null
++++ b/src/gradient.rs
+@@ -0,0 +1,99 @@
++//! The colours of a gradient in an SVG.
++//!
++//! Xcode mixes them in the profile "Generic RGB" of macOS, resvg in sRGB: half way from red to blue is
++//! `#922296` there and `#800080` here. So each gradient gets more stops, whose colours are mixed as Xcode
++//! does it. How it does it, and the numbers of the profile, are from Paron (see NOTICE).
++
++use regex::{Captures, Regex};
++use std::sync::OnceLock;
++
++type Rgb = [f64; 3];
++
++/// Linear sRGB to linear Generic RGB, and back.
++const TO_GENERIC: [Rgb; 3] = [[0.97485, 0.02731, -0.00215], [-0.02002, 1.05419, -0.03422], [0.00168, 0.00156, 0.99674]];
++const TO_SRGB: [Rgb; 3] = [[1.025251, -0.026562, 0.0013], [0.019413, 0.948044, 0.03259], [-0.001758, -0.001439, 1.003217]];
++const GENERIC_GAMMA: f64 = 1.8;
++/// Into how many parts the way from one stop to the next is cut.
++const PARTS: u32 = 32;
++
++#[derive(Clone, Copy)]
++struct Stop {
++    offset: f64,
++    color: Rgb,
++    opacity: f64,
++}
++
++/// `svg`, as usvg writes it, with more stops in its gradients.
++pub fn with_more_stops(svg: &str) -> String {
++    static STOPS: OnceLock<Regex> = OnceLock::new();
++    let stops = STOPS.get_or_init(|| Regex::new(r"<stop\b[^>]*/>(?:\s*<stop\b[^>]*/>)+").unwrap());
++    stops.replace_all(svg, |found: &Captures| {
++        let read: Option<Vec<Stop>> = found[0].split("/>").filter(|one| !one.trim().is_empty()).map(read).collect();
++        // One that usvg writes in a new way stays as it is.
++        read.map_or_else(|| found[0].to_string(), |stops| {
++            let between = stops.windows(2).flat_map(|pair| (1..=PARTS).map(move |part| mixed(pair[0], pair[1], part as f64 / PARTS as f64)));
++            stops[..1].iter().copied().chain(between).map(written).collect()
++        })
++    }).into_owned()
++}
++
++fn read(text: &str) -> Option<Stop> {
++    let value = |name: &str| Some(text.split_once(&format!(" {name}=\""))?.1.split_once('"')?.0);
++    let color = u32::from_str_radix(value("stop-color")?.strip_prefix('#')?, 16).ok()?;
++    let part = |shift: u32| ((color >> shift) & 255) as f64 / 255.0;
++    Some(Stop {
++        offset: value("offset")?.parse().ok()?,
++        color: [part(16), part(8), part(0)],
++        opacity: value("stop-opacity").map_or(Some(1.0), |it| it.parse().ok())?,
++    })
++}
++
++fn written(stop: Stop) -> String {
++    let [r, g, b] = stop.color.map(|part| (part * 255.0).round() as u8);
++    format!("<stop offset=\"{}\" stop-color=\"#{r:02x}{g:02x}{b:02x}\" stop-opacity=\"{}\"/>\n", stop.offset, stop.opacity)
++}
++
++fn mixed(from: Stop, to: Stop, part: f64) -> Stop {
++    let between = |a: f64, b: f64| a + (b - a) * part;
++    let (a, b) = (generic(from.color), generic(to.color));
++    Stop {
++        offset: between(from.offset, to.offset),
++        color: srgb([between(a[0], b[0]), between(a[1], b[1]), between(a[2], b[2])]),
++        opacity: between(from.opacity, to.opacity),
++    }
++}
++
++fn generic(color: Rgb) -> Rgb {
++    let linear = color.map(|it| if it <= 0.04045 { it / 12.92 } else { ((it + 0.055) / 1.055).powf(2.4) });
++    times(&TO_GENERIC, linear).map(|it| it.clamp(0.0, 1.0).powf(1.0 / GENERIC_GAMMA))
++}
++
++fn srgb(color: Rgb) -> Rgb {
++    times(&TO_SRGB, color.map(|it| it.powf(GENERIC_GAMMA))).map(|it| it.clamp(0.0, 1.0))
++        .map(|it| if it <= 0.0031308 { it * 12.92 } else { 1.055 * it.powf(1.0 / 2.4) - 0.055 })
++}
++
++fn times(matrix: &[Rgb; 3], color: Rgb) -> Rgb {
++    matrix.map(|row| row[0] * color[0] + row[1] * color[1] + row[2] * color[2])
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn half_way_from_red_to_blue_is_the_colour_of_xcode() {
++        // The pixel in the middle of Xcode's picture is #922296.
++        let svg = "<linearGradient>\n    <stop offset=\"0\" stop-color=\"#ff0000\"/>\n    <stop offset=\"1\" stop-color=\"#0000ff\" stop-opacity=\"0.5\"/>\n</linearGradient>";
++        let made = with_more_stops(svg);
++        assert_eq!(made.matches("<stop ").count(), 33);
++        assert!(made.contains("<stop offset=\"0.5\" stop-color=\"#922195\" stop-opacity=\"0.75\"/>"), "{made}");
++        assert!(made.starts_with("<linearGradient>") && made.ends_with("</linearGradient>"));
++    }
++
++    #[test]
++    fn what_it_cannot_read_stays() {
++        let svg = "<stop offset=\"0\" stop-color=\"red\"/><stop offset=\"1\" stop-color=\"#0000ff\"/>";
++        assert_eq!(with_more_stops(svg), svg);
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 3a0fd34..4dd38fe 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,6 +5,7 @@ pub mod car_read;
+ pub mod catalog;
+ pub mod color;
+ pub mod compiler;
++mod gradient;
+ pub mod icon_bundle;
+ pub mod icon_effects;
+ pub mod icon_json;
+diff --git a/src/pdf_raster.rs b/src/pdf_raster.rs
+index fb74990..a618a5f 100644
+--- a/src/pdf_raster.rs
++++ b/src/pdf_raster.rs
+@@ -3,7 +3,6 @@
+ 
+ use anyhow::{anyhow, Result};
+ use hayro::hayro_interpret::InterpreterSettings;
+-use hayro::hayro_interpret::util::TransformExt;
+ use hayro::hayro_syntax::Pdf;
+ use hayro::{RenderCache, RenderSettings};
+ use hayro::vello_cpu::{Pixmap, RenderContext};
+@@ -18,26 +17,31 @@ pub struct RasterizedPdf {
+ 
+ /// Rasterize the first page of `pdf_data` at an integer scale factor, as premultiplied BGRA
+ /// rows. The pixel size is round(page size × scale) of the fractional page box: actool rounds
+-/// after scaling (iina's 86.25×67.5 page is 173×135 at @2x, not 172×136).
++/// after scaling (iina's 86.25×67.5 page is 173×135 at @2x, not 172×136). It looks neither at the
++/// rotation of the page nor at its unit.
+ pub fn rasterize_pdf(pdf_data: &[u8], scale: u32) -> Result<RasterizedPdf> {
+     let pdf = Pdf::new(Arc::new(pdf_data.to_vec())).map_err(|e| anyhow!("unreadable PDF: {e:?}"))?;
+     let page = pdf.pages().first().ok_or_else(|| anyhow!("PDF has no pages"))?;
+-    let (w, h) = page.render_dimensions();
+-    let px_w = (w * scale as f32).round() as u16;
+-    let px_h = (h * scale as f32).round() as u16;
+-    if px_w == 0 || px_h == 0 {
++    let area = page.intersected_crop_box();
++    let pixels = |points: f64| (points * scale as f64).round();
++    let (width, height) = (pixels(area.width()), pixels(area.height()));
++    if width < 1.0 || height < 1.0 {
+         return Err(anyhow!("PDF page has zero dimensions"));
+     }
+-    let mut context = RenderContext::new(px_w, px_h);
+-    let transform = hayro::kurbo::Affine::scale(scale as f64) * page.initial_transform(true).to_kurbo();
++    let detail = crate::svg_raster::detail(width, height)?;
++    let (width, height) = (width as u32, height as u32);
++    let (drawn_w, drawn_h) = ((width * detail) as u16, (height * detail) as u16);
++    let mut context = RenderContext::new(drawn_w, drawn_h);
++    // From the lower left corner of the page, up
++    let zoom = (scale * detail) as f64;
++    let transform = hayro::kurbo::Affine::new([zoom, 0.0, 0.0, -zoom, -area.x0 * zoom, drawn_h as f64 + area.y0 * zoom]);
+     hayro::render_into(page, &RenderCache::new(), &InterpreterSettings::default(),
+-                       &RenderSettings::default(), &mut context, transform);
++                       &RenderSettings { hinting: false, ..RenderSettings::default() }, &mut context, transform);
+     context.flush();
+-    let mut pixmap = Pixmap::new(px_w, px_h);
++    let mut pixmap = Pixmap::new(drawn_w, drawn_h);
+     context.render_with(&mut pixmap, &mut hayro::vello_cpu::Resources::default(),
+                         hayro::vello_cpu::RasterizerSettings::default());
+-    let bgra = pixmap.data_as_u8_slice().chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], c[3]]).collect();
+-    Ok(RasterizedPdf { width: px_w as u32, height: px_h as u32, scale, bgra })
++    Ok(RasterizedPdf { width, height, scale, bgra: crate::svg_raster::smaller(pixmap.data_as_u8_slice(), width, height, detail) })
+ }
+ 
+ #[cfg(test)]
+@@ -61,6 +65,15 @@ trailer<</Root 1 0 R>>
+         assert_eq!((r.width, r.height), (20, 10));
+         assert_eq!(&r.bgra[..4], &[0, 0, 255, 255], "BGRA red");
+     }
++
++    #[test]
++    fn a_turned_page_is_drawn_as_it_is() {
++        let page = String::from_utf8(RED_PAGE.to_vec()).unwrap().replace("[0 0 10 5]", "[0 0 10 5]/Rotate 90").replace("0 0 10 5 re", "0 0 2 1 re ");
++        let r = rasterize_pdf(page.as_bytes(), 1).unwrap();
++        assert_eq!((r.width, r.height), (10, 5));
++        let red: Vec<usize> = (0..50).filter(|at| r.bgra[at * 4 + 3] == 255).collect();
++        assert_eq!(red, [40, 41], "the two pixels at the lower left");
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/svg_raster.rs b/src/svg_raster.rs
+index eeb03e2..2ae9fb6 100644
+--- a/src/svg_raster.rs
++++ b/src/svg_raster.rs
+@@ -2,34 +2,21 @@
+ //! byte-identical to Apple's.
+ 
+ use anyhow::{anyhow, Result};
+-use regex::Regex;
+ use resvg::{tiny_skia, usvg};
+ use std::sync::{Arc, OnceLock};
+ 
+-/// Extract (width, height) from SVG root element attributes. Falls back
+-/// to the viewBox when width/height aren't specified.
++/// The size of an SVG in whole points. An inch has 72 of them for Xcode, where a browser has 96; a part
++/// of a point takes a whole one. (0, 0) for what is no SVG.
+ pub fn parse_svg_dimensions(svg: &[u8]) -> (u32, u32) {
+-    let slice = &svg[..svg.len().min(2048)];
+-    let text = String::from_utf8_lossy(slice);
+-
+-    let w_re = Regex::new(r#"width="(\d+(?:\.\d+)?)""#).unwrap();
+-    let h_re = Regex::new(r#"height="(\d+(?:\.\d+)?)""#).unwrap();
+-    if let (Some(w), Some(h)) = (w_re.captures(&text), h_re.captures(&text)) {
+-        let wv: f64 = w[1].parse().unwrap_or(0.0);
+-        let hv: f64 = h[1].parse().unwrap_or(0.0);
+-        return (wv as u32, hv as u32);
+-    }
++    usvg::Tree::from_data(svg, options()).map_or((0, 0), |tree| {
++        let size = tree.size();
++        (whole(size.width() as f64) as u32, whole(size.height() as f64) as u32)
++    })
++}
+ 
+-    let vb_re = Regex::new(
+-        r#"viewBox="[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)""#,
+-    )
+-    .unwrap();
+-    if let Some(cap) = vb_re.captures(&text) {
+-        let wv: f64 = cap[1].parse().unwrap_or(0.0);
+-        let hv: f64 = cap[2].parse().unwrap_or(0.0);
+-        return (wv as u32, hv as u32);
+-    }
+-    (0, 0)
++/// The pixels that a length needs. What is a whole number but for its rounding is one.
++fn whole(length: f64) -> f64 {
++    (length - 1e-3).ceil().max(1.0)
+ }
+ 
+ fn options() -> &'static usvg::Options<'static> {
+@@ -37,10 +24,94 @@ fn options() -> &'static usvg::Options<'static> {
+     OPTS.get_or_init(|| {
+         let mut db = usvg::fontdb::Database::new();
+         db.load_system_fonts();
+-        usvg::Options { fontdb: Arc::new(db), ..Default::default() }
++        usvg::Options {
++            fontdb: Arc::new(db),
++            dpi: 72.0,
++            // Text that names no size
++            font_size: 16.0,
++            // No picture of the machine that builds
++            image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
++            ..Default::default()
++        }
+     })
+ }
+ 
++/// Whether an SVG has text that is no outline
++pub fn has_text(svg: &[u8]) -> bool {
++    usvg::Tree::from_data(svg, options()).is_ok_and(|tree| tree.has_text_nodes())
++}
++
++/// A picture of an SVG at `scale` pixels for each point, as premultiplied BGRA, with its size.
++pub fn picture_of_svg(svg_data: &[u8], scale: u32) -> Result<(u32, u32, Vec<u8>)> {
++    let tree = tree_of(svg_data)?;
++    let size = (tree.size().width() as f64, tree.size().height() as f64);
++    let (width, height) = (whole(size.0 * scale as f64), whole(size.1 * scale as f64));
++    let detail = detail(width, height)?;
++    let (width, height) = (width as u32, height as u32);
++    let mut pixmap = tiny_skia::Pixmap::new(width * detail, height * detail).ok_or_else(|| anyhow!("invalid raster size {width}x{height}"))?;
++    let zoom = (scale * detail) as f64;
++    // Core Graphics counts from the bottom: a part of a pixel is left over at the top.
++    let top = (height * detail) as f64 - size.1 * zoom;
++    resvg::render(&tree, tiny_skia::Transform::from_row(zoom as f32, 0.0, 0.0, zoom as f32, 0.0, top as f32), &mut pixmap.as_mut());
++    let mut pixels = smaller(pixmap.data(), width, height, detail);
++    // Xcode cuts the drawing at its own border too, so a part of a pixel there counts twice.
++    let (right, upper) = (size.0 * scale as f64 - (width - 1) as f64, size.1 * scale as f64 - (height - 1) as f64);
++    for (at, pixel) in pixels.chunks_exact_mut(4).enumerate() {
++        let part = if at as u32 % width == width - 1 { right } else { 1.0 } * if (at as u32) < width { upper } else { 1.0 };
++        if part < 0.999 {
++            pixel.iter_mut().for_each(|it| *it = (*it as f64 * part).round() as u8);
++        }
++    }
++    Ok((width, height, pixels))
++}
++
++/// How many times wider and higher a picture is drawn. Core Graphics finds more exactly than the
++/// libraries how much of a pixel a shape covers; the mean of small pixels comes close to it. A picture of
++/// more than 4096 x 8192 small pixels is drawn with fewer of them.
++pub fn detail(width: f64, height: f64) -> Result<u32> {
++    if !(width <= 16384.0 && height <= 16384.0 && width * height <= (1u32 << 27) as f64) {
++        return Err(anyhow!("a picture of {width}x{height} pixels is too large"));
++    }
++    let fits = |detail: &u32| {
++        let detail = *detail as f64;
++        width * height * detail * detail <= (1u32 << 25) as f64 && width.max(height) * detail <= u16::MAX as f64
++    };
++    Ok((1..=4).rev().find(fits).unwrap_or(1))
++}
++
++/// The mean of each `detail` x `detail` pixels of `drawn`, premultiplied RGBA, as BGRA.
++pub fn smaller(drawn: &[u8], width: u32, height: u32, detail: u32) -> Vec<u8> {
++    let (width, height, detail) = (width as usize, height as usize, detail as usize);
++    let mut out = Vec::with_capacity(width * height * 4);
++    for y in 0..height {
++        for x in 0..width {
++            let mut sum = [0u32; 4];
++            for row in y * detail..(y + 1) * detail {
++                let start = (row * width * detail + x * detail) * 4;
++                for pixel in drawn[start..start + detail * 4].chunks_exact(4) {
++                    for (sum, part) in sum.iter_mut().zip(pixel) {
++                        *sum += *part as u32;
++                    }
++                }
++            }
++            let count = (detail * detail) as u32;
++            let [r, g, b, a] = sum.map(|it| ((it + count / 2) / count) as u8);
++            out.extend([b, g, r, a]);
++        }
++    }
++    out
++}
++
++/// The drawing of an SVG, its gradients with the colours of Xcode
++fn tree_of(svg_data: &[u8]) -> Result<usvg::Tree> {
++    let tree = usvg::Tree::from_data(svg_data, options())?;
++    if tree.linear_gradients().is_empty() && tree.radial_gradients().is_empty() {
++        return Ok(tree);
++    }
++    let text = crate::gradient::with_more_stops(&tree.to_string(&usvg::WriteOptions::default()));
++    Ok(usvg::Tree::from_str(&text, options())?)
++}
++
+ /// Rasterize SVG data scaled to fill `(width*scale) x (height*scale)`, as premultiplied BGRA
+ /// (CoreGraphics' little-endian premultiplied-first layout).
+ pub fn rasterize_svg(svg_data: &[u8], width: u32, height: u32, scale: u32) -> Result<Vec<u8>> {
+@@ -60,7 +131,7 @@ pub fn rasterize_svg_zoomed(svg_data: &[u8], pw: u32, ph: u32, zoom: f64) -> Res
+ }
+ 
+ fn draw(svg_data: &[u8], pw: u32, ph: u32, place: impl Fn(tiny_skia::Size) -> tiny_skia::Transform) -> Result<Vec<u8>> {
+-    let tree = usvg::Tree::from_data(svg_data, options())?;
++    let tree = tree_of(svg_data)?;
+     let mut pixmap =
+         tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| anyhow!("invalid raster size {pw}x{ph}"))?;
+     let t = place(tree.size());
+@@ -76,6 +147,17 @@ fn draw(svg_data: &[u8], pw: u32, ph: u32, place: impl Fn(tiny_skia::Size) -> ti
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_part_of_a_pixel_at_the_border_counts_twice() {
++        // Once for the shape and once for the border; for a shape that goes on beyond it, only for the border
++        for (wide, edge) in [("2.5", 64), ("9", 128)] {
++            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="2.5" height="2"><rect width="{wide}" height="2" fill="#f00"/></svg>"##);
++            let (width, height, pixels) = picture_of_svg(svg.as_bytes(), 1).unwrap();
++            assert_eq!((width, height), (3, 2));
++            assert_eq!(pixels.chunks(4).map(|it| it[3]).collect::<Vec<_>>(), [255, 255, edge, 255, 255, edge]);
++        }
++    }
++
+     #[test]
+     fn parse_width_height() {
+         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48" viewBox="0 0 64 48"></svg>"#;
+@@ -90,13 +172,35 @@ mod tests {
+ 
+     #[test]
+     fn parse_fractional_width() {
+-        let svg = br#"<svg width="10.5" height="20.75" viewBox="0 0 10 20"></svg>"#;
+-        assert_eq!(parse_svg_dimensions(svg), (10, 20));
++        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10.5" height="20.75" viewBox="0 0 10 20"></svg>"#;
++        assert_eq!(parse_svg_dimensions(svg), (11, 21));
++    }
++
++    /// Each but the last was another size: the first `width="` and `height="` of the file counted, in any name.
++    #[test]
++    fn the_size_is_the_one_of_the_drawing() {
++        let size = |root: &str, inside: &str| parse_svg_dimensions(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {root}>{inside}</svg>").as_bytes());
++        assert_eq!(size(r#"fill="none" viewBox="0 0 24 24" stroke-width="1.5""#, r#"<rect width="4" height="5"/>"#), (24, 24));
++        assert_eq!(size(r#"width="24pt" height="1cm" viewBox="0 0 24 24""#, ""), (24, 29));
++        assert_eq!(size(r#"width="1in" height="96px""#, ""), (72, 96));
++        assert_eq!(size("width='30' height='20'", ""), (30, 20));
++        assert_eq!(size(r#"viewBox="-2,-2 28 28""#, ""), (28, 28));
++        assert_eq!(size(r#"width="100%" height="100%" viewBox="0 0 30 20""#, ""), (30, 20));
++        assert_eq!(size(r#"width="64" height="48""#, ""), (64, 48));
++    }
++
++    #[test]
++    fn a_part_of_a_pixel_stands_at_the_top() {
++        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2.5"><rect width="4" height="2.5" fill="#FF0000"/></svg>"##;
++        let (width, height, data) = picture_of_svg(svg, 1).unwrap();
++        assert_eq!((width, height, data.len()), (4, 3, 48));
++        assert_eq!((data[3], data[4 * 4 + 3], data[2 * 4 * 4 + 3]), (64, 255, 255));
++        assert_eq!(picture_of_svg(svg, 2).unwrap().1, 5);
+     }
+ 
+     #[test]
+     fn parse_missing() {
+-        let svg = br#"<svg></svg>"#;
++        let svg = br#"not a drawing"#;
+         assert_eq!(parse_svg_dimensions(svg), (0, 0));
+     }
+ 
