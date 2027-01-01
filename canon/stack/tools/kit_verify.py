@@ -78,7 +78,7 @@ def device_token(dev: int) -> int | str:
 
 
 def fingerprint(p):
-    st = os.stat(p, follow_symlinks=False)
+    st = os.lstat(p)
     return [device_token(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode]
 
 
@@ -135,16 +135,18 @@ def verify(read_only: bool = False):
     if recipe['kit']['recipe_content_sha256'] != kf['content_sha256']:
         problems.append('stack/core.json names another kit')
     cache, fresh, hashed = load_stat_cache(kf['content_sha256']), {}, 0
-    for rel, digest in kf['files'].items():
+    home = str(HOME)
+    for rel, digest in kf['files'].items():   # every start passes here 2,000 times and more: no Path for each
+        path = os.path.join(home, rel)
         try:
-            fp = fingerprint(HOME / rel)
-            if cache.get(rel) == [digest] + fp:
+            fp = fingerprint(path)
+            if cache.get(rel) == [digest, *fp]:
                 fresh[rel] = cache[rel]
                 continue
             hashed += 1
-            if sha(HOME / rel) != digest:
+            if sha(path) != digest:
                 problems.append('differs: ' + rel)
-            elif fingerprint(HOME / rel) == fp:   # unchanged while it was read
+            elif fingerprint(path) == fp:   # unchanged while it was read
                 fresh[rel] = [digest] + fp
         except OSError as e:
             problems.append('missing: %s (%s)' % (rel, e.strerror))

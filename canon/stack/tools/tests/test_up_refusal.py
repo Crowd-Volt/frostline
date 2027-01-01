@@ -18,8 +18,26 @@ sys.argv = ['frostline']
 import frostline_core as F
 from frostline_commands import up_effects  # noqa: E402
 
+READY = types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+
+class KitCheck:
+    ended = False
+
+    def __init__(self, returncode: int = 0, stdout: str = '') -> None:
+        self.answer = types.SimpleNamespace(args=['python3', '-B', 'kit_verify.py'], returncode=returncode, stdout=stdout, stderr='')
+
+    def result(self, _deadline: float) -> types.SimpleNamespace:
+        return self.answer
+
+    def end(self) -> None:
+        self.ended = True
+
 
 class UpRefusal(unittest.TestCase):
+    def setUp(self) -> None:
+        self.kit = KitCheck()
+
 
     def test_refused_up_aborts_the_first_touch_tracer_it_started(self):
         # active density r2: a busy refusal after readahead_start (r1: `up --device b1` on a running b1) must not leave the
@@ -71,7 +89,8 @@ class UpRefusal(unittest.TestCase):
                             ('capacity_check', None), ('_launch_secrets', (None, None))):
                         stack.enter_context(patch.object(F, name, return_value=result))
                     stack.enter_context(patch.object(F.H, 'launch_settings', return_value={}))
-                    stack.enter_context(patch.object(F, '_run_up_preparation', return_value=types.SimpleNamespace(returncode=0, stdout='', stderr='')))
+                    stack.enter_context(patch.object(F, '_run_up_preparation', return_value=READY))
+                    stack.enter_context(patch.object(F, '_UpPreparation', return_value=KitCheck()))
                     write = stack.enter_context(patch.object(F, 'write_session'))
                     launch = stack.enter_context(patch.object(F.subprocess, 'Popen'))
                     expected = F.Fail('full', 'capacity refused', retained='detail')
@@ -130,7 +149,8 @@ class UpRefusal(unittest.TestCase):
                              ('_cache_launch_warning', None), ('allocate_cpus', (None, {'mode': 'none'}))):
             stack.enter_context(patch.object(F, name, return_value=result))
         stack.enter_context(patch.object(F.H, 'launch_settings', return_value={}))
-        stack.enter_context(patch.object(F, '_run_up_preparation', return_value=types.SimpleNamespace(returncode=0, stdout='', stderr='')))
+        stack.enter_context(patch.object(F, '_run_up_preparation', return_value=READY))
+        stack.enter_context(patch.object(F, '_UpPreparation', return_value=self.kit))
         write = stack.enter_context(patch.object(F, 'write_session'))
         popen = stack.enter_context(patch.object(F.subprocess, 'Popen',
                                                  side_effect=OSError('no supervisor') if fault == 'spawn' else None))
@@ -142,6 +162,22 @@ class UpRefusal(unittest.TestCase):
                 return real_open(path, *a, **kw)
             stack.enter_context(patch.object(up_effects, 'open', opener, create=True))
         return args, stop_path, popen, write
+
+    def test_a_kit_that_changed_starts_nothing(self) -> None:
+        # the check runs beside the staging: its answer comes before the start's record, and before what else went wrong there
+        for stages in (True, False):
+            self.kit = KitCheck(returncode=1, stdout='kit verify: differs: stack/tools/frostline.py')
+            with self.subTest(stages=stages), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+                args, _stop, popen, write = self._spawn_harness(stack, Path(td), 'ok')
+                if not stages:
+                    stack.enter_context(patch.object(F, 'stage_app', side_effect=F.Fail('usage', 'no such app')))
+                with self.assertRaises(F.Fail) as caught:
+                    up_effects.execute(args, F.CommandHost(vars(F)))
+                self.assertEqual(caught.exception.kind, 'verify')
+                self.assertIn('frostline.py', str(caught.exception))
+                write.assert_not_called()
+                popen.assert_not_called()
+                self.assertTrue(self.kit.ended)
 
     def test_failures_after_staging_and_at_the_supervisor_spawn_still_abort_the_tracer(self):
         # review of #1180: cmd_up used to forget the tracer once the session dict held the path, long before the supervisor

@@ -185,6 +185,9 @@ class XctLaunchSeam(unittest.TestCase):
                 return_value=types.SimpleNamespace(returncode=0, stdout="", stderr=""),
             )
         )
+        stack.enter_context(
+            mock.patch.object(F, "_UpPreparation")
+        ).return_value.result.return_value.returncode = 0
         self.written = stack.enter_context(mock.patch.object(F, "write_session"))
         stack.enter_context(
             mock.patch.object(

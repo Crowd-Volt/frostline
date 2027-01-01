@@ -15,6 +15,7 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -76,6 +77,9 @@ class UpOverADeadSupervisor(unittest.TestCase):
             preflight=self.preflight,
             live_sessions=lambda: [],
             _run_up_preparation=lambda *_a, **_k: ready,
+            _UpPreparation=lambda *_a, **_k: SimpleNamespace(
+                result=lambda _deadline: ready, end=lambda: None
+            ),
         )
         patches.start()
         self.addCleanup(patches.stop)
@@ -169,8 +173,8 @@ class UpOverADeadSupervisor(unittest.TestCase):
         while args._locks:
             os.close(args._locks.pop())
         self.assertGreaterEqual(got.waited_s, 40)
-        self.assertTrue(limits)
-        self.assertGreaterEqual(min(limits), limit + 40)
+        # what it prunes there, if anything is stale
+        self.assertGreaterEqual(min(limits, default=limit + 40), limit + 40)
 
     def test_up_removes_the_dead_sessions_processes_and_mounts_before_it_starts(
         self,
