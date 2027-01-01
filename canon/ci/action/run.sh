@@ -142,7 +142,9 @@ fi
 recording=
 if [[ -n $record_flow ]]; then
   single=$([[ $record_flow == "${FL_FLOWS:-}" ]] && echo 1 || echo 0)
-  rec="$FL_OUT/recording"
+  # a folder of its own for each run: the recorder refuses one it recorded into before, even once that is deleted, and a
+  # self-hosted runner has the same temp folder in every job (as review/capture.py)
+  rec="$FL_OUT/recording-$(date +%s%N)"
   t=$SECONDS
   # bg-idle 12-18 (root's ruling): after the suite, its devices stay as warm standbys, so the recording's up was not the
   # account's first device and could not stop the shared-cache build ("the box is full: 0.0 GiB is free over the reserve of
@@ -193,8 +195,12 @@ if [[ -n $record_flow ]]; then
     fi
   else
     if (( ${FL_RECORD_SECONDS:-0} > 0 )) && command -v ffmpeg > /dev/null; then
-      frostline record "$rec" --background --video --seconds "$FL_RECORD_SECONDS" --fps 15 --quiet > /dev/null ||
-        notes+=("- the recording did not start")
+      if ! frostline record "$rec" --background --video --seconds "$FL_RECORD_SECONDS" --fps 15 --quiet > "$rec.json"; then
+        cat -- "$rec.json" >&2
+        why=$(grep -o '"message":"[^"]*"' "$rec.json" | head -1 | cut -d'"' -f4)
+        notes+=("- the recording did not start${why:+: $(md_text "$why")}")
+      fi
+      rm -f -- "$rec.json"
     fi
     frostline test flow "$record_flow" --output "$FL_OUT/recorded-flow"
     rc=$?
