@@ -107,6 +107,7 @@ frostline test xctest Products/ --devices 4 --timings last/summary.json
   tests that share an account on a server can now meet each other there.
 - **Machines together.** `python3 canon/ci/action/report.py RESULTS --out DIR` makes one report from the `--output` folders of all shards
   ([in GitHub Actions](../../docs/ci.md#a-long-xctest-suite-several-devices-several-machines)). A missing shard is red.
+  All machines need the same release of Frostline: 0.6.0 shared Swift Testing's tests out in another way.
 
 Failed tests are not run again by themselves. With `--retry-tests-on-failure` (Xcode's word) those that failed or crashed run again, alone, in a fresh start of the
 app, until they pass or have had three runs in all; `--test-iterations N` says another number, 2 to 20. A test that passes then is `flaky`: it does not fail the run, and

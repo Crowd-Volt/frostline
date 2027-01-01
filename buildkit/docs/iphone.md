@@ -1,6 +1,9 @@
 # For a real iPhone
 
-`flb ipa` builds the same project for a real iPhone and puts the app into an `.ipa`:
+From 0.6.1. `flb ipa` builds the same project for a real iPhone and puts the app into an `.ipa`. **We have not installed one on a real iPhone yet, and have
+not uploaded one to Apple.** If you do, please tell us how it went.
+
+The tools are set up once, then one line builds:
 
 ```bash
 buildkit/toolchain/setup.sh --iphone-sdk PATH/iPhoneOS.sdk     # once; or --from-xip ~/Xcode.xip --iphone
