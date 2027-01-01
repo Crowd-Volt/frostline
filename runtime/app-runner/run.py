@@ -4785,7 +4785,7 @@ def reset_device_time_env(env):
         os.environ[key] = ''
 
 
-def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, look_s=0.05, quick=1000):
+def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, look_s=0.05, quick=1000, walked=None, walked_s=0.15):
     """canon4.33 goal 3 (cold launch): the runner's preparation walks several trees one entry at a time: the runtime composition
     (the runtime-before verdict's tree identity, ~1,000 entries), the additions tree (additions.verify hashes every resource),
     the app bundle and its saved data. On a cold page cache each walk waits for one disk read at a time (MEASURED canon4.33,
@@ -4796,7 +4796,9 @@ def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, lo
     nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs).
     One thread begins. Every LOOK_S it is asked how far it came: fewer than QUICK entries since the last time are a disk that is waited
     for, and the other workers start. In memory one thread does the whole walk in that time, and sixteen only waited for each other's
-    interpreter lock, at every warm start (MEASURED on 8 CPUs: 0.30 s of CPU with sixteen, 0.03 with one)."""
+    interpreter lock, at every warm start (MEASURED on 8 CPUs: 0.30 s of CPU with sixteen, 0.03 with one).
+    WALKED: (root, ended) of a tree that a program of its own walks already; ended(seconds) waits for that and says whether it has ended.
+    In memory it has within WALKED_S, and the tree is not walked a second time; else the disk is slow, and all workers help."""
     import queue
     stats = {'roots': [str(r) for r, _ in roots], 'workers': 1, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
              'errors': 0, 'seconds': None, 'truncated': False}
@@ -4859,6 +4861,11 @@ def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, lo
                 stats['workers'] = workers
                 begin(workers - 1)
             seen = stats['entries']
+        if walked is not None and not walked[1](max(0.0, t0 + walked_s - time.monotonic())):
+            stats['roots'].append(str(walked[0]))
+            q.put((str(walked[0]), False))
+            begin(workers - stats['workers'])
+            stats['workers'] = workers
         q.join()
         stats['seconds'] = round(time.monotonic() - t0, 3)
         for _ in range(stats['workers']):
@@ -10254,13 +10261,14 @@ def main(config=DEFAULT_CONFIG):
             overlay_paths = overlay.validate_images(args.dev_overlay_snapshot, overlay_doc, artifact_flags, macho)
             record['dev_overlay'] = overlay_doc
         try:   # canon4.33 goal 3: parallel cold-cache prefetch of the trees preparation walks (FROSTLINE_COLD_PREFETCH=0 = off)
-            roots = [(args.runtime_composition, False)] if args.runtime_composition is not None else []   # else: early_layer_cache's own
+            walked = None if runtime_walk is None else (args.runtime_composition, runtime_walk.ended)
+            roots = [(args.runtime_composition, False)] if args.runtime_composition is not None and not walked else []   # else: early_layer_cache's own
             if args.runtime_additions is not None:
                 roots.append((args.runtime_additions, True))
             roots.append((args.app_directory, False))
             if getattr(args, 'app_data_store', None):
                 roots.append((Path(args.app_data_store) / 'home', False))
-            record['cold_prefetch'] = cold_prefetch([(r, a) for r, a in roots if os.path.isdir(r)])
+            record['cold_prefetch'] = cold_prefetch([(r, a) for r, a in roots if os.path.isdir(r)], walked=walked)
         except Exception as error:   # never fail a launch for a prefetch
             record['cold_prefetch'] = {'error': repr(error)[:200]}
         assert sha(args.core_record) == args.core_sha256

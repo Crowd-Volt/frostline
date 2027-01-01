@@ -74,6 +74,22 @@ class ColdPrefetchTest(unittest.TestCase):
                     self.assertEqual((s['workers'], s['entries'], s['dirs']), (workers, 16, 11))
                     self.assertEqual(disk.most, workers)
 
+    def test_a_tree_that_is_walked_already_is_left_alone_unless_the_disk_is_slow(self) -> None:
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as other:
+            self.tree(d)
+            self.tree(other)
+            for ended, workers, entries, roots in ((True, 1, 16, [d]), (False, 4, 32, [d, other])):
+                with self.subTest(ended=ended):
+                    asked: list[float] = []
+
+                    def done(seconds: float, ended: bool = ended, asked: list[float] = asked) -> bool:
+                        asked.append(seconds)
+                        return ended
+                    s = finish(load({})([(d, True)], workers=4, look_s=30, walked=(Path(other), done), walked_s=5))
+                    self.assertEqual((s['workers'], s['entries'], s['roots']), (workers, entries, roots))
+                    self.assertEqual(len(asked), 1)
+                    self.assertTrue(4 < asked[0] <= 5)
+
     def test_the_others_help_when_it_gets_slow_on_the_way(self) -> None:
         with tempfile.TemporaryDirectory() as d:   # a part of the folders is in memory, the rest is not
             self.tree(d)

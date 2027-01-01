@@ -102,8 +102,12 @@ class TheAnswer(Case):
         began = time.monotonic()
         walk = self.V.Walk(self.store, self.tree, self.helper("sleep 1; exit 1"))
         self.assertLess(time.monotonic() - began, 0.5)
-        walk.result()
+        self.assertFalse(walk.ended(0))
+        self.assertTrue(walk.ended(5))
         self.assertGreater(time.monotonic() - began, 0.9)
+        walk.result()
+        self.assertTrue(walk.ended(0))  # also once it is reaped, or never ran
+        self.assertTrue(self.V.Walk(self.store, self.tree, self.d / "none").ended(5))
 
 
 class TheRunner(Case):

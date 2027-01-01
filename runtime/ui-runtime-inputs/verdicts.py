@@ -37,6 +37,7 @@ import marshal
 import os
 from pathlib import Path
 import re
+import select
 import sqlite3
 import stat
 import subprocess
@@ -340,6 +341,21 @@ class Walk:
             with contextlib.suppress(OSError):
                 self.proc = subprocess.Popen([str(helper), 'tree-identity', self.root, repr(device_token(dev))], stdin=subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def ended(self, seconds):
+        """whether the helper has ended, at the latest SECONDS from now (any thread may ask; it is not reaped here)"""
+        try:
+            fd = os.pidfd_open(self.proc.pid) if self.proc is not None and self.proc.returncode is None else None
+        except OSError:
+            fd = None
+        if fd is None:
+            return True
+        try:
+            look = select.poll()
+            look.register(fd, select.POLLIN)
+            return bool(look.poll(seconds * 1000))
+        finally:
+            os.close(fd)
 
     def result(self):
         if self.answer is None:
