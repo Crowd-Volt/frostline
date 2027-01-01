@@ -16,7 +16,6 @@ import os
 import re
 import shlex
 import sys
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,6 +23,7 @@ import case_names
 import filetypes
 import packages
 import pbx
+import schemes
 import scripts
 import syncgroups
 import workspace
@@ -516,8 +516,8 @@ def about(path, target):
     for folder in dict.fromkeys([path, *(one.p.path for one in projects)]):
         for scheme in sorted(Path(folder, 'xcshareddata/xcschemes').glob('*.xcscheme')):
             try:
-                action = ElementTree.parse(scheme).getroot().find('LaunchAction')
-            except ElementTree.ParseError:
+                action = schemes.Scheme(scheme.stem, folder, scheme).xml.find('LaunchAction')
+            except schemes.Failed:
                 continue
             if action is not None and any(one.get('BlueprintName') == target for one in action.iter('BuildableReference')):
                 started.append(action.get('buildConfiguration'))

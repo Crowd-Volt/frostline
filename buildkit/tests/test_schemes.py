@@ -11,6 +11,7 @@ from support import ROOT, Case, unittest
 sys.path.insert(0, str(ROOT / 'swb'))
 import project                      # noqa: E402
 import schemes                      # noqa: E402
+import testplan                     # noqa: E402
 
 APP, FRAMEWORK, UNIT = 'com.apple.product-type.application', 'com.apple.product-type.framework', 'com.apple.product-type.bundle.unit-test'
 SHELL = 'Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction'
@@ -77,6 +78,34 @@ class Schemes(Case):
         self.shared('Broken', '<Scheme')
         with self.assertRaisesRegex(schemes.Failed, 'Broken.xcscheme cannot be read'):
             schemes.find(self.path, 'Broken')
+
+    def test_a_target_by_its_identifier(self):
+        """Xcode 27.1 can save a reference without the name of the target. And a target that was renamed keeps its identifier."""
+        def bare(name, product, old=''):
+            return reference(name, product).replace(name + '-ID', name + '_ID').replace('BlueprintName="%s"' % name, old and 'BlueprintName="%s"' % old)
+        entries = ''.join('<BuildActionEntry>%s</BuildActionEntry>' % bare(*one) for one in (('App', 'App.app'), ('Kit', 'Kit.framework'), ('Gone', 'Gone.app')))
+        tests = '<TestAction><Testables><TestableReference skipped="NO">%s</TestableReference></Testables></TestAction>' % bare('Tests', 'Tests.xctest')
+        self.shared('Bare', scheme(entries, launch=bare('App', 'App.app'), rest=tests, config='Staging'))
+        one = schemes.find(self.path, 'Bare')
+        self.assertEqual(([(each['name'], each['identity']) for each in one.entries()], one.runs()), ([('App', 'App_ID'), ('Kit', 'Kit_ID')], 'App'), 'and one that is gone is left out')
+        self.assertEqual([one.name for one in schemes.starting(self.path, 'App')], ['Bare'])
+        self.assertEqual(testplan.of_scheme(one).targets[0][0], 'Tests')
+        self.shared('Bare', scheme(entries, launch=bare('App', 'App.app', 'Before')))
+        self.assertEqual(schemes.find(self.path, 'Bare').runs(), 'App', 'the identifier counts and not the name from before')
+        self.shared('Bare', scheme('<BuildActionEntry>%s</BuildActionEntry>' % reference('Alamo', 'Alamo', '').replace('Alamo-ID', 'Alamo').replace('BlueprintName="Alamo"', '')))
+        self.assertEqual([each['name'] for each in schemes.find(self.path, 'Bare').entries()], ['Alamo'], 'a target of a package')
+
+    def test_an_app_that_the_scheme_only_starts(self):
+        def built(text):
+            self.shared('Starts', text)
+            one = schemes.find(self.path, 'Starts')
+            return [[each['name'] for each in one.entries(purpose)] for purpose in ('Running', 'Archiving', 'Testing')]
+        app, no = reference('App', 'App.app'), 'buildForRunning="NO" buildForArchiving="NO"'
+        self.assertEqual(built(scheme('', launch=app)), [['App'], ['App'], []])
+        self.assertEqual(built(scheme(entry('Kit', 'Kit.framework'), launch=app)), [['Kit', 'App'], ['Kit', 'App'], ['Kit']])
+        self.assertEqual(built(scheme(entry('App', 'App.app', no) + entry('Kit', 'Kit.framework'), launch=app)), [['App', 'Kit'], ['Kit'], ['App', 'Kit']], 'in its place in the list, and once')
+        profile = '<ProfileAction><BuildableProductRunnable>%s</BuildableProductRunnable></ProfileAction>' % reference('Kit', 'Kit.framework')
+        self.assertEqual(built(scheme('', launch=app, rest=profile)), [['App'], ['App', 'Kit'], []])
 
     def test_a_workspace(self):
         self.project('Other', App=APP, Only=APP)
