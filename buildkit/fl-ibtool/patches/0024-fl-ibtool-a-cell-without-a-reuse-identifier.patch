@@ -1,0 +1,93 @@
+SweetPad: a cell without a reuse identifier. Code asks for a prototype by its identifier, so one without cannot be asked for. It stopped the build; Xcode leaves it out. A header or footer of a table that is a cell is a prototype too, unless the table has others and is not in a cell itself.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index 198a91b..34de0b4 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -20,6 +20,9 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
+     }
+     remarks::learn(document);
+     unknown_colors(document);
++    if document.child("scenes").is_some() {
++        cells_by_name(document, false);
++    }
+     alone(document, major);
+     let known = canvas(document, major, false);
+     let old = of_old(document, major);
+@@ -158,6 +161,76 @@ fn by_masks(element: &mut Element) {
+     element.children.iter_mut().for_each(by_masks);
+ }
+ 
++/// The cells of a table or a grid that are no part of the page: code asks for
++/// them by their reuse identifier. Xcode leaves out one that has none.
++/// `in_cell` is whether an odd number of cells is around `element`: a cell that
++/// is the header or footer of a table counts as one of these, and beside others
++/// only there.
++fn cells_by_name(element: &mut Element, in_cell: bool) {
++    if element.name == "tableView" {
++        let others = element.children.iter().any(|child| child.name == "prototypes" && !child.children.is_empty());
++        if in_cell || !others {
++            bars_by_name(element);
++        }
++    }
++    let is_one = |cell: &Element| match element.name.as_str() {
++        "prototypes" => true,
++        "collectionView" => cell.name == "collectionReusableView",
++        _ => false,
++    };
++    let mut named: Vec<bool> = element.children.iter().map(|cell| !is_one(cell) || has_name(cell)).collect();
++    if element.name == "collectionView" {
++        for cells in element.children.iter_mut().filter(|child| child.name == "cells") {
++            cells.children.retain(has_name);
++        }
++    }
++    let mut kept = named.drain(..);
++    element.children.retain(|_| kept.next() != Some(false));
++    let holder = element.name.clone();
++    for child in &mut element.children {
++        let starts_cell = match holder.as_str() {
++            "prototypes" | "cells" => true,
++            "collectionView" => child.name == "collectionReusableView",
++            "objects" => !child.name.ends_with("Controller"),
++            _ => false,
++        };
++        cells_by_name(child, in_cell != starts_cell);
++    }
++}
++
++fn has_name(cell: &Element) -> bool {
++    let named = cell.attr("reuseIdentifier").is_some_and(|name| !name.is_empty());
++    if !named {
++        remarks::say(format!(
++            "{} has no reuse identifier, so no code can ask for it and it is left out",
++            remarks::named(cell)
++        ));
++    }
++    named
++}
++
++/// The header and footer of a table that are cells, as the first of the cells
++/// that code asks for.
++fn bars_by_name(table: &mut Element) {
++    let mut bars = Vec::new();
++    for key in ["tableHeaderView", "tableFooterView"] {
++        let found = table.children.iter().position(|child| child.name == "tableViewCell" && child.attr("key") == Some(key));
++        bars.extend(found.map(|at| table.children.remove(at)));
++    }
++    if bars.is_empty() {
++        return;
++    }
++    match table.children.iter_mut().find(|child| child.name == "prototypes") {
++        Some(prototypes) => drop(prototypes.children.splice(..0, bars)),
++        None => table.children.push(Element {
++            name: "prototypes".to_string(),
++            attributes: Vec::new(),
++            children: bars,
++            text: String::new(),
++        }),
++    }
++}
++
+ /// A color of the system whose name nothing here knows: the default counts.
+ fn unknown_colors(element: &mut Element) {
+     let mut known = element
