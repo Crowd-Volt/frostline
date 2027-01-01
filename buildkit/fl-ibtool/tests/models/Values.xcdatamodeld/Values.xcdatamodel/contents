@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25436" systemVersion="27A100" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="V7">
+    <entity name="TypesE" representedClassName="TypesE" syncable="YES">
+        <attribute name="tInteger16" optional="YES" attributeType="Integer 16" />
+        <attribute name="tInteger32" optional="YES" attributeType="Integer 32" />
+        <attribute name="tInteger64" optional="YES" attributeType="Integer 64" />
+        <attribute name="tDecimal" optional="YES" attributeType="Decimal" />
+        <attribute name="tDouble" optional="YES" attributeType="Double" />
+        <attribute name="tFloat" optional="YES" attributeType="Float" />
+        <attribute name="tString" optional="YES" attributeType="String" />
+        <attribute name="tBoolean" optional="YES" attributeType="Boolean" />
+        <attribute name="tDate" optional="YES" attributeType="Date" />
+        <attribute name="tBinary" optional="YES" attributeType="Binary" />
+        <attribute name="tUUID" optional="YES" attributeType="UUID" />
+        <attribute name="tURI" optional="YES" attributeType="URI" />
+        <attribute name="tTransformable" optional="YES" attributeType="Transformable" />
+    </entity>
+    <entity name="DefaultsE" representedClassName="DefaultsE" syncable="YES">
+        <attribute name="dInteger16" optional="YES" attributeType="Integer 16" defaultValueString="7" />
+        <attribute name="dInteger32" optional="YES" attributeType="Integer 32" defaultValueString="8" />
+        <attribute name="dInteger64" optional="YES" attributeType="Integer 64" defaultValueString="9" />
+        <attribute name="dDecimal" optional="YES" attributeType="Decimal" defaultValueString="1.5" />
+        <attribute name="dDouble" optional="YES" attributeType="Double" defaultValueString="2.5" />
+        <attribute name="dFloat" optional="YES" attributeType="Float" defaultValueString="0.1" />
+        <attribute name="dString" optional="YES" attributeType="String" defaultValueString="hi" />
+        <attribute name="dBoolean" optional="YES" attributeType="Boolean" defaultValueString="YES" />
+        <attribute name="dUUID" optional="YES" attributeType="UUID" defaultValueString="E621E1F8-C36C-495A-93FC-0C247A3E6E5F" />
+        <attribute name="dURI" optional="YES" attributeType="URI" defaultValueString="https://x.y/z" />
+        <attribute name="dDate" optional="YES" attributeType="Date" defaultDateTimeInterval="0" />
+        <attribute name="no" optional="YES" attributeType="Boolean" defaultValueString="NO" />
+    </entity>
+    <entity name="FlagsE" representedClassName="FlagsE" syncable="YES">
+        <attribute name="req" attributeType="String" />
+        <attribute name="scalar" optional="YES" attributeType="Integer 16" usesScalarValueType="YES" />
+        <attribute name="trans" optional="YES" attributeType="String" transient="YES" />
+        <attribute name="idx" optional="YES" attributeType="String" indexed="YES" />
+        <attribute name="ren" optional="YES" attributeType="String" elementID="old" />
+        <attribute name="hash" optional="YES" attributeType="String" versionHashModifier="v2" />
+        <attribute name="sync" optional="YES" attributeType="String" syncable="YES" />
+        <attribute name="spot" optional="YES" attributeType="String" spotlightIndexingEnabled="YES" />
+        <attribute name="hist" optional="YES" attributeType="String" preservesValueInHistoryOnDeletion="YES" />
+        <attribute name="enc" optional="YES" attributeType="String" allowsCloudEncryption="YES" />
+        <attribute name="min" optional="YES" attributeType="String" minValueString="1" maxValueString="5" />
+        <attribute name="rx" optional="YES" attributeType="String" regularExpressionString="a.*" />
+        <attribute name="minonly" optional="YES" attributeType="String" minValueString="2" />
+        <attribute name="imin" optional="YES" attributeType="Integer 32" minValueString="1" maxValueString="5" />
+        <attribute name="dmin" optional="YES" attributeType="Double" minValueString="1.5" maxValueString="5" />
+        <attribute name="decmin" optional="YES" attributeType="Decimal" minValueString="1.5" />
+        <attribute name="datemin" optional="YES" attributeType="Date" minDateTimeInterval="0" maxDateTimeInterval="100" />
+        <attribute name="ext" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES" />
+        <attribute name="tr" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="[String]" />
+        <attribute name="info" optional="YES" attributeType="String">
+            <userInfo>
+                <entry key="k" value="v" />
+            </userInfo>
+        </attribute>
+    </entity>
+    <entity name="L1A" representedClassName="L1A" syncable="YES">
+        <attribute name="b" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES" preserveAfterDeletion="YES" />
+        <attribute name="c" optional="YES" attributeType="String" preserveAfterDeletion="YES" storedInTruthFile="YES" spotlightIndexingEnabled="YES" allowsCloudEncryption="YES" versionHashModifier="q" />
+        <attribute name="d" optional="YES" attributeType="Integer 16" defaultValueString="0.0" minValueString="1.0" />
+        <attribute name="e" optional="YES" attributeType="Decimal" defaultValueString="0.10" />
+        <attribute name="f" optional="YES" attributeType="Decimal" defaultValueString="-.5" />
+        <attribute name="h" optional="YES" attributeType="Decimal" defaultValueString="123456789012345678901234567890" />
+        <attribute name="i" optional="YES" attributeType="Float" defaultValueString="3.14159265" />
+        <attribute name="j" optional="YES" attributeType="Boolean" defaultValueString="true" />
+    </entity>
+</model>

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25436" systemVersion="27A100" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
+    <entity name="GenA" representedClassName="Alpha" syncable="YES" codeGenerationType="class">
+        <attribute name="tInteger16" optional="YES" attributeType="Integer 16" />
+        <attribute name="tInteger32" optional="YES" attributeType="Integer 32" />
+        <attribute name="tInteger64" optional="YES" attributeType="Integer 64" />
+        <attribute name="tDecimal" optional="YES" attributeType="Decimal" />
+        <attribute name="tDouble" optional="YES" attributeType="Double" />
+        <attribute name="tFloat" optional="YES" attributeType="Float" />
+        <attribute name="tString" optional="YES" attributeType="String" />
+        <attribute name="tBoolean" optional="YES" attributeType="Boolean" />
+        <attribute name="tDate" optional="YES" attributeType="Date" />
+        <attribute name="tBinary" optional="YES" attributeType="Binary" />
+        <attribute name="tUUID" optional="YES" attributeType="UUID" />
+        <attribute name="tURI" optional="YES" attributeType="URI" />
+        <attribute name="tTransformable" optional="YES" attributeType="Transformable" />
+        <attribute name="sInteger16" optional="YES" attributeType="Integer 16" usesScalarValueType="YES" />
+        <attribute name="sInteger32" optional="YES" attributeType="Integer 32" usesScalarValueType="YES" />
+        <attribute name="sInteger64" optional="YES" attributeType="Integer 64" usesScalarValueType="YES" />
+        <attribute name="sDecimal" optional="YES" attributeType="Decimal" usesScalarValueType="YES" />
+        <attribute name="sDouble" optional="YES" attributeType="Double" usesScalarValueType="YES" />
+        <attribute name="sFloat" optional="YES" attributeType="Float" usesScalarValueType="YES" />
+        <attribute name="sString" optional="YES" attributeType="String" usesScalarValueType="YES" />
+        <attribute name="sBoolean" optional="YES" attributeType="Boolean" usesScalarValueType="YES" />
+        <attribute name="sDate" optional="YES" attributeType="Date" usesScalarValueType="YES" />
+        <attribute name="sBinary" optional="YES" attributeType="Binary" usesScalarValueType="YES" />
+        <attribute name="sUUID" optional="YES" attributeType="UUID" usesScalarValueType="YES" />
+        <attribute name="sURI" optional="YES" attributeType="URI" usesScalarValueType="YES" />
+        <attribute name="sTransformable" optional="YES" attributeType="Transformable" usesScalarValueType="YES" />
+        <attribute name="need" attributeType="String" />
+        <attribute name="tr2" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromData" customClassName="[String]" />
+        <relationship name="many" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="GenB" inverseName="a" inverseEntity="GenB" syncable="YES" />
+        <relationship name="ord" optional="YES" toMany="YES" ordered="YES" deletionRule="Nullify" destinationEntity="GenB" inverseName="a2" inverseEntity="GenB" syncable="YES" />
+        <relationship name="one" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="GenB" inverseName="a3" inverseEntity="GenB" syncable="YES" />
+    </entity>
+    <entity name="GenB" representedClassName="GenB" syncable="YES" codeGenerationType="category">
+        <relationship name="a" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="GenA" inverseName="many" inverseEntity="GenA" syncable="YES" />
+        <relationship name="a2" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="GenA" inverseName="ord" inverseEntity="GenA" syncable="YES" />
+        <relationship name="a3" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="GenA" inverseName="one" inverseEntity="GenA" syncable="YES" />
+    </entity>
+    <entity name="GenKid" representedClassName="GenKid" syncable="YES" parentEntity="GenA" codeGenerationType="class">
+        <attribute name="k" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="GenNone" representedClassName="GenNone" syncable="YES">
+        <attribute name="n" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="GenAbs" representedClassName="GenAbs" syncable="YES" codeGenerationType="class" isAbstract="YES">
+        <attribute name="id" optional="YES" attributeType="UUID" />
+    </entity>
+    <entity name="Gen2A" representedClassName="Gen2A" syncable="YES" codeGenerationType="class">
+        <attribute name="id" optional="YES" attributeType="UUID" />
+        <attribute name="opt" optional="YES" attributeType="Integer 16" usesScalarValueType="NO" />
+        <attribute name="reqI" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="NO" />
+        <attribute name="reqD" attributeType="Date" usesScalarValueType="NO" />
+        <attribute name="b" optional="YES" attributeType="Boolean" usesScalarValueType="NO" />
+        <attribute name="dbl" optional="YES" attributeType="Double" usesScalarValueType="NO" />
+        <attribute name="fl" optional="YES" attributeType="Float" usesScalarValueType="NO" />
+        <attribute name="i32" optional="YES" attributeType="Integer 32" usesScalarValueType="NO" />
+        <attribute name="Cap" optional="YES" attributeType="String" />
+        <attribute name="data" optional="YES" attributeType="Binary" />
+        <attribute name="tt" optional="YES" attributeType="Transformable" customClassName="Foo" />
+        <attribute name="u_x" optional="YES" attributeType="String" />
+        <relationship name="kids" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Gen2B" inverseName="a" inverseEntity="Gen2B" syncable="YES" />
+        <relationship name="nc" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Gen2NoCls" inverseName="x" inverseEntity="Gen2NoCls" syncable="YES" />
+        <relationship name="ncs" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Gen2NoCls" syncable="YES" />
+    </entity>
+    <entity name="Gen2B" representedClassName="Gen2B" syncable="YES" codeGenerationType="class">
+        <relationship name="a" maxCount="1" deletionRule="Nullify" destinationEntity="Gen2A" inverseName="kids" inverseEntity="Gen2A" syncable="YES" />
+    </entity>
+    <entity name="Gen2M" representedClassName="Mod.Thing" syncable="YES" codeGenerationType="class">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="Gen2M2" representedClassName=".Thing2" syncable="YES" codeGenerationType="class">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="Gen2NoCls" syncable="YES" codeGenerationType="class">
+        <attribute name="n" optional="YES" attributeType="String" />
+        <relationship name="x" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Gen2A" inverseName="nc" inverseEntity="Gen2A" syncable="YES" />
+    </entity>
+    <entity name="Gen2Empty" representedClassName="Gen2Empty" syncable="YES" codeGenerationType="class" />
+    <entity name="Gen2Sub" representedClassName="SubB" syncable="YES" parentEntity="Gen2B" codeGenerationType="class">
+        <attribute name="s" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="Gen2Trans" representedClassName="Tr" syncable="YES" codeGenerationType="class">
+        <attribute name="v" optional="YES" attributeType="String" transient="YES" />
+    </entity>
+</model>

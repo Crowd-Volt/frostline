@@ -9,6 +9,8 @@ it runs a one-shot Python step; for the end of life it execs back into the same 
 |---|---|---|---|
 | `launch-worker` | launch.py's `worker.py` | the start of the shader compiler's service, whose child it stays; when that ends too early, this starts it again (`shaderservice.go`) | none |
 | `supervise` | `frostline.py _supervise` loop (generic app) | one full loop iteration | steps: app-exit, boot, repair, repin, exec-idle, psave-control; exec back: stop, run.sh exit |
+| `launch` | `frostline_launch.py supervise` and `tree`, from their first line on: asks the namespace service for the process, then is `launch-wait` (`serviceclient.go`) | none | in place, with the same arguments, for all that is not a plain start: a refusal, a wait in line, a service that is not there |
+| `mount`, `view` | `frostline_mount.py` inside the account's namespace and `frostline_tree.py view`: one request each, not a wait | none | `mount`: in place, as above |
 | `launch-wait` | the wait of `frostline_launch.py supervise` and `tree`, the two stand-ins for the namespace service's processes | until the service has started the process | none |
 | `host-wait` | the wait of `frostline_tree.py host`, the device's supervisor | until the runner has made its mounts and closed that channel | none; one `admit` step for each caller of the headless listener, which decides in Python who it is |
 | `tree-wait` | the wait of `frostline_tree.py tree`, inside the device's namespaces | until the launch worker runs | none; one `handle-test` step for each request, as before |

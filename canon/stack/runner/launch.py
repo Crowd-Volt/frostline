@@ -2318,6 +2318,17 @@ def resident_worker_path(plan, home=None):
     return str(binary) if binary.is_file() else None
 
 
+def service_client(path):
+    """PATH, the kit's Go helper, when its bytes are the kit's: it asks the namespace service for this launch's processes and mounts without
+    a Python for each (resident-worker/serviceclient.go). None for a kit without it, or with one that is not what the kit was made with."""
+    import frostline_resident
+    try:
+        os.close(frostline_resident.verified_fd(path))
+    except OSError:
+        return None
+    return str(path)
+
+
 def child_env_to_file(argv, folder):
     """lane net-replay r2 (REVIEW-1285 pre-existing 2): argv with every --child-env=FROSTLINE_CHILD_ENV_<NAME>=V moved into
     FOLDER/child-env.json (mode 0600 whatever the umask, never over an existing file or link) and one --child-env-file PATH in
@@ -2403,6 +2414,10 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         stable_view_key = launch_stable_view_key(FL_STATE, Path(tree['path']), tree['receipt_sha256'],
                                                  base_receipt, additions_sha, view.LS_VIEW_RULES)
     tree_helper = ['/usr/bin/python3', '-B', str(tools / 'frostline_tree.py')]
+    LAUNCHER = str(FL_HOME / 'stack/tools/frostline_launch.py')
+    # the service's clients of this launch: the kit's Go helper, or the Python that it stands for
+    helper = service_client(tools / 'frostline-resident') if getattr(args, 'dev_overlay_source', None) is None else None
+    client, launcher = ([helper], [helper, 'launch']) if helper else (tree_helper, [LAUNCHER])
     # systemd expands dollar expressions in ExecStart arguments unless escaped.
     host_args = [str(path).replace('$', '$$') for path in (FL_STATE, prefix)] + [stable_view_key]
     host_args.append(held_store(FL_STATE, argv) or '-')   # DEVICE/APP: plain names (frostline_mount.SHOWN_NAME checks them)
@@ -2414,8 +2429,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
               {'FROSTLINE_RUNTIME_TRANSFER': str(d['runtime-transfer']['path'])}),
            'FROSTLINE_PROVIDER_HEAD': (FL_HOME / 'frostline/PROVIDER-HEAD').read_text().strip(),
            'FROSTLINE_OVERLAY_VERSION': recipe['kit'].get('frostline_overlay_version', recipe['kit']['recipe_content_sha256']),
-           'FROSTLINE_VIEW_CHANNEL': '1', 'FROSTLINE_VIEW_MOUNT': json.dumps(tree_helper + ['view', 'mount']),
-           'FROSTLINE_VIEW_UMOUNT': json.dumps(tree_helper + ['view', 'umount'])}
+           'FROSTLINE_VIEW_CHANNEL': '1', 'FROSTLINE_VIEW_MOUNT': json.dumps(client + ['view', 'mount']),
+           'FROSTLINE_VIEW_UMOUNT': json.dumps(client + ['view', 'umount'])}
     plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
             'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha},
             'ksm': ksm_plan(set(getattr(args, 'variant', None).split('+')) if getattr(args, 'variant', None) else set())}   # lab 5 r33
@@ -2439,7 +2454,6 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         uenv['XDG_RUNTIME_DIR'] = '/run/user/%d' % os.getuid()   # no login session
     # The whole launch tree (worker, runner, app, DNS front, MSL service) runs in the namespace service's tree mount namespace:
     # the unit's first process asks the service to `supervise`, and its child asks for the `tree`.
-    LAUNCHER = str(FL_HOME / 'stack/tools/frostline_launch.py')
     bg = []
     if os.environ.get('FROSTLINE_BACKGROUND_BUILD') == '1':   # canon4.16: the background shared-cache build yields to the user's apps
         bg = ['--property=CPUWeight=idle']   # MemoryHigh measured worse (build +8%, the shared runtime pages it charged were reclaimed)
@@ -2463,14 +2477,14 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     queue = int(queue) if queue.isdigit() and 0 < int(queue) <= 1800 else 0
     label = os.environ.get('FROSTLINE_DEVICE', '')   # a plain name, as the service wants it, or none
     label = ['--device', label] if label[:1].isalnum() and len(label) <= 64 and all(c.isalnum() or c in '._-' for c in label) else []
-    unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
+    unit_start = [*launcher, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
                   '--stderr', str(ctl / 'worker.stderr'), *label,   # a team box: the core's memory figure (frostline_launch supervise)
                   *(['--reserve', os.environ['FROSTLINE_ADMIT_RESERVE']] if os.environ.get('FROSTLINE_ADMIT_RESERVE') else []),
                   *(['--queue', str(queue)] if queue else []),
                   '--grant', json.dumps(grant, separators=(',', ':')).replace('$', '$$'), '--']
     # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its
     # arguments and its environment
-    unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree']
+    unit_cmd = (unit_start + host_args + [*launcher, 'tree']
                 + (['--own-localhost'] if FC.own_localhost((getattr(args, 'variant', None) or '').split('+')) else [])
                 + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
                 + ['--', worker_script, *worker_args])

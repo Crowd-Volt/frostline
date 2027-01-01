@@ -125,17 +125,16 @@ class Models(support.Case):
         tools = self.kit()
         self.compiler = self.stand_in(tools / 'bin/fl-ibtool', '''
 import os, shutil
+assert sys.argv[sys.argv.index("--module") + 1] == "App" if "--module" in sys.argv else True
 os.makedirs(sys.argv[-1])
 shutil.copy(os.path.join(sys.argv[-2], "M.xcdatamodel/contents"), os.path.join(sys.argv[-1], "M.mom"))''')
         self.front = tools / 'swb/bin/momc'
 
-    def test_a_class_of_the_apps_own_module_gets_its_name(self):
-        text = '<model><entity name="Note" representedClassName=".Note"/></model>'
+    def test_the_compiler_gets_the_module_and_the_model_of_the_person(self):
+        text = '<model><entity name="Note" representedClassName=".Note"/></model>'      # a class of the app's own module: the compiler writes its name out
         self.file('M.xcdatamodeld/M.xcdatamodel/contents', text)
         self.run_tool(self.front, '--module', 'App', self.dir / 'M.xcdatamodeld', str(self.dir / 'out') + '/')
-        self.assertIn('representedClassName="App.Note"', (self.dir / 'out/M.momd/M.mom').read_text())
-        self.assertEqual((self.dir / 'M.xcdatamodeld/M.xcdatamodel/contents').read_text(), text)
-        # What is said of the copy with that name is said of the file that the person has.
+        self.assertEqual((self.dir / 'out/M.momd/M.mom').read_text(), text)
         for word, code in (('warning', 0), ('error', 1)):
             self.stand_in(self.compiler, 'import os; print(sys.argv[-2] + "/M.xcdatamodel:Note: %s: no attributes"); os.makedirs(sys.argv[-1]); sys.exit(%d)' % (word, code))
             done = self.run_tool(self.front, '--module', 'App', self.dir / 'M.xcdatamodeld', str(self.dir / 'out') + '/', code=code)
@@ -218,10 +217,13 @@ class Classes(support.Case):
         person = self.files['Person+CoreDataProperties.h']
         for line in ('@property (nonatomic) double score;', '@property (nonatomic) NSTimeInterval seen;', '@property (nullable, nonatomic, copy) NSNumber *weight;',
                      '@property (nullable, nonatomic, retain) NSObject *place;', '@property (nullable, nonatomic, retain) NSManagedObject *thing;', '@property (nullable, readonly, nonatomic, copy) NSString *shown;', '@property (readonly, nonatomic) int32_t months;',
-                     '@property (nullable, nonatomic, copy) NSDictionary<NSString *, id> *home;', '@property (nullable, nonatomic, copy) NSDate *born;', '@class Animal;\n@class Look;\n\nNS_ASSUME',
-                     '+ (NSFetchRequest<Person *> *)fetchRequest NS_SWIFT_NAME(fetchRequest());'):
+                     '@property (nullable, nonatomic, copy) NSDictionary <NSString *, id> *home;', '@property (nullable, nonatomic, copy) NSDate *born;', '#import "Person+CoreDataClass.h"\n\nNS_ASSUME',
+                     '+ (NSFetchRequest<Person *> *)fetchRequest;'):
             self.assertIn(line, person)
         self.assertNotIn('old', person)
+        self.assertIn('+ (NSFetchRequest<Child *> *)fetchRequest NS_SWIFT_NAME(fetchRequest());', self.files['Child+CoreDataProperties.h'], 'for Swift only where no other class inherits it')
+        self.assertIn('\n@class Animal, Look, NSObject;\n', self.files['Person+CoreDataClass.h'])
+        self.assertNotIn('@class', self.files['Child+CoreDataClass.h'])
         properties, accessors = person.split('@interface Person (CoreDataGeneratedAccessors)')
         self.assertNotIn('addPets', properties, 'the compiler would miss its implementation')
         self.assertIn('- (void)addPetsObject:(Animal *)value;', accessors)
@@ -230,6 +232,23 @@ class Classes(support.Case):
         self.generate(' sourceLanguage="Objective-C"')
         self.assertIn('#import "Person+CoreDataClass.h"\n#import "Animal+CoreDataProperties.h"\n#import "Child+CoreDataClass.h"\n', self.files['M+CoreDataModel.h'])
         self.assertIn('#import "M+CoreDataModel.h"', self.files['M+CoreDataModel.m'])
+
+    def test_an_entity_without_a_class_gets_none(self):
+        """Xcode writes no class for it, also when the editor says that it should, and where others lead to it stands the general one"""
+        self.file('N.xcdatamodel/contents', '<model><entity name="Note" representedClassName="Note" codeGenerationType="class"><relationship name="tags" toMany="YES" destinationEntity="Tag"/></entity>'
+                  '<entity name="Tag" codeGenerationType="class"/><entity name="Mark" representedClassName="" codeGenerationType="class"/></model>')
+        self.run_tool(sys.executable, self.kit() / 'swb/bin/momc', '--action', 'generate', self.dir / 'N.xcdatamodel', self.dir / 'made')
+        self.assertEqual(sorted(one.name for one in (self.dir / 'made').iterdir()), ['N+CoreDataModel.swift', 'Note+CoreDataClass.swift', 'Note+CoreDataProperties.swift'])
+        self.assertIn('func addToTags(_ value: NSManagedObject)', (self.dir / 'made/Note+CoreDataProperties.swift').read_text())
+        self.assertIn('public typealias NFoundationFrameworkSet = NSSet\n', (self.dir / 'made/N+CoreDataModel.swift').read_text())
+
+    def test_classes_of_another_module(self):
+        self.file('N.xcdatamodel/contents', '<model><entity name="Note" representedClassName="Note" codeGenerationType="category"><attribute name="look" attributeType="Transformable" customClassName="Shapes.Look"/>'
+                  '<attribute name="own" attributeType="Transformable" customClassName=".Mark"/><relationship name="tag" destinationEntity="Tag"/></entity><entity name="Tag" representedClassName="Labels.Tag"/></model>')
+        self.run_tool(sys.executable, self.kit() / 'swb/bin/momc', '--action', 'generate', self.dir / 'N.xcdatamodel', self.dir / 'made')
+        note = (self.dir / 'made/Note+CoreDataProperties.swift').read_text()
+        for line in ('\nimport Labels\nimport Shapes\n', 'var look: Look?\n', 'var own: Mark?\n', 'var tag: Tag?\n'):
+            self.assertIn(line, note)
 
     def test_a_class_whose_name_is_none(self):
         for name in ('sub/Made', '2nd', 'App.'):

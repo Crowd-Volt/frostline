@@ -18,7 +18,7 @@ func logf(format string, args ...any) {
 }
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold|msl-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV... | launch-wait SOCKET | host-wait CHILD LISTENER TREE FOLDER NAME SCRIPT | tree-wait WORKER CHANNEL SCRIPT | ns-hold | clock-hold PAGE_FD CONTROL_FD LOCK_FD NOTE_DIR")
+	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold|msl-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV... | launch supervise|tree ARGS... | mount ARGS... | view ARGS... | launch-wait SOCKET | host-wait CHILD LISTENER TREE FOLDER NAME SCRIPT | tree-wait WORKER CHANNEL SCRIPT | ns-hold | clock-hold PAGE_FD CONTROL_FD LOCK_FD NOTE_DIR")
 	return 2
 }
 
@@ -77,13 +77,18 @@ func init() {
 			signal.Notify(earlySig, syscall.SIGINT)
 			signal.Notify(termSig, syscall.SIGTERM)
 		case "launch-wait":
-			signal.Notify(stopSig, launchStops...)
-			if woken != 0 {
-				stopSig <- woken // the one that ended its rest
-			}
+			listenForStops()
 		case "host-wait", "tree-wait":
 			interrupted = defaultStops()
 		}
+	}
+}
+
+// listenForStops: from here on a stop signal is a message to the service.
+func listenForStops() {
+	signal.Notify(stopSig, launchStops...)
+	if woken != 0 {
+		stopSig <- woken // the one that ended its rest
 	}
 }
 
@@ -115,6 +120,12 @@ func main() {
 			Files: map[string]*flFile{}, clock: wall}
 		f.sync(true)
 		os.Exit(0)
+	case "launch":
+		os.Exit(launchMain(os.Args[2:]))
+	case "mount":
+		os.Exit(mountMain(os.Args[2:]))
+	case "view":
+		os.Exit(viewMain(os.Args[2:]))
 	case "launch-wait":
 		os.Exit(launchWaitMain(os.Args[2:]))
 	case "host-wait":

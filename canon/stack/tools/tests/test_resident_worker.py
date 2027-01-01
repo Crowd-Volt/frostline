@@ -43,24 +43,27 @@ import session_store_fake as SSF  # noqa: E402
 _BIN = {}
 
 
-def worker_binary():
-    """The worker built for this host (cached per test process), with its pin beside it; None without Go."""
-    if 'path' in _BIN:
-        return _BIN['path']
-    _BIN['path'] = None
+def worker_binary(**names: str):
+    """The worker built for this host (cached per test process), with its pin beside it; None without Go. NAMES: variables of its main package
+    that a test's build has another value for."""
+    key = tuple(sorted(names.items()))
+    if key in _BIN:
+        return _BIN[key]
+    _BIN[key] = None
     if shutil.which('go') is None:
         return None
     d = Path(scratch_dir(prefix='fl-resident-bin-'))
     out = d / FR.NAME
     env = dict(os.environ, GOTOOLCHAIN='local', CGO_ENABLED='0', GOFLAGS='-mod=mod', GOPROXY='off', GOCACHE=str(d / 'cache'))
-    entry = ['-ldflags=-E main.restEntry'] if platform.machine() == 'aarch64' else []   # as build.sh: a wait begins before the runtime
-    p = subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', *entry, '-o', str(out), '.'], cwd=WORKER_SRC, env=env,
+    flags = ['-E main.restEntry'] if platform.machine() == 'aarch64' else []   # as build.sh: a wait begins before the runtime
+    flags += [f'-X main.{name}={value}' for name, value in key]
+    p = subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=' + ' '.join(flags), '-o', str(out), '.'], cwd=WORKER_SRC, env=env,
                        capture_output=True, text=True, timeout=300)
     if p.returncode:
         raise AssertionError('go build failed: ' + p.stderr[-2000:])
     shutil.rmtree(d / 'cache', ignore_errors=True)
     Path(str(out) + '.sha256').write_text(hashlib.sha256(out.read_bytes()).hexdigest() + '\n')
-    _BIN['path'] = out
+    _BIN[key] = out
     return out
 
 
