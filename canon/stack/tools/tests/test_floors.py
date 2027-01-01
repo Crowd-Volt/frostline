@@ -44,6 +44,7 @@ class Floors(unittest.TestCase):
             row = H.kernel_limits_check(root)
             self.assertEqual(row['status'], 'warn')
             self.assertIn('sudo sysctl -w vm.max_map_count=1048576', row['fix'])
+            self.assertTrue(row['fix'].startswith('on the machine that runs this container: '))   # the test's files are not root's
 
     def test_an_8_gib_machine_passes_with_a_warning_and_a_12_gib_machine_without(self):
         # MemTotal of machines sold as 8, 12 and 16 GiB (about 3 % goes to the kernel and firmware), in MiB

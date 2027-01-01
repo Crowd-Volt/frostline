@@ -2256,7 +2256,8 @@ def leases_off() -> None:
             LEASES.write_text("0\n")
     if leases_on():
         die(
-            f"{LEASES} is not 0 and could not be set: an account could lease the store's files through its view, so none is made"
+            f"{LEASES} is not 0 and could not be set: an account could lease the store's files through its view, so none is made. In a"
+            " container, run this on the machine that runs it: sudo sysctl -w fs.leases-enable=0"
         )
 
 

@@ -55,13 +55,20 @@ else:
     print(values.get(sys.argv[2], 0))
 """)
         fake.chmod(0o755)
+        owner = (
+            root / "owner"
+        )  # whose file a setting is: `owners` has the uid, and no file there is root's own machine
+        owner.write_text(
+            '#!/bin/sh\ncat "$(dirname "$0")/owners" 2>/dev/null || echo 0\n'
+        )
+        owner.chmod(0o755)
         self.calls = root / "calls.log"
         self.root = root
         self.env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}")
 
     def install(self) -> subprocess.CompletedProcess[str]:
         script = (
-            'ok() { :; }\nwarn() { printf "%s\\n" "$*"; }\n'
+            'ok() { :; }\nwarn() { printf "%s\\n" "$*"; }\nbad() { printf "FAIL %s\\n" "$*"; }\n'
             'doit() { shift; echo DOIT; "$@" || exit 1; }\n'
             + block()
             .replace("/etc/sysctl.d/60-frostline.conf", str(self.conf))
@@ -73,6 +80,8 @@ else:
                 "SYSCTL_CONF=/etc/sysctl.conf",
                 "SYSCTL_CONF=%s" % (self.root / "sysctl.conf"),
             )
+            .replace("PROC_SYS=/proc/sys", f"PROC_SYS={self.root / 'proc-sys'}")
+            .replace("stat -c %u --", f"{self.root / 'owner'}")
         )
         return subprocess.run(
             ["bash", "-c", script],
@@ -119,6 +128,36 @@ else:
         self.assertNotIn("DOIT", rerun.stdout)
         self.assertEqual(self.conf.stat().st_ino, before)
         self.assertEqual(self.conf.read_text(), conf)
+
+    def test_settings_of_the_machine_around_a_container_are_named_with_the_command(
+        self,
+    ) -> None:
+        (self.root / "owners").write_text("65534\n")
+        self.live.write_text(
+            json.dumps(
+                dict(
+                    self.floors,
+                    **{"fs.inotify.max_user_instances": 128, "fs.leases-enable": 1},
+                )
+            )
+        )
+        out = self.install().stdout
+        self.assertIn("FAIL host settings", out)
+        self.assertIn(
+            f"printf '%s\\n' fs.inotify.max_user_instances=8192 fs.leases-enable=0 | sudo tee {self.conf}",
+            out,
+        )
+
+    def test_a_container_whose_machine_is_set_up_goes_on(self) -> None:
+        (self.root / "owners").write_text("65534\n")
+        self.live.write_text(json.dumps(dict(self.floors, **{"fs.leases-enable": 0})))
+        self.assertNotIn("FAIL", self.install().stdout)
+
+    def test_an_ordinary_machine_is_not_asked(self) -> None:
+        self.live.write_text(json.dumps({"fs.leases-enable": 1}))
+        out = self.install()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("FAIL", out.stdout)
 
     def test_a_higher_value_in_force_is_kept(self) -> None:
         self.live.write_text(json.dumps({"fs.inotify.max_user_watches": 524288}))

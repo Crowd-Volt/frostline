@@ -74,7 +74,8 @@ admin raises the container's memory limit, raise `MemoryMax` and `MemoryHigh` by
 ## A container (incus, LXD)
 
 The container's own limits come first. The walls a container hits are in public issue #3. The host sets
-`fs.inotify.max_user_instances` and `fs.leases-enable`. ZFS is a local file system for the view cache (`LOCAL_FS` in
+`fs.inotify.max_user_instances` and `fs.leases-enable`: when one is missing, the installer stops before it downloads anything and prints
+the command for the host. ZFS is a local file system for the view cache (`LOCAL_FS` in
 `runtime/ui-runtime-inputs/verdicts.py`), and a dataset is known by its own id there, so what was built and checked is still valid after a
 restart of the container or the host.
 
