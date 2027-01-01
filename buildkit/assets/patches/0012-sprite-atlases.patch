@@ -1,0 +1,159 @@
+accord: a picture in a sprite atlas has the name that Xcode gives it.
+
+The atlas's own name stands in front only where the atlas asks for a namespace. Device, appearance and direction count in an atlas as beside it. Of two
+images with one name the second is left out and told.
+
+diff --git a/src/catalog.rs b/src/catalog.rs
+index f8648c8..700414b 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -193,6 +193,8 @@ pub struct AssetCatalog {
+     /// App icon sets shadowed by an `.icon` document of the same name.
+     pub skipped_app_icons: Vec<String>,
+     pub app_icon_sets: Vec<AppIconSet>,
++    /// The names of the images so far
++    images: HashSet<String>,
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -260,6 +262,7 @@ impl AssetCatalog {
+             locales_used: HashSet::new(),
+             force_bgra,
+             loose_jpegs: Vec::new(),
++            images: HashSet::new(),
+             jpeg_in_car,
+             target_devices: Vec::new(),
+             include_all_app_icons: false,
+@@ -342,7 +345,7 @@ impl AssetCatalog {
+                 "colorset" => self.parse_colorset(&item, renditions, facets, namespace)?,
+                 "dataset" => self.parse_dataset(&item, renditions, facets, namespace)?,
+                 "symbolset" => self.parse_symbolset(&item, renditions, facets, namespace)?,
+-                "spriteatlas" => self.parse_spriteatlas(&item, renditions, facets)?,
++                "spriteatlas" => self.parse_spriteatlas(&item, renditions, facets, namespace)?,
+                 "imagestack" => self.parse_imagestack(&item, renditions, facets)?,
+                 kind if NOT_MADE.contains(&kind) => {
+                     eprintln!("accord: warning: {}: a .{kind} is not supported here yet: it is not in the app", item.display());
+@@ -699,6 +702,11 @@ impl AssetCatalog {
+             set.iter_mut().filter(|r| r.direction != car::DIRECTION_DEFAULT).for_each(|r| r.flippable = true);
+         }
+         if count_before < renditions.len() {
++            if !self.images.insert(facet_name.clone()) {
++                renditions.truncate(count_before);
++                eprintln!("accord: warning: {}: another image is called {facet_name}: this one is not in the app", item.display());
++                return Ok(());
++            }
+             facets.insert(
+                 facet_name,
+                 Facet {
+@@ -1335,81 +1343,31 @@ impl AssetCatalog {
+         Ok(())
+     }
+ 
++    /// The pictures of an atlas are named as any other image: after the folders, and after the atlas only where it
++    /// asks for a namespace of its own.
+     fn parse_spriteatlas(
+         &mut self,
+         item: &Path,
+         renditions: &mut Vec<Rendition>,
+         facets: &mut IndexMap<String, Facet>,
++        namespace: &str,
+     ) -> Result<()> {
+-        let atlas_name = item.file_stem().unwrap_or_default().to_string_lossy().to_string();
++        let atlas_name = format!("{namespace}{}", item.file_stem().unwrap_or_default().to_string_lossy());
+         let atlas_ident = self.get_identifier(&atlas_name);
+-        facets.insert(
+-            atlas_name.clone(),
+-            Facet {
+-                element: car::ELEMENT_PACKED,
+-                part: None,
+-                identifier: atlas_ident,
+-            },
+-        );
+-        let mut entries: Vec<PathBuf> = match fs::read_dir(item) {
+-            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+-            Err(_) => return Ok(()),
+-        };
+-        entries.sort();
+-        for sprite_item in entries {
+-            if sprite_item.extension().and_then(|s| s.to_str()) != Some("imageset") {
+-                continue;
+-            }
+-            let sprite_name =
+-                sprite_item.file_stem().unwrap_or_default().to_string_lossy().to_string();
+-            let full = format!("{atlas_name}/{sprite_name}");
+-            let sprite_ident = self.get_identifier(&full);
+-            let contents_path = sprite_item.join("Contents.json");
+-            if !contents_path.exists() {
+-                continue;
+-            }
+-            let contents = read_json(&contents_path)?;
+-            if let Some(arr) = contents.get("images").and_then(|v| v.as_array()) {
+-                for img_info in arr {
+-                    let Some(filename) = img_info.get("filename").and_then(|v| v.as_str())
+-                    else {
+-                        continue;
+-                    };
+-                    let img_path = entry_path(&sprite_item, filename);
+-                    if !img_path.exists() {
+-                        continue;
+-                    }
+-                    let scale = parse_scale(img_info);
+-                    let img = load_image_as_bgra(&img_path, self.force_bgra)?;
+-                    renditions.push(Rendition {
+-                        name: filename.to_string(),
+-                        identifier: sprite_ident,
+-                        element: car::ELEMENT_UNIVERSAL,
+-                        part: car::PART_REGULAR,
+-                        scale: scale as u16,
+-                        width: img.width,
+-                        height: img.height,
+-                        colorspace_id: car::colorspace_for_pixel_format(&img.pixel_format),
+-                        pixel_data: img.pixel_data,
+-                        pixel_format: img.pixel_format,
+-                        wide_gamut: img.wide_gamut,
+-                        source_opaque: img.opaque,
+-                        layout: car::LAYOUT_ONE_PART_SCALE,
+-                        sprite_atlas_id: atlas_ident,
+-                        min_deploy: self.min_deploy.clone(),
+-                        platform: self.platform.clone(),
+-                        ..Rendition::default()
+-                    });
++        // A picture with the name of its atlas keeps the name.
++        facets.entry(atlas_name.clone()).or_insert(Facet { element: car::ELEMENT_PACKED, part: None, identifier: atlas_ident });
++        let asks = read_json(&item.join("Contents.json")).is_ok_and(|it| it.pointer("/properties/provides-namespace") == Some(&Value::Bool(true)));
++        let inside = if asks { format!("{atlas_name}/") } else { namespace.to_string() };
++        let mut sets: Vec<PathBuf> = fs::read_dir(item)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
++        sets.sort();
++        for set in sets.iter().filter(|set| set.extension().is_some_and(|it| it == "imageset")) {
++            let before = renditions.len();
++            self.parse_imageset(set, renditions, facets, &inside)?;
++            for made in &mut renditions[before..] {
++                if made.csi_override.is_none() {
++                    made.sprite_atlas_id = atlas_ident;
+                 }
+             }
+-            facets.insert(
+-                full,
+-                Facet {
+-                    element: car::ELEMENT_UNIVERSAL,
+-                    part: Some(car::PART_REGULAR),
+-                    identifier: sprite_ident,
+-                },
+-            );
+         }
+         Ok(())
+     }
+diff --git a/src/compiler.rs b/src/compiler.rs
+index c575cb7..03ca0dd 100644
+--- a/src/compiler.rs
++++ b/src/compiler.rs
+@@ -184,7 +184,8 @@ fn catalog_document(
+         }
+     }
+     for (atlas_id, mut sprite_names) in atlas_sprites {
+-        sprite_names.sort();
++        // Without a look at capital letters, as Xcode
++        sprite_names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
+         doc.renditions.push(car::Rendition {
+             name: "CoreStructuredImage".to_string(),
+             identifier: atlas_id,
