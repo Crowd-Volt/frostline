@@ -130,9 +130,11 @@ class Catalog(unittest.TestCase):
             compile_loc(loc)
 
     def test_reject_unimplemented_shapes_with_key_and_variation(self):
-        for loc, kind in [({'variations': {'device': {'iphone': {'variations': {'width': {}}}}}}, 'device.iphone'),
-                          ({'variations': {'width': {'20': plural(other='%lld')}}}, 'width.20'),
+        for loc, kind in [(device(iphone={'variations': {'season': {'spring': unit('a')}}}), 'device.iphone.season'),
                           ({'variations': {'season': {}}}, 'season'),
+                          (width(wide=unit('a')), 'width.wide'),
+                          (device(iphone={}), 'device.iphone'),
+                          ({'variations': {**width(**{'20': unit('a')})['variations'], **device(ipad=unit('b'))['variations']}}, 'variations, width, device'),
                           (dict(substitutions={}), 'substitutions')]:
             with self.subTest(loc=loc), self.assertRaisesRegex(ValueError, 'toy.*' + kind): compile_loc(loc)
 
@@ -302,6 +304,9 @@ def rule(kind, place=1, **texts):
 def device(**values): return {'variations': {'device': values}}
 
 
+def width(**values): return {'variations': {'width': values}}
+
+
 def parts(value, **subs):
     return {**unit(value), 'substitutions': {name: dict(argNum=number, formatSpecifier=form, **plural(one='%arg one', other='%arg ' + name)) for name, (number, form) in subs.items()}}
 
@@ -419,6 +424,124 @@ class AsXcode(unittest.TestCase):
             with contextlib.redirect_stderr(said): self.assertEqual(m['main'](['compile', '--output-directory', folder + '/out', *files]), 1)
             self.assertEqual(said.getvalue().splitlines(), [f"{file}: error: {m['NO_NUMBER']} ({language}: people)" for file in files for language in ('en', 'ko')])
             self.assertFalse(Path(folder, 'out').exists())
+
+
+class TextsInTexts(unittest.TestCase):
+    """Devices, widths and parts in each other. Each answer is the one of Xcode 27.2, but for those that say so."""
+    TYPES = dict(iphone='u', ipad='lld', ipod='x', applewatch='f', appletv='hd', applevision='hhd', mac='llu', other='d')
+
+    def made(self, loc, key='k', **more):
+        warned = []
+        return *m['entries']({'sourceLanguage': 'en', 'strings': {key: {'localizations': {'en': loc}}, **more}}, warned.append)['en'], warned
+
+    def refused(self, loc, **more):
+        with self.assertRaises(m['Refused']) as caught: self.made(loc, **more)
+        return caught.exception.lines
+
+    def german(self, en, de):
+        warned = []
+        return m['entries']({'sourceLanguage': 'en', 'strings': {'k': {'localizations': {'en': en, 'de': de}}}}, warned.append)['de'][1], warned
+
+    def test_which_device_of_the_source_language_says_the_number(self):
+        for wanted, order in dict(iphone='iphone other ipad ipod applewatch appletv applevision mac', ipad='ipad iphone other ipod applewatch appletv applevision mac',
+                                  ipod='ipod iphone other ipad applewatch appletv applevision mac', applewatch='applewatch other iphone ipad ipod appletv applevision mac',
+                                  appletv='appletv other iphone ipad ipod applewatch applevision mac', applevision='applevision ipad other iphone ipod applewatch appletv mac',
+                                  mac='mac ipad other iphone ipod applewatch appletv applevision', none='other iphone ipad ipod applewatch appletv applevision mac').items():
+            order = order.split()
+            while order:
+                source = device(**{name: unit('%' + self.TYPES[name]) for name in order})
+                with self.subTest(wanted=wanted, order=order):
+                    made, warned = self.german(source, WITHOUT if wanted == 'none' else device(**{wanted: WITHOUT}))
+                    found = made['k'] if wanted == 'none' else made['k']['NSStringDeviceSpecificRuleType'][wanted]
+                    self.assertEqual((found['value']['NSStringFormatValueTypeKey'], warned), (self.TYPES[order[0]], []))
+                order.pop(0)
+
+    def test_which_width_of_the_source_language_says_the_number(self):
+        source = width(**{'9': unit('%@: %d'), '10': unit('%u files'), '20': unit('%lld files')})
+        made, _ = self.german(source, width(**{name: WITHOUT for name in ('5', '9', '15', '20', '25')}))
+        self.assertEqual({name: (entry['NSStringLocalizedFormatKey'], entry['value']['NSStringFormatValueTypeKey']) for name, entry in made.items() if name != 'k'},
+                         {'k|==|width.5': ('%2$#@value@', 'd'), 'k|==|width.9': ('%2$#@value@', 'd'), 'k|==|width.15': ('%#@value@', 'u'),
+                          'k|==|width.20': ('%#@value@', 'lld'), 'k|==|width.25': ('%#@value@', 'lld')})
+
+    def test_the_source_language_decides_what_the_forms_leave_open(self):
+        for en, one, other, want in [
+                ('%@ has %d files', '%d file', '%lld files', rule('d', one='%d file', other='%lld files')),
+                ('%u files', '%@ %d', '%@ %lld', rule('u', 2, one='%1$@ %2$d', other='%1$@ %2$lld')),
+                ('%@ %@ %u', '%d', '%@ %lld', rule('u', 3, one='%1$d', other='%1$@ %2$lld')),
+                ('%@ %@ %d %d', '%@ %d %lld', 'files', rule('d', 2, one='%1$@ %2$d %3$lld', other='files')),
+                ('%@ %u', '%d %d', 'files', rule('d', 2, one='%1$d %2$d', other='files')),
+                ('%@ %d %d', 'a file', 'files', rule('d', one='a file', other='files')),
+                ('%@ %d', '%d', 'files', rule('d', one='%d', other='files'))]:
+            with self.subTest(en=en, one=one): self.assertEqual(self.german(unit(en), plural(one=one, other=other)), ({'k': want}, []))
+        made, warned = self.german(unit('%@ %d %lld'), plural(one='%@ %d %d', other='files'))
+        self.assertEqual((made['k'], warned), (rule('d', 2, one='%1$@ %2$d %3$d', other='files'), [m['TWO_PLACES'].format('d') + ' (de: k)']))
+
+    def test_a_rule_in_a_width_is_an_entry_of_its_own(self):
+        files = plural(one='%d a', other='%d as')
+        self.assertEqual(self.made(width(**{'20': files, '40': unit('ab')})),
+                         ({}, {'k': {'NSStringVariableWidthRuleType': {'20': 'k|==|width.20', '40': 'ab'}}, 'k|==|width.20': rule('d', one='%d a', other='%d as')}, []))
+        self.assertEqual(self.made(width(**{'20': device(iphone=unit('p'), other=unit('x')), '40': unit('ab')})),
+                         ({'k': 'x'}, {'k': {'NSStringVariableWidthRuleType': {'20': 'k|==|width.20', '40': 'ab'}}, 'k|==|width.20': {'NSStringDeviceSpecificRuleType': {'iphone': 'p'}}}, []))
+        self.assertEqual(self.made(device(iphone=width(**{'20': files, '40': unit('ab %d')}), other=unit('X %d'))),
+                         ({'k': 'X %d'}, {'k': {'NSStringDeviceSpecificRuleType': {'iphone': {'NSStringVariableWidthRuleType': {'20': 'k|==|device.iphone.width.20', '40': 'ab %d'}}}},
+                                          'k|==|device.iphone.width.20': rule('d', one='%d a', other='%d as')}, []))
+
+    def test_the_name_of_such_an_entry_is_free(self):
+        taken, new = ({'localizations': {'en': {'stringUnit': {'state': state, 'value': 'taken'}}}} for state in ('translated', 'new'))
+        rule_in_width = width(**{'20': device(iphone=unit('a'))})
+        self.assertIn('k|==|width.20_3', self.made(rule_in_width, **{'k|==|width.20': taken, 'k|==|width.20_2': taken})[1])
+        self.assertIn('k|==|width.20', self.made(rule_in_width, **{'k|==|width.20': new})[1])              # that one is in no table
+        self.assertIn('k|==|width.20_2', self.made(rule_in_width, **{'k|==|width.20': {'extractionState': 'manual'}})[1])
+
+    def test_where_nobody_wrote_a_text(self):
+        nothing = {'variations': {}}
+        for loc, want, at in [
+                (device(iphone=nothing, other=unit('X')), ({'k': 'X'}, {'k': {'NSStringDeviceSpecificRuleType': {}}}), 'device.iphone'),
+                (device(iphone=unit('P'), other=nothing), ({}, {'k': {'NSStringDeviceSpecificRuleType': {'iphone': 'P'}}}), 'device.other'),
+                (device(iphone={'variations': {'plural': {}}}, ipad=unit('%d')), ({}, {'k': {'NSStringDeviceSpecificRuleType': {'ipad': '%d'}}}), 'device.iphone'),
+                (width(**{'20': nothing, '40': unit('a')}), ({}, {'k': {'NSStringVariableWidthRuleType': {'40': 'a'}}}), 'width.20')]:
+            with self.subTest(loc=loc): self.assertEqual(self.made(loc), (*want, [f"{m['EMPTY']} (en: k|==|{at})"]))
+        self.assertEqual(self.german(device(iphone={'variations': {'plural': {}}}, ipad=unit('%d files')), WITHOUT)[0]['k']['value']['NSStringFormatValueTypeKey'], 'd')
+        for loc in (nothing, width(), plural(), device(iphone=nothing, ipad={'variations': {'plural': {}}})): self.assertEqual(self.made(loc), ({}, {}, []))
+
+    def test_a_plain_text_beside_its_variations_does_not_count(self):
+        self.assertEqual(self.made({**unit('both %d'), **plural(one='%d', other='%d')}), ({}, {'k': rule('d', one='%d', other='%d')}, []))
+        self.assertEqual(self.made({**unit('plain'), **device(iphone=unit('P'), other=unit('X'))}), ({'k': 'X'}, {'k': {'NSStringDeviceSpecificRuleType': {'iphone': 'P'}}}, []))
+
+    def test_variations_that_xcode_refuses(self):
+        one, two = device(other=unit('x')), width(**{'20': unit('x')})
+        for loc, want in [
+                (device(iphone=device(ipad=unit('x'))), m['TWICE'].format('device') + ' (en: k)'),
+                (width(**{'20': two}), m['TWICE'].format('width') + ' (en: k)'),
+                (width(**{'20': one, '40': one}), m['FALLBACKS'] + ' (en: k)'),
+                (device(other=two), m['FALLBACK'] + ' (en: k|==|device.other)'),
+                (device(iphone=unit('%#@b@')), m['UNDEFINED'].format('b') + ' (en: k|==|device.iphone)'),
+                (plural(one='%#@b@ %d', other='%d'), m['NOT_HERE'].format('b') + ' (en: k)'),
+                (device(ipad={'variations': {'plural': {'one': one}}}), 'Plural case cannot be further varied (en: k|==|device.ipad.plural.one)')]:
+            with self.subTest(loc=loc): self.assertEqual(self.refused(loc), [want])
+
+    def test_parts_in_parts(self):
+        def part(number, form, **forms): return {**({'argNum': number} if number else {}), **({'formatSpecifier': form} if form else {}), **plural(**forms)}
+        def of(text, **parts): return {**unit(text), 'substitutions': parts}
+        folders = part(2, 'lld', one='%arg folder', other='%arg folders')
+        loc = of('%#@files@', files=part(1, 'lld', one='%arg file in %#@folders@', other='%arg files in %#@folders@'), folders=folders)
+        def part_rule(kind, **forms): return {'NSStringFormatSpecTypeKey': 'NSStringPluralRuleType', 'NSStringFormatValueTypeKey': kind, **forms}
+        self.assertEqual(self.made(loc), ({}, {'k': {'NSStringLocalizedFormatKey': '%1$#@files@', 'files': part_rule('lld', one='%1$lld file in %2$#@folders@', other='%1$lld files in %2$#@folders@'),
+                                                   'folders': part_rule('lld', one='%2$lld folder', other='%2$lld folders')}}, []))
+        # Nobody uses the one that uses the other
+        loc['stringUnit'] = unit('x')['stringUnit']
+        self.assertEqual(self.made(loc), ({}, {'k': 'x'}, [m['UNUSED'].format(name) + f' (en: k|==|substitutions.{name})' for name in ('files', 'folders')]))
+        # Without a type it is the one that its texts name
+        self.assertEqual(self.made(of('%#@files@', files=part(1, None, one='%d file', other='%d files')))[1]['k'],
+                         {'NSStringLocalizedFormatKey': '%1$#@files@', 'files': part_rule('d', one='%d file', other='%d files')})
+        self.assertEqual(self.made(of('%@ %#@files@', files=part(None, None, other='%2$u files')))[1]['k'], {'NSStringLocalizedFormatKey': '%@ %#@files@', 'files': part_rule('u', other='%2$u files')})
+        self.assertEqual(self.made(of('%2$#@files@ of %1$@', files=part(1, 'lld', other='%arg of 100%%arg')))[1]['k'],
+                         {'NSStringLocalizedFormatKey': '%2$#@files@ of %1$@', 'files': part_rule('lld', other='%1$lld of 100%%arg')})
+        for loc, want in [(of('%#@x@', x=part(1, 'lld', other='%#@y@')), m['UNDEFINED'].format('y') + ' (en: k|==|substitutions.x.plural.other)'),
+                          (of('%#@x@', x=part(1, 'lld', other='%#@x@')), m['ITSELF'].format('x') + ' (en: k|==|substitutions.x.plural.other)'),
+                          (of('%#@x@', x=part(1, None, other='%arg')), m['NO_NUMBER'] + ' (en: k|==|substitutions.x)'),
+                          (of('%#@x@', x=part(1, None, one='%d', other='%lld')), m['TWO_TYPES'] + ' (en: k|==|substitutions.x)')]:
+            with self.subTest(loc=loc): self.assertEqual(self.refused(loc), [want])
 
 
 class Sets(unittest.TestCase):
