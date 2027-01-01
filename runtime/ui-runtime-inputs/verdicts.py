@@ -31,12 +31,15 @@ how long such a verdict is trusted), and anyone who can write the verdict store 
 outside every guest-writable root: Store() refuses (enabled False, full checks) when it is inside or contains one, is
 not owned by this uid, or is group/other writable.
 """
+import contextlib
 import hashlib
 import marshal
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -326,6 +329,28 @@ def _load(path):
         return None
 
 
+class Walk:
+    """Store.tree_identity of ROOT worked out by HELPER (frostline-resident) while its caller goes on. result() waits for it; without an
+    answer of the one form there is, the store walks the tree itself."""
+
+    def __init__(self, store, root, helper):
+        self.store, self.root, self.proc, self.answer = store, os.path.realpath(root), None, None
+        dev = os.lstat(self.root).st_dev
+        if store._local(dev):
+            with contextlib.suppress(OSError):
+                self.proc = subprocess.Popen([str(helper), 'tree-identity', self.root, repr(device_token(dev))], stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def result(self):
+        if self.answer is None:
+            said = None
+            if self.proc is not None:
+                out = self.proc.communicate()[0]
+                said = re.fullmatch(rb'([0-9a-f]{64}) ([0-9]+)\n', out) if self.proc.returncode == 0 else None
+            self.answer = (said[1].decode(), int(said[2])) if said else self.store.tree_identity(self.root)
+        return self.answer
+
+
 class Store:
     """File and tree verdicts in DIR (CONTENT_DB, tree-verdicts-v2.marshal). CONTENT False (lab 3 v196): tree verdicts only;
     sha() then hashes every file."""
@@ -411,9 +436,16 @@ class Store:
                     stack.append(p)
         return h.hexdigest(), n
 
-    def tree_lookup(self, name, binding, root):
-        """(payload, identity) when the tree under root still has the identity recorded with binding, else (None, identity)."""
-        identity, n = self.tree_identity(root)
+    def tree_kept(self, name, binding):
+        """(payload, identity) as recorded with binding, whatever the tree is now: for a caller that compares the identity before it uses
+        what it got; else None"""
+        hit = self._trees.get(name) if self.enabled else None
+        return (hit[2], hit[1]) if hit is not None and hit[0] == binding and time.time() - hit[3] < MAX_AGE_S else None
+
+    def tree_lookup(self, name, binding, root, seen=None):
+        """(payload, identity) when the tree under root still has the identity recorded with binding, else (None, identity). SEEN: its
+        identity when that is known already (Walk)."""
+        identity, n = seen or self.tree_identity(root)
         if not self.enabled or identity is None:
             return None, (identity, n)
         hit = self._trees.get(name)

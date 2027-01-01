@@ -8199,6 +8199,37 @@ def _sleeping_checks(S):
     return blc.sleeping_idents() if hasattr(blc, 'sleeping_idents') else set()
 
 
+def runtime_walk_start(args, store, verdicts):
+    """the walk over the composed runtime (every file's identity: 180 ms of a start, MEASURED), begun in the kit's helper while the runner
+    prepares what does not depend on it; runtime_settle takes its answer. None: the runner walks where it asks, as without the helper"""
+    home = os.environ.get('FROSTLINE_HOME')
+    if store is None or not store.enabled or args.runtime_composition is None or not home or os.environ.get('FROSTLINE_DEV_OVERLAY_EXPECTED'):
+        return None
+    helper = os.path.join(home, 'stack/tools/frostline-resident')
+    if not os.access(helper, os.X_OK):
+        return None
+    with contextlib.suppress(OSError):   # no such tree: the check that follows says so
+        return verdicts.Walk(store, args.runtime_composition, helper)
+
+
+def runtime_settle(owed, walk, runtime, integrity):
+    """OWED: what the runner took from the last full check of the runtime, before it knew that the tree is still the one that was checked.
+    It is known here, before a view of that runtime is chosen or a program of it starts. Another identity: the full check, now."""
+    if not owed:
+        return
+    identity, entries = walk.result()
+    owed['step'].update(tree_entries=entries, tree_identity=identity)
+    integrity['runtime_tree'] = identity
+    if identity == owed['identity']:
+        owed['step']['verdict'] = 'hit'
+        return
+    owed['step']['verdict'] = 'changed since'
+    verified = owed['verify']()
+    if (verified.get('pass') is not True or verified.get('receipt_sha256') != runtime['receipt_sha256']
+            or verified.get('manifest_sha256') != runtime['manifest_sha256']):
+        raise RuntimeError('the iOS runtime is not the one that was installed')
+
+
 def _resident_module():
     """the kit's park helper (stack/tools/frostline_resident.py), or None"""
     home = os.environ.get('FROSTLINE_HOME')
@@ -9897,6 +9928,7 @@ def main(config=DEFAULT_CONFIG):
         _VERDICTS = store
     else:
         guest_roots = []
+    runtime_walk = runtime_walk_start(args, _VERDICTS, verdict_module)
     # lab 4 L4-0048: the base layer may be held in custody (no walk); a stopped integrity check stops the app.
     integrity = {'revoked': None, 'app_session': None}
 
@@ -10280,17 +10312,31 @@ def main(config=DEFAULT_CONFIG):
                 out = Path(argv[argv.index('--out') + 1])
                 directory = args.runtime_composition.resolve(strict=True)
                 binding = [args.runtime_receipt, sha(INFRA / 'ui-runtime-inputs/inputs.py'), str(directory)]
-                payload, before = _VERDICTS.tree_lookup('runtime-before', binding, directory)
+                if runtime_walk is not None and (kept := _VERDICTS.tree_kept('runtime-before', binding)):
+                    out.write_bytes(kept[0])
+                    record['steps'].append({'name': name, 'verdict': 'kept'})
+                    runtime_owed.update(step=record['steps'][-1], identity=kept[1], verify=lambda: verify(name, argv, binding))
+                    save()
+                    return
+                payload, before = _VERDICTS.tree_lookup('runtime-before', binding, directory, runtime_walk and runtime_walk.result())
                 integrity['runtime_tree'] = before[0]   # lab 4 L4-0052: part of the resource view generation key
                 if payload is not None:
                     out.write_bytes(payload)
                     record['steps'].append({'name': name, 'verdict': 'hit', 'tree_entries': before[1], 'tree_identity': before[0]})
                     save()
                     return
+                verify(name, argv, binding, before)
+
+            def verify(name, argv, binding, before=None, _inner=runtime_command):
+                out, directory = Path(argv[argv.index('--out') + 1]), args.runtime_composition.resolve(strict=True)
+                before = before or _VERDICTS.tree_identity(directory)
+                out.unlink(missing_ok=True)
                 _inner(name, argv)
                 verified = json.loads(out.read_text())
                 if verified.get('pass') is True and verified.get('receipt_sha256') == args.runtime_receipt:
                     record['steps'][-1]['verdict_recorded'] = _VERDICTS.tree_record('runtime-before', binding, directory, before, out.read_bytes())
+                return verified
+        runtime_owed = {}
         if own_row is None:
             runtime = u.selected_runtime(args, h, run, command)
         else:
@@ -10527,6 +10573,7 @@ def main(config=DEFAULT_CONFIG):
             own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
             record['own_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/own_cache.py')
             runtime_cache = own_cache.admit(base_layer['root'], own_row)
+        runtime_settle(runtime_owed, runtime_walk, runtime, integrity)
         preparation_stage('base-authenticated')
         if args.font_input is not None:
             resource_view = load('resource_view', SRC / 'ui-runtime-inputs/resource_view.py')
