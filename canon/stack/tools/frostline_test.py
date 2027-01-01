@@ -1315,10 +1315,11 @@ def keep_profiles(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any
     import frostline_runs as FRU
     kept, left, missed = 0, PROFILES_MAX, 0
     for it in iterations:
-        folder = Path(it.get('app_run') or '') / PROFILES
-        try:   # the test may write here too: names of ours alone, and each file is read as its logs are
-            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except OSError:
+        if not it.get('app_run'):
+            continue
+        folder = Path(it['app_run']) / PROFILES
+        fd = FRU.open_guest_dir(folder)
+        if fd is None:
             continue
         try:
             names = sorted(name for name in os.listdir(fd) if PROFILE.fullmatch(name))

@@ -58,7 +58,7 @@ func findLLVM(path, kit string) (llvmTools, bool) {
 
 func runnable(file string) bool {
 	info, err := os.Stat(file)
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
+	return err == nil && info != nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
 // coverage merges the counts that the parts brought back and writes the report. What keeps it from being whole, or from being there, is a note: the tests have their results all the same.
