@@ -1892,7 +1892,7 @@ def standby_lsd_cache(args, record, app, source_root):
 def standby_lsd_kept(args, record, app, source_root):
     """lab 3 v196: the files of the kept LaunchServices store that has APP registered, or []"""
     cache = standby_lsd_cache(args, record, app, source_root)
-    return lsd_store_files(cache[0]) if cache and (cache[0] / 'complete.json').is_file() else []
+    return list(lsd_store_whole(cache[0])) if cache else []
 
 
 LSD_UNWRITTEN, LSD_DISTRUSTED = 'com.apple.LaunchServices.dirty', 'com.apple.LaunchServices.error'
@@ -2574,36 +2574,83 @@ def lsd_system_store_keep(prefix, lsdb, record, t0, bound_s, stop, user=False):
         record['lsd_system_store'] = {**rec, **out}
 
 
+LSD_KEEPING = {}   # the thread of each app store's keeper -> whether lsd is about to write what it waits for
+LSD_END_S = 0.7   # the longest the runner's end waits for that: frostline_unit.end_runner gives the runner 1 s for its word
+
+
+def lsd_keep_ends():
+    """at this runner's end (its device still runs): a registration that lsd is about to write is kept first. lsd writes 1 s after the last
+    change, so a `down` right after an `up` came before it, and every later start of that app registered it again (MEASURED: 0.3 s each)"""
+    end = time.monotonic() + LSD_END_S
+    while any(LSD_KEEPING.copy().values()) and time.monotonic() < end:
+        time.sleep(0.01)
+
+
 def lsd_app_store_keep(prefix, lsdb, adir, akey, app, deadline_s=900, user=False):
-    """keep lsd's store once this launch's own registration finished (failed=0) and lsd has written it (changed since the
-    launch began, then unchanged for 1.5 s). The first generation's ready file is frames/ (frames.g1/ after a relaunch).
+    """keep lsd's store once this launch's own registration finished (failed=0) and lsd has written it: it lays LSD_UNWRITTEN at its first
+    change and takes it away when its files have their names, so a mark that was there after the registration and is gone says so. Where none
+    was seen: changed since the launch began, then unchanged for 1.5 s. The first generation's ready file is frames/ (frames.g1/ after a relaunch).
     D355: lsd of a device at 501 (USER) writes its user names, and only those are in the folder (lsd_store_stage).
     When a relaunch put a kept store back (lsd_store_again), that generation's own registration counts, and what lsd wrote after it."""
-    groot, main = guest_root(prefix), 'com.apple.LaunchServices-' if user else 'System-'
-    start, last, stable, ready = lsd_guest_store(groot, lsdb), None, 0, None
+    groot, main, me = guest_root(prefix), 'com.apple.LaunchServices-' if user else 'System-', threading.current_thread()
+    unwritten = lambda: guest_lstat(groot, Path(lsdb) / LSD_UNWRITTEN) is not None  # noqa: E731
+    start, last, stable, ready, marked, quick = lsd_guest_store(groot, lsdb), None, 0, None, False, 0.0
     t_end, staged, folders = time.monotonic() + deadline_s, LSD_STAGED.get(str(lsdb)), ('frames', 'frames.g1')
-    while time.monotonic() < t_end:
-        time.sleep(0.5)
-        if LSD_STAGED.get(str(lsdb)) is not staged:
-            staged, ready, folders = LSD_STAGED[str(lsdb)], None, ('frames',)
-        if ready is None:
-            for frames in folders:
-                with contextlib.suppress(OSError):
-                    ready = guest_read(groot, Path(prefix) / frames / 'lsregister.ready', 4096).strip()
-                    break
+    try:
+        while time.monotonic() < t_end:
+            time.sleep(0.05 if time.monotonic() < quick else 0.5)   # the mark stays for 1 s or more, so a look each 0.5 s sees it
+            if LSD_STAGED.get(str(lsdb)) is not staged:
+                staged, ready, marked, folders = LSD_STAGED[str(lsdb)], None, False, ('frames',)
+                LSD_KEEPING[me] = False
             if ready is None:
+                for frames in folders:
+                    with contextlib.suppress(OSError):
+                        ready = guest_read(groot, Path(prefix) / frames / 'lsregister.ready', 4096).strip()
+                        break
+                if ready is None:
+                    continue
+                if ready != b'failed=0':
+                    return
+            if unwritten():   # a change is to come
+                quick = quick if marked else time.monotonic() + 5
+                LSD_KEEPING[me] = marked = True
+                last, stable = None, 0
                 continue
-            if ready != b'failed=0':
+            cur = lsd_guest_store(groot, lsdb)
+            if not cur or cur in (start, staged) or not any(n.startswith(main) for n, _, _ in cur):
+                LSD_KEEPING[me], last, stable = False, None, 0
+                continue
+            stable = stable + 1 if cur == last else 0
+            last = cur
+            if not marked and stable < 3:
+                continue
+            moved = []
+
+            def late():   # lsd wrote again during the copy: one file of before and one of after are no store
+                moved.extend([1] if unwritten() or lsd_guest_store(groot, lsdb) != cur else [])
+                return bool(moved)
+            lsd_store_save(groot, lsdb, [n for n, _, _ in cur], adir, {'schema': LSD_APP_STORE_SCHEMA, 'key': akey, 'app': app}, late=late)
+            if not moved:
                 return
-        cur = lsd_guest_store(groot, lsdb)
-        if (not cur or cur in (start, staged) or not any(n.startswith(main) for n, _, _ in cur)
-                or guest_lstat(groot, Path(lsdb) / LSD_UNWRITTEN) is not None):   # a change is to come
             last, stable = None, 0
-            continue
-        stable = stable + 1 if cur == last else 0
-        last = cur
-        if stable >= 3:
-            return lsd_store_save(groot, lsdb, [n for n, _, _ in cur], adir, {'schema': LSD_APP_STORE_SCHEMA, 'key': akey, 'app': app})
+    finally:
+        LSD_KEEPING.pop(me, None)
+
+
+def lsd_store_whole(cdir):
+    """the files of the kept store CDIR and their sha256, as complete.json names them, else {}: a machine that lost its power right after a save
+    can have the folder's name without the files' bytes. Such a folder goes, or no start would ever keep a whole one"""
+    try:
+        want = json.loads((cdir / 'complete.json').read_bytes())['files']
+        files = {f: sha(f) for f in lsd_store_files(cdir)}
+    except FileNotFoundError:   # none kept, or another launch has just taken it away
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        want, files = None, {}
+    if want and want == {f.name: d for f, d in files.items()}:
+        return files
+    lsd_store_drop(cdir)
+    return {}
 
 
 def device_app_key(env, app):
@@ -7096,6 +7143,7 @@ def end_on_term(control, write_pid=True):
     """root 12-13: on run.sh's SIGTERM before the unit's kill (frostline_unit end_runner), write CONTROL/ended {status: its word in
     CONTROL/ending, reason, utc} and die of the signal. Advisory: a kill or a crash writes none. The parked Go worker: runner.go."""
     def ended(signum, frame):
+        lsd_keep_ends()
         with contextlib.suppress(OSError):
             why = (Path(control) / 'ending').read_text()[:32].strip() if (Path(control) / 'ending').exists() else ''
             (Path(control) / '.ended.tmp').write_text(json.dumps({'status': why or 'terminated', 'reason': 'runner-end' if why else 'sigterm', 'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}))
@@ -11663,18 +11711,18 @@ def main(config=DEFAULT_CONFIG):
                 if args.lsd_register_app and not args.standby_claim:   # lab 3 v193: no app store for a standby
                     akey = lsd_app_store_key(key, app, SRC, user=not args.guest_root)
                     adir = Path(args.lsd_system_store) / ('app-' + akey)
-                    acached = lsd_store_files(adir) if (adir / 'complete.json').is_file() else []
+                    acached = lsd_store_whole(adir)
                     if acached and record['lsd_system_store']['source'] == 'cache':   # a seed registers after its system store is kept (lsd_system_store_start)
                         lsd_store_stage(guest_root(prefix), lsdb, acached, user=not args.guest_root)
                         record['lsd_app_store'] = {'source': 'cache', 'key': akey, 'app': str(Path(app).resolve()),
-                                                   'files': {f.name: sha(f) for f in acached}}
+                                                   'files': {f.name: d for f, d in acached.items()}}
                     else:
                         threading.Thread(target=lsd_app_store_keep, args=(Path(prefix), lsdb, adir, akey, str(Path(app).resolve())),
                                          kwargs={'user': not args.guest_root}, daemon=True).start()
                         record['lsd_app_store'] = {'source': 'save', 'key': akey, 'cache': str(adir)}
                 elif args.lsd_register_app and args.standby_store:   # the app that this warm phone waits for: read only, it saves none
                     adir = Path(args.lsd_system_store) / ('app-' + lsd_app_store_key(key, app, SRC, user=not args.guest_root))
-                    if acached := lsd_store_files(adir) if (adir / 'complete.json').is_file() else []:
+                    if acached := lsd_store_whole(adir):
                         record['standby_lsd'] = {'app': str(Path(app).resolve()), 'state': files_state(acached), 'system': str(cdir)}
                         lsd_store_stage(guest_root(prefix), lsdb, acached, user=not args.guest_root)
         if args.launchd_job and not os.path.lexists(Path(prefix) / 'Volumes'):

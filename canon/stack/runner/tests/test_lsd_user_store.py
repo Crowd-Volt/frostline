@@ -180,6 +180,143 @@ class UserStore(unittest.TestCase):
         )
         self.assertEqual(kept, [None, b"whole"])
 
+    def looks(self, *steps: Callable[[], object], wait: float = 900) -> int:
+        """the keeper over STEPS, one before each of its looks; how many looks it took until it ended, kept or not"""
+        (self.prefix / "frames").mkdir()
+        todo, n = list(steps), 0
+
+        def sleep(_seconds: float) -> None:
+            nonlocal n
+            n += 1
+            if n > 40:
+                raise TimeoutError
+            if todo:
+                todo.pop(0)()
+
+        with mock.patch.object(runner.time, "sleep", sleep):
+            runner.lsd_app_store_keep(self.prefix, self.lsdb, self.kept_dir.parent / "cache/app", "a", "/x/A.app", wait, user=True)
+        return n
+
+    def registering(self) -> None:
+        (self.lsdb / runner.LSD_UNWRITTEN).touch()
+        self.ready()
+
+    def written(self) -> None:
+        self.lsd_writes(b"whole")
+        (self.lsdb / runner.LSD_UNWRITTEN).unlink()
+
+    def test_a_store_is_kept_as_soon_as_lsd_took_its_mark_away(self) -> None:
+        # a `down` right after the `up` found nothing kept, and every later start registered the app again
+        self.stage(SYSTEM, user=True)
+        self.assertLessEqual(self.looks(self.registering, self.written), 3)
+        self.assertEqual(self.read(self.kept_dir.parent / "cache/app"), b"whole")
+
+    def test_without_a_mark_the_store_has_to_stand_still(self) -> None:
+        self.stage(SYSTEM, user=True)
+        self.assertGreaterEqual(self.looks(lambda: (self.ready(), self.lsd_writes(b"whole"))), 4)
+        self.assertEqual(self.read(self.kept_dir.parent / "cache/app"), b"whole")
+
+    def test_a_mark_from_before_the_registration_says_nothing(self) -> None:
+        self.stage(SYSTEM, user=True)
+        mark = self.lsdb / runner.LSD_UNWRITTEN
+        n = self.looks(mark.touch, lambda: (self.lsd_writes(b"of a service"), mark.unlink()), lambda: (self.ready(), self.lsd_writes(b"whole")))
+        self.assertGreaterEqual(n, 6)
+        self.assertEqual(self.read(self.kept_dir.parent / "cache/app"), b"whole")
+
+    def test_a_mark_from_before_a_relaunch_says_nothing(self) -> None:
+        self.stage(SYSTEM, user=True)
+        self.looks(
+            self.registering,
+            lambda: ((self.lsdb / runner.LSD_UNWRITTEN).unlink(), self.relaunched()),
+            lambda: (self.ready(), self.lsd_writes(b"one file of two")),
+            lambda: self.lsd_writes(b"whole"),
+        )
+        self.assertEqual(self.read(self.kept_dir.parent / "cache/app"), b"whole")
+
+    def test_a_store_that_moves_during_the_copy_is_not_kept(self) -> None:
+        # one file of before and one of after would be a store that lsd never wrote
+        self.stage(SYSTEM, user=True)
+        real, moved = runner.guest_open, []
+
+        def guest_open(d: int, name: str, path: Path) -> Any:
+            out = real(d, name, path)
+            if path.parent == self.lsdb and not moved:
+                moved.append(name)
+                for lsds in USER:
+                    new = self.lsdb / "new~"   # as lsd does it: a new file that takes the name
+                    new.write_bytes(b"whole, and more")
+                    new.replace(self.lsdb / lsds)
+            return out
+
+        with mock.patch.object(runner, "guest_open", guest_open):
+            self.looks(self.registering, self.written)
+        self.assertTrue(moved)
+        kept = runner.lsd_store_files(self.kept_dir.parent / "cache/app")
+        self.assertEqual([(f.name, f.read_bytes()) for f in kept], [(name, b"whole, and more") for name in sorted(USER)])
+        self.assertEqual([p.name for p in (self.kept_dir.parent / "cache").iterdir()], ["app"])   # nothing half made is left
+
+    def at_the_end(self, *steps: Callable[[], object], pause: float = 0.05) -> tuple[float, bytes | None]:
+        """how long the runner's end waits for the keeper while STEPS happen, PAUSE s apart, and what is kept then"""
+        (self.prefix / "frames").mkdir()
+        adir = self.kept_dir.parent / "cache/app"
+        t = runner.threading.Thread(target=runner.lsd_app_store_keep, daemon=True, kwargs={"deadline_s": 3, "user": True},
+                                    args=(self.prefix, self.lsdb, adir, "a", "/x/A.app"))
+        self.registering()
+        t.start()
+        self.addCleanup(t.join)
+        until = runner.time.monotonic() + 3
+        while not any(runner.LSD_KEEPING.values()) and runner.time.monotonic() < until:
+            runner.time.sleep(0.01)
+        later = [runner.threading.Timer(pause * (i + 1), step) for i, step in enumerate(steps)]
+        for x in later:
+            x.start()
+            self.addCleanup(x.join)
+        t0 = runner.time.monotonic()
+        runner.lsd_keep_ends()
+        return runner.time.monotonic() - t0, self.read(adir)
+
+    def test_the_end_waits_for_a_store_that_is_about_to_be_written(self) -> None:
+        self.stage(SYSTEM, user=True)
+        waited, kept = self.at_the_end(self.written, pause=0.2)
+        self.assertEqual(kept, b"whole")
+        self.assertLess(waited, runner.LSD_END_S)
+
+    def test_the_end_does_not_wait_longer_than_its_bound(self) -> None:
+        # a mark that stays (lsd hangs, or the app laid it): the stop goes on, and nothing is kept
+        self.stage(SYSTEM, user=True)
+        waited, kept = self.at_the_end()
+        self.assertIsNone(kept)
+        self.assertLess(waited, runner.LSD_END_S + 0.3)
+        self.assertLess(runner.LSD_END_S, 1.0)   # frostline_unit.end_runner waits that long for the runner's word
+
+    def test_the_end_waits_for_nothing_when_nothing_is_to_come(self) -> None:
+        t0 = runner.time.monotonic()
+        runner.lsd_keep_ends()
+        self.assertLess(runner.time.monotonic() - t0, 0.05)
+
+    def test_the_runners_word_comes_after_the_keeper(self) -> None:
+        # the stop kills the phone as soon as it reads CONTROL/ended
+        control, seen = self.kept_dir, []
+        with mock.patch.object(runner.signal, "signal") as handler, mock.patch.object(runner.signal, "pthread_sigmask"):
+            runner.end_on_term(control)
+            ended = handler.call_args.args[1]
+            with mock.patch.object(runner, "lsd_keep_ends", lambda: seen.append((control / "ended").exists())), mock.patch.object(runner.os, "kill"):
+                ended(15, None)
+        self.assertEqual(seen, [False])
+        self.assertTrue((control / "ended").exists())
+
+    def test_a_kept_store_that_is_not_whole_is_not_used(self) -> None:
+        # the machine lost its power after the folder had its name and before its files were on the disk
+        self.stage(SYSTEM, user=True)
+        self.looks(self.registering, self.written)
+        adir = self.kept_dir.parent / "cache/app"
+        names = {f.name for f in runner.lsd_store_files(adir)}
+        self.assertEqual({f.name for f in runner.lsd_store_whole(adir)}, names)
+        (adir / USER[0]).write_bytes(b"")
+        self.assertEqual(runner.lsd_store_whole(adir), {})
+        self.assertFalse(adir.exists())   # so the next start can keep a whole one
+        self.assertEqual(runner.lsd_store_whole(adir), {})
+
     def test_a_claim_keeps_what_the_phones_lsd_writes(self) -> None:
         # a phone at the user writes the user names; a keeper that looked for the others never kept one
         for root in (False, True):
