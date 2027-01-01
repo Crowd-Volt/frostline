@@ -1,0 +1,798 @@
+SweetPad: rich texts and symbols. A text field's text with looks of its own, a label's one paragraph style, a text view with no text or that does not scroll, the tint it highlights in, the color of a search bar. A symbol as large as a font says, its layers' colors and how much of it is filled. No empty title.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 470b881..04a1aa2 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -74,6 +74,8 @@ pub(super) struct Encoder<'a> {
+     pub visible_windows: Vec<Id>,
+     /// Frostline: with some ids here, only connections from or to one of them.
+     pub only_with: Option<HashSet<String>>,
++    /// The shadow of every rich text in a text field.
++    field_shadow: Option<Id>,
+     /// The items are those of a bar that stands in a page, which the tint of
+     /// the document does not reach.
+     pub in_a_page: bool,
+@@ -553,6 +555,7 @@ impl<'a> Encoder<'a> {
+             foot: 0.0,
+             visible_windows: Vec::new(),
+             only_with: None,
++            field_shadow: None,
+             in_a_page: false,
+             objects: Vec::new(),
+             key_value_pairs: Vec::new(),
+@@ -565,6 +568,17 @@ impl<'a> Encoder<'a> {
+         }
+     }
+ 
++    /// The version of Interface Builder that saved the document, 0 when it
++    /// does not say one.
++    fn plug_in(&self) -> u32 {
++        self.document
++            .child("dependencies")
++            .and_then(|list| list.child("plugIn"))
++            .and_then(|plug_in| plug_in.attr("version"))
++            .and_then(|version| version.split('.').next()?.parse().ok())
++            .unwrap_or(0)
++    }
++
+     /// The archived view `element` and everything below it.
+     pub fn root_view(&mut self, element: &Element) -> Result<Id, String> {
+         self.declare(element)?;
+@@ -1104,7 +1118,7 @@ impl<'a> Encoder<'a> {
+         if if matches!(element.name.as_str(), "navigationBar" | "searchBar") {
+             no(element, "translucent")
+         } else {
+-            !no(element, "opaque") && (element.child("imageReference").is_none() || yes(element, "opaque"))
++            !no(element, "opaque") && !shows_a_symbol(element)
+         } {
+             self.graph.set(object, "UIOpaque", true);
+         }
+@@ -1155,7 +1169,10 @@ impl<'a> Encoder<'a> {
+             self.graph
+                 .set(object, "UIContentStretch", doubles(&values));
+         }
+-        if yes(element, "clipsSubviews") {
++        // A text view that does not scroll shows all of its text.
++        if yes(element, "clipsSubviews")
++            && !(element.name == "textView" && no(element, "scrollEnabled"))
++        {
+             self.graph.set(object, "UIClipsToBounds", true);
+         }
+         if yes(element, "preservesSuperviewLayoutMargins") {
+@@ -1474,14 +1491,17 @@ impl<'a> Encoder<'a> {
+         if let Some(color) = shadow_color {
+             self.graph.set(object, "UIShadowColor", color);
+         }
+-        self.graph
+-            .set(object, "UIShadowOffset", doubles(&shadow_offset));
++        if shadow_offset != [0.0, 0.0] {
++            self.graph
++                .set(object, "UIShadowOffset", doubles(&shadow_offset));
++        }
+ 
+         let size = self.label_text(
+             element,
+             object,
+             &attributed::LabelStyle {
+                 line_break,
++                strategy: break_strategy(element).unwrap_or(65535),
+                 shadow_color,
+                 shadow_offset,
+             },
+@@ -1541,16 +1561,8 @@ impl<'a> Encoder<'a> {
+             self.graph.set(object, "UIMinimumScaleFactor", scale as f32);
+         }
+         // Frostline: where a line may end.
+-        if let Some(given) = keyed(element, "lineBreakStrategy", "lineBreakStrategy") {
+-            let mut strategy = 0_i64;
+-            for (word, bit) in [("pushOut", 1), ("hangulWordPriority", 2)] {
+-                if yes(given, word) {
+-                    strategy |= bit;
+-                }
+-            }
+-            if strategy != 0 {
+-                self.graph.set(object, "UILineBreakStrategy", strategy);
+-            }
++        if let Some(strategy) = break_strategy(element).filter(|strategy| *strategy != 0) {
++            self.graph.set(object, "UILineBreakStrategy", strategy);
+         }
+         Ok(())
+     }
+@@ -1610,7 +1622,7 @@ impl<'a> Encoder<'a> {
+             object,
+             "UITextAlignment",
+             match &styled {
+-                Some(styled) => styled.alignment,
++                Some(styled) => styled.any_alignment.unwrap_or(4),
+                 None if uses_attributed => 0,
+                 None => alignment,
+             },
+@@ -1753,6 +1765,44 @@ impl<'a> Encoder<'a> {
+         Ok(self.graph.shared("UIColor", values))
+     }
+ 
++    /// Frostline: the color of a search bar, which UIKit makes opaque: an object
++    /// of its own that says what it was made of, when it is another in the dark.
++    fn opaque_color(&mut self, element: &Element) -> Result<Id, String> {
++        const FIXED: &[&str] = &[
++            "blackColor",
++            "clearColor",
++            "darkTextColor",
++            "lightTextColor",
++            "scrollViewTexturedBackgroundColor",
++            "underPageBackgroundColor",
++            "viewFlipsideBackgroundColor",
++            "whiteColor",
++        ];
++        let base = self.color(element)?;
++        let name = ["systemColor", "xcode11CocoaTouchSystemColor", "cocoaTouchSystemColor"]
++            .iter()
++            .find_map(|key| element.attr(key));
++        let looks = match self.look(element) {
++            Ok(Fallback::White(white, _)) => Fallback::White(white, 1.0),
++            Ok(Fallback::Rgb(red, green, blue, _)) => Fallback::Rgb(red, green, blue, 1.0),
++            // A color of the catalog keeps its name.
++            Err(_) => return Ok(base),
++        };
++        let object = self.graph.object("UIColor");
++        if name.is_some_and(|name| !FIXED.contains(&name)) {
++            self.graph.set(object, "UIDynamicModifiedBaseColor", base);
++            self.graph
++                .set(object, "UIDynamicModifiedAlphaComponent", 1.0_f64);
++            for key in ["UIDynamicModifiedContrast", "UIDynamicModifiedProminence"] {
++                self.graph.set(object, key, -1_i64);
++            }
++        }
++        for (key, value) in color_values(looks) {
++            self.graph.set(object, key, value);
++        }
++        Ok(object)
++    }
++
+     fn system_color(&mut self, name: &str, fallback: Fallback) -> Id {
+         let name = self.graph.string(name);
+         let mut values = vec![("UISystemColorName", Value::Object(name))];
+@@ -1761,6 +1811,32 @@ impl<'a> Encoder<'a> {
+     }
+ }
+ 
++/// Frostline: whether an image view shows a symbol in a size or a weight that
++/// the document gives: such a view is not opaque.
++fn shows_a_symbol(element: &Element) -> bool {
++    element
++        .child("preferredSymbolConfiguration")
++        .is_some_and(asks_for_a_symbol)
++        && ["image", "highlightedImage"]
++            .iter()
++            .any(|key| element.attr(key).is_some() || keyed(element, "imageReference", key).is_some())
++}
++
++/// Frostline: whether a symbol's configuration says anything.
++fn asks_for_a_symbol(symbol: &Element) -> bool {
++    matches!(symbol.attr("configurationType"), Some("font" | "pointSize"))
++        || ["scale", "weight"]
++            .iter()
++            .any(|key| symbol.attr(key).is_some_and(|word| word != "unspecified"))
++}
++
++/// Frostline: where the lines of a label may end, when the document says it.
++fn break_strategy(label: &Element) -> Option<i64> {
++    let given = keyed(label, "lineBreakStrategy", "lineBreakStrategy")?;
++    let bits = [("pushOut", 1), ("hangulWordPriority", 2)];
++    Some(bits.iter().filter(|(word, _)| yes(given, word)).map(|(_, bit)| bit).sum())
++}
++
+ /// Frostline: whether `color` is UIColor's white, however it is spelled.
+ fn white(color: &Element) -> bool {
+     match color.attr("cocoaTouchSystemColor") {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs b/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
+index 3ce6198..12b2295 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
+@@ -7,6 +7,8 @@ use super::{Element, Encoder, Id, Value, fonts, number};
+ 
+ pub(super) struct LabelStyle {
+     pub line_break: i64,
++    /// Where lines may end, for every paragraph of the text.
++    pub strategy: i64,
+     pub shadow_color: Option<Id>,
+     pub shadow_offset: [f64; 2],
+ }
+@@ -19,9 +21,22 @@ struct Run {
+ pub(super) struct AttributedText {
+     pub archive: Id,
+     pub text: String,
++    /// The font of the first part, which a text view takes.
++    pub first_font: Option<Id>,
+     pub font: Option<(Id, f64)>,
+     pub color: Option<Id>,
+     pub alignment: i64,
++    /// Frostline: what a text field takes for itself: the first color and the
++    /// first alignment that any part of the text has.
++    pub any_color: Option<Id>,
++    pub any_alignment: Option<i64>,
++}
++
++/// Frostline: a text with its looks that stands in a text field.
++pub(super) enum Holder<'a> {
++    Label(&'a LabelStyle),
++    Field,
++    Other,
+ }
+ 
+ fn run_integer(mut value: usize, bytes: &mut Vec<u8>) {
+@@ -38,6 +53,20 @@ impl Encoder<'_> {
+         element: &Element,
+         label: Option<&LabelStyle>,
+     ) -> Result<AttributedText, String> {
++        self.attributed_text_in(element, label.map_or(Holder::Other, Holder::Label))
++    }
++
++    pub(super) fn attributed_text_in(
++        &mut self,
++        element: &Element,
++        holder: Holder<'_>,
++    ) -> Result<AttributedText, String> {
++        let label = match holder {
++            Holder::Label(style) => Some(style),
++            _ => None,
++        };
++        let (mut any_color, mut any_alignment, mut first_font) = (None, None, None);
++        let mut paragraph = None;
+         let mut text = String::new();
+         let mut runs: Vec<Run> = Vec::new();
+         let mut font = None;
+@@ -68,6 +97,9 @@ impl Encoder<'_> {
+                             if key == "NSColor" && text.is_empty() && !content.is_empty() {
+                                 color = Some(value);
+                             }
++                            if key == "NSColor" && !content.is_empty() {
++                                any_color.get_or_insert(value);
++                            }
+                             value
+                         }
+                         ("font" | "fontDescription", "NSFont") => {
+@@ -75,6 +107,9 @@ impl Encoder<'_> {
+                             let value = self.font_with_default(Some(attribute), size)?;
+                             if !content.is_empty() {
+                                 font.get_or_insert((value, size));
++                                if text.is_empty() {
++                                    first_font = Some(value);
++                                }
+                             }
+                             value
+                         }
+@@ -84,6 +119,10 @@ impl Encoder<'_> {
+                             if text.is_empty() && !content.is_empty() {
+                                 alignment = paragraph_alignment;
+                             }
++                            if !content.is_empty() {
++                                any_alignment.get_or_insert(paragraph_alignment);
++                                paragraph.get_or_insert(value);
++                            }
+                             value
+                         }
+                         // Frostline: these numbers are archived as they are.
+@@ -134,12 +173,42 @@ impl Encoder<'_> {
+             }
+         }
+ 
++        // Frostline: a label has one paragraph style, the first of its text, for
++        // all of it.
++        if let Some(style) = paragraph.filter(|_| label.is_some()) {
++            let key = self.graph.string("NSParagraphStyle");
++            for run in &mut runs {
++                run.attributes.retain(|(name, _)| *name != key);
++                run.attributes.push((key, style));
++                run.attributes.sort_by_key(|(key, _)| *key);
++            }
++        }
++        if matches!(holder, Holder::Field) {
++            // All the fields of a page have one.
++            let shadow = match self.field_shadow {
++                Some(shadow) => shadow,
++                None => {
++                    let shadow = self.graph.object("NSShadow");
++                    self.graph.set(shadow, "NSShadowVert", 1.0_f64);
++                    self.graph.set(shadow, "NSShadowColor", Value::Nil);
++                    *self.field_shadow.insert(shadow)
++                }
++            };
++            let key = self.graph.string("NSShadow");
++            for run in &mut runs {
++                run.attributes.push((key, shadow));
++            }
++        }
++
+         Ok(AttributedText {
+             archive: self.archive_runs(&text, runs, label),
+             text,
+             font,
+             color,
+             alignment,
++            any_color,
++            any_alignment,
++            first_font,
+         })
+     }
+ 
+@@ -206,19 +275,8 @@ impl Encoder<'_> {
+                 run_integer(length, &mut bytes);
+                 run_integer(index, &mut bytes);
+             }
+-            let attributes = self.graph.array(
+-                if label.is_some() {
+-                    "NSMutableArray"
+-                } else {
+-                    "NSArray"
+-                },
+-                &dictionaries,
+-            );
+-            let info = self.graph.object(if label.is_some() {
+-                "NSMutableData"
+-            } else {
+-                "NSData"
+-            });
++            let attributes = self.graph.array("NSMutableArray", &dictionaries);
++            let info = self.graph.object("NSMutableData");
+             self.graph.set(info, "NS.bytes", Value::Data(bytes));
+             self.graph.set(object, "NSAttributes", attributes);
+             self.graph.set(object, "NSAttributeInfo", info);
+@@ -301,8 +359,8 @@ impl Encoder<'_> {
+         if line_break != 0 {
+             values.push(("NSLineBreakMode", Value::Int(line_break)));
+         }
+-        if label.is_some() {
+-            values.push(("NSLineBreakStrategy", Value::Int(65535)));
++        if let Some(label) = label {
++            values.push(("NSLineBreakStrategy", Value::Int(label.strategy)));
+         }
+         if direction != -1 {
+             values.push(("NSWritingDirection", Value::Float(1.0)));
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+index 0ea5044..477d095 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+@@ -117,6 +117,7 @@ impl Encoder<'_> {
+         self.graph.set(object, "UIButtonConfigurationImage", image);
+         let symbol = element
+             .child("preferredSymbolConfiguration")
++            .filter(|symbol| super::asks_for_a_symbol(symbol))
+             .map(|c| self.symbol_configuration(c))
+             .transpose()?;
+         self.graph.set(
+@@ -142,6 +143,20 @@ impl Encoder<'_> {
+                 "UIButtonConfigurationSubtitle",
+             ),
+         ] {
++            // Frostline: a title with looks of its own. In a page that is
++            // translated ibtool keeps the characters alone.
++            let rich = if key == "title" { "attributedTitle" } else { "attributedSubtitle" };
++            if let Some(rich) = keyed(element, "attributedString", rich) {
++                // The plain title beside it counts for nothing.
++                let _ = element.attr(key);
++                let mut title = self.attributed_text(rich, None)?;
++                if self.localized {
++                    let text = self.graph.string(&title.text);
++                    title.archive = self.attributed_string(text, true);
++                }
++                self.graph.set(object, archive, title.archive);
++                continue;
++            }
+             let text = element.attr(key).unwrap_or("");
+             let text = self.text(button, &format!("configuration.{key}"), text);
+             let says = element.attr(key).is_some_and(|t| !t.is_empty());
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 1f35336..38439ce 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -1,7 +1,7 @@
+ //! Common UIKit controls and layout containers, archived against ibtool probes.
+ 
+ use super::{
+-    Element, Encoder, Fallback, Id, Value, doubles, fonts, keyed, no, number, single, words, yes,
++    Element, Encoder, Fallback, Id, Value, attributed::Holder, doubles, fonts, keyed, no, number, single, words, yes,
+ };
+ 
+ pub(super) fn enumeration(
+@@ -398,15 +398,38 @@ impl Encoder<'_> {
+ 
+     pub(super) fn text_field(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         self.control(element, object)?;
+-        // Frostline: rich text in a text field: Interface Builder's compiler
+-        // leaves the text out, and the plain text's look with it.
+-        let rich = yes(element, "usesAttributedText");
++        // Frostline: a field with rich text has no plain one, nor its look. In a
++        // storyboard that holds too when a person may change the look, and an
++        // old Interface Builder gave such a field its rich text without a word.
++        let uses = yes(element, "usesAttributedText");
++        let editing = yes(element, "allowsEditingTextAttributes");
++        let rich = uses || (editing && self.document.child("scenes").is_some());
++        let styled = if uses || (editing && self.plug_in() < 1908) {
++            keyed(element, "attributedString", "attributedText")
++                .map(|text| self.attributed_text_in(text, Holder::Field))
++                .transpose()?
++        } else {
++            None
++        };
++        if let Some(styled) = &styled {
++            self.graph.set(object, "UIAttributedText", styled.archive);
++            let text = self.graph.object("NSMutableString");
++            self.graph
++                .set(text, "NS.bytes", Value::Data(styled.text.as_bytes().to_vec()));
++            self.graph.set(object, "UIText", text);
++            if let Some((font, _)) = styled.font {
++                self.graph.set(object, "UIFont", font);
++            }
++            if let Some(color) = styled.any_color {
++                self.graph.set(object, "UITextColor", color);
++            }
++        }
+         if !rich {
+             let font = self.font_with_default(fonts::description(element), 12.0)?;
+             self.graph.set(object, "UIFont", font);
+         }
+         for (key, archive) in [("placeholder", "UIPlaceholder"), ("text", "UIText")] {
+-            if let Some(text) = element.attr(key) {
++            if let Some(text) = element.attr(key).filter(|text| key != "text" || !(rich || text.is_empty())) {
+                 let text = self.text(element, key, text);
+                 self.graph.set(object, archive, text);
+             }
+@@ -424,7 +447,11 @@ impl Encoder<'_> {
+             0,
+         )?;
+         self.graph
+-            .set(object, "UITextAlignment", if rich { 0 } else { alignment });
++            .set(object, "UITextAlignment", match &styled {
++                Some(styled) => styled.any_alignment.unwrap_or(0),
++                None if rich => 0,
++                None => alignment,
++            });
+         if !rich {
+             let color = if let Some(color) = keyed(element, "color", "textColor") {
+                 self.color(color)?
+@@ -475,11 +502,13 @@ impl Encoder<'_> {
+         self.graph.set(
+             object,
+             "UIDisableTextColorUpdateOnTraitCollectionChange",
+-            !element
+-                .children_named("nil")
+-                .any(|e| e.attr("key") == Some("textColor")),
++            styled.is_none()
++                && !element
++                    .children_named("nil")
++                    .any(|e| e.attr("key") == Some("textColor")),
+         );
+-        if border == 3 {
++        if border == 3 || element.attr("background").is_some()
++            || keyed(element, "imageReference", "background").is_some() {
+             self.graph
+                 .set(object, "UIRoundedRectBackgroundCornerRadius", 0.0);
+         }
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+index eb87aa4..8002f39 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+@@ -119,6 +119,10 @@ fn face(element: Option<&Element>) -> Result<Face<'_>, String> {
+     let Some(element) = element else {
+         return Ok(face);
+     };
++    // Frostline: the system's own font by its name.
++    if element.name != "font" && face.name == Some(".AppleSystemUIFont") {
++        face.name = None;
++    }
+     if element.name == "font" {
+         // The system's fonts have names with a dot, one for each version of
+         // iOS. Interface Builder knows the weights of one of them, and some
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/images.rs b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+index 532f7f8..6ee4545 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/images.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+@@ -16,7 +16,10 @@ impl Encoder<'_> {
+         if yes(element, "highlighted") {
+             self.graph.set(object, "UIHighlighted", 1.0_f64);
+         }
+-        if let Some(configuration) = element.child("preferredSymbolConfiguration") {
++        if let Some(configuration) = element
++            .child("preferredSymbolConfiguration")
++            .filter(|symbol| super::asks_for_a_symbol(symbol))
++        {
+             let configuration = self.symbol_configuration(configuration)?;
+             self.graph
+                 .set(object, "UIPreferredSymbolConfiguration", configuration);
+@@ -64,14 +67,44 @@ impl Encoder<'_> {
+         if mode != 0 {
+             self.graph.set(image, "UIRenderingMode", mode);
+         }
++        // Frostline: how much of a symbol is filled, and the colors of its layers.
++        let symbol = configuration.filter(|_| system);
++        if let Some(part) = symbol.map(|c| number(c, "variableValue")).transpose()?.flatten() {
++            self.graph.set(image, "UIImageVariableValue", part);
++        }
++        let mut layers = Vec::new();
++        for color in symbol
++            .filter(|c| c.attr("renderingMode") == Some("hierarchical"))
++            .and_then(|c| c.child("hierarchicalColors"))
++            .iter()
++            .flat_map(|colors| colors.children_named("color"))
++        {
++            layers.push(self.color(color)?);
++        }
+         let configuration = configuration
+             .filter(|c| {
+-                ["scale", "symbolScale", "weight", "pointSize"]
+-                    .iter()
+-                    .any(|word| c.attr(word).is_some())
++                !layers.is_empty()
++                    || ["scale", "symbolScale", "weight", "pointSize"]
++                        .iter()
++                        .any(|word| c.attr(word).is_some())
+             })
+-            .map(|c| self.symbol_configuration(c))
++            .map(|c| self.symbol_look(c))
+             .transpose()?;
++        if let Some(configuration) = configuration.filter(|_| !layers.is_empty()) {
++            let layers = self.graph.array("NSArray", &layers);
++            self.graph
++                .set(configuration, "UIHierarchicalColors", layers);
++            for (key, value) in [
++                ("UIDerivativeHierarchicalColors", false),
++                ("UISpecifiedPrefersMulticolor", true),
++                ("UIPrefersMulticolor", false),
++                ("UISpecifiedPrefersMonochrome", true),
++                ("UIPrefersMonochrome", false),
++            ] {
++                self.graph.set(configuration, key, value);
++            }
++        }
++        let configuration = configuration.map(|look| self.graph.intern(look));
+         self.graph
+             .set(image, "UISymbolImageConfiguration", configuration);
+         self.graph.set(image, "UIResourceCatalogName", Value::Nil);
+@@ -79,6 +112,11 @@ impl Encoder<'_> {
+     }
+ 
+     pub(super) fn symbol_configuration(&mut self, element: &Element) -> Result<Id, String> {
++        let object = self.symbol_look(element)?;
++        Ok(self.graph.intern(object))
++    }
++
++    fn symbol_look(&mut self, element: &Element) -> Result<Id, String> {
+         let object = self.graph.object("UIImageSymbolConfiguration");
+         for attribute in ["scale", "symbolScale"] {
+             let value = words::word(
+@@ -91,40 +129,58 @@ impl Encoder<'_> {
+                 self.graph.set(object, "UISymbolScale", value);
+             }
+         }
+-        // Frostline: a symbol as large as a text style.
+-        let style = fonts::description(element).and_then(|font| font.attr("style"));
+-        let given = style;
++        // Frostline: a symbol as large as a text style or as a font. What the
++        // element says beside it counts only when it says that it does.
++        let kind = element.attr("configurationType");
++        let font = fonts::description(element).filter(|_| matches!(kind, None | Some("font")));
++        let style = font.and_then(|font| font.attr("style"));
+         if let Some(style) = style {
+             let style = self.graph.string(style);
+             self.graph.set(object, "UITextStyle", style);
+         }
+-        let weight = words::word(
+-            element,
+-            "weight",
+-            &[
+-                ("unspecified", 0),
+-                ("ultraLight", 1),
+-                ("thin", 2),
+-                ("light", 3),
+-                ("regular", 4),
+-                ("medium", 5),
+-                ("semibold", 6),
+-                ("bold", 7),
+-                ("heavy", 8),
+-                ("black", 9),
+-            ],
+-            match given {
+-                Some("UICTFontTextStyleHeadline") => 6,
+-                Some(_) => 4,
+-                None => 0,
++        let plain = font.filter(|_| style.is_none());
++        let of_font = match (style, plain) {
++            (Some("UICTFontTextStyleHeadline"), _) => 6,
++            (Some(_), _) => 4,
++            (None, None) => 0,
++            (None, Some(font)) => match font.attr("type") {
++                Some("boldSystem") => 7,
++                Some("system") => words::word(font, "weight", WEIGHTS, 4),
++                // Also for a bold font that the document names.
++                _ => 4,
+             },
+-        );
++        };
++        let weight = match words::word(element, "weight", WEIGHTS, of_font) {
++            0 => of_font,
++            weight => weight,
++        };
+         if weight != 0 {
+             self.graph.set(object, "UISymbolWeight", weight);
+         }
+-        if let Some(size) = number(element, "pointSize")? {
++        let size = match plain {
++            None => number(element, "pointSize")?.filter(|_| matches!(kind, None | Some("pointSize"))),
++            Some(font) if !matches!(font.attr("type"), Some("system" | "boldSystem")) => {
++                number(font, "pointSize")?
++            }
++            // These have 12 when they give none, or 0.
++            Some(font) => Some(fonts::size(font)?).map(|size| if size == 0.0 { 12.0 } else { size }),
++        };
++        if let Some(size) = size.filter(|size| *size != 0.0) {
+             self.graph.set(object, "UIPointSize", single(size));
+         }
+-        Ok(self.graph.intern(object))
++        Ok(object)
+     }
+ }
++
++const WEIGHTS: words::Words = &[
++    ("unspecified", 0),
++    ("ultraLight", 1),
++    ("thin", 2),
++    ("light", 3),
++    ("regular", 4),
++    ("medium", 5),
++    ("semibold", 6),
++    ("bold", 7),
++    ("heavy", 8),
++    ("black", 9),
++];
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index 07d6a74..004e705 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -162,7 +162,7 @@ impl Encoder<'_> {
+ 
+     fn search_bar(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         if let Some(tint) = keyed(element, "color", "barTintColor") {
+-            let color = self.color(tint)?;
++            let color = self.opaque_color(tint)?;
+             self.graph.set(object, "UIBarTintColor", color);
+         }
+         let style = words::word(element, "barStyle", navigation::BAR_STYLES, 0);
+@@ -348,7 +348,13 @@ impl Encoder<'_> {
+             None => self.graph.set(object, "UIAutocapitalizationType", 0_i64),
+             // Frostline: a text view begins its sentences with a capital
+             // letter anyhow.
+-            Some(Value::Int(2)) => self.graph.remove(object, "UIAutocapitalizationType"),
++            Some(Value::Int(2)) => {
++                self.graph.remove(object, "UIAutocapitalizationType");
++                // Not in a password.
++                if self.graph.value(object, "UISecureTextEntry").is_some() {
++                    self.graph.set(object, "UIAutocapitalizationType", 0_i64);
++                }
++            }
+             Some(_) => {}
+         }
+         if self.graph.value(object, "UISecureTextEntry").is_some() {
+@@ -359,10 +365,13 @@ impl Encoder<'_> {
+                 self.graph.set(object, key, 1_i64);
+             }
+         }
+-        let color = self.system_color(
+-            "systemBlueColor",
+-            Fallback::Rgb(0.0, 0.533_333_333_3, 1.0, 1.0),
+-        );
++        let color = match self.tint_of_text(element)? {
++            Some(color) => color,
++            None => self.system_color(
++                "systemBlueColor",
++                Fallback::Rgb(0.0, 0.533_333_333_3, 1.0, 1.0),
++            ),
++        };
+         let outline = self.system_color(
+             "secondarySystemFillColor",
+             Fallback::Rgb(0.470_588_235_3, 0.470_588_235_3, 0.501_960_784_3, 0.16),
+@@ -384,6 +393,27 @@ impl Encoder<'_> {
+         Ok(())
+     }
+ 
++    /// The tint that a text view shows a highlighted text in: its own, or the one
++    /// of the view it stands in. ibtool looks no further.
++    fn tint_of_text(&mut self, element: &Element) -> Result<Option<Id>, String> {
++        let mut lead = Vec::new();
++        way(self.document, element, &mut lead);
++        // The list of views stands between the two.
++        let holder = (lead.len() > 1 && lead[0].name == "subviews").then(|| lead[1]);
++        for view in [Some(element), holder].into_iter().flatten() {
++            if let Some(tint) = keyed(view, "color", "tintColor") {
++                return self.color(tint).map(Some);
++            }
++        }
++        // The page itself has the tint of the document.
++        if holder.is_some_and(|holder| holder.attr("key") == Some("view"))
++            && let Some(tint) = keyed(self.document, "color", "tintColor")
++        {
++            return self.color(tint).map(Some);
++        }
++        Ok(None)
++    }
++
+     /// The text of a text view; the alignment too where the text is rich.
+     fn text_view_content(&mut self, element: &Element, object: Id) -> Result<Option<i64>, String> {
+         // Frostline: Interface Builder keeps the rich text beside a plain one.
+@@ -391,16 +421,27 @@ impl Encoder<'_> {
+             && let Some(attributed) = keyed(element, "attributedString", "attributedText")
+         {
+             let styled = self.attributed_text(attributed, None)?;
+-            self.graph.set(object, "UIAttributedText", styled.archive);
+-            let text = self.graph.string(&styled.text);
+-            self.graph.set(object, "UIText", text);
+-            if let Some((font, _)) = styled.font {
+-                self.graph.set(object, "UIFont", font);
+-            }
+-            if let Some(color) = styled.color {
+-                self.graph.set(object, "UITextColor", color);
++            if !styled.text.is_empty() {
++                self.graph.set(object, "UIAttributedText", styled.archive);
++                let text = self.graph.string(&styled.text);
++                self.graph.set(object, "UIText", text);
++                if let Some(font) = styled.first_font {
++                    self.graph.set(object, "UIFont", font);
++                }
++                if let Some(color) = styled.color {
++                    self.graph.set(object, "UITextColor", color);
++                }
++                return Ok(Some(styled.any_alignment.unwrap_or(4)));
+             }
+-            return Ok(Some(styled.alignment));
++        }
++        // In a storyboard one whose look a person may change has no other text.
++        if yes(element, "usesAttributedText")
++            || (yes(element, "allowsEditingTextAttributes")
++                && self.document.child("scenes").is_some())
++        {
++            let color = self.system_color("labelColor", Fallback::White(0.0, 1.0));
++            self.graph.set(object, "UITextColor", color);
++            return Ok(Some(4));
+         }
+         let color = keyed(element, "color", "textColor")
+             .map(|color| self.color(color))
+@@ -408,10 +449,6 @@ impl Encoder<'_> {
+         if let Some(color) = color {
+             self.graph.set(object, "UITextColor", color);
+         }
+-        if yes(element, "usesAttributedText") {
+-            // Frostline: rich text that isn't there: no text and no font.
+-            return Ok(None);
+-        }
+         // Frostline: plain text keeps its look in keys of its own, and with a
+         // text in it also in a rich copy of the text.
+         let font = self.font_with_default(fonts::description(element), 17.0)?;
+@@ -465,3 +502,14 @@ impl Encoder<'_> {
+         Ok(None)
+     }
+ }
++
++/// The elements that `wanted` stands in, the nearest first.
++fn way<'a>(from: &'a Element, wanted: &Element, lead: &mut Vec<&'a Element>) -> bool {
++    for child in &from.children {
++        if std::ptr::eq(child, wanted) || way(child, wanted, lead) {
++            lead.push(from);
++            return true;
++        }
++    }
++    false
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+index 2dd1592..744744a 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+@@ -246,7 +246,7 @@ impl Encoder<'_> {
+         let object = self.swapped(element, "UINavigationItem");
+         self.bind(id_of(element)?, object);
+         self.objects.push(object);
+-        if let Some(title) = element.attr("title") {
++        if let Some(title) = element.attr("title").filter(|title| !title.is_empty()) {
+             let title = self.text(element, "title", title);
+             self.graph.set(object, "UITitle", title);
+             let attributes = self.graph.dictionary("NSDictionary", &[]);

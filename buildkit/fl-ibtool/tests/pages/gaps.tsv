@@ -167,13 +167,9 @@
 16.4	Holders.storyboard	value	UIView	UICenter	4
 16.4	LayoutGuides.storyboard	class	NSMutableString		2
 16.4	Missing.storyboard	extra	UIFont	UIIBTextStyle	3
-16.4	Missing.storyboard	extra	UIImageSymbolConfiguration	UIPointSize	1
-16.4	Missing.storyboard	extra	UIImageView	UIOpaque	1
-16.4	Missing.storyboard	extra	UIImageView	UIPreferredSymbolConfiguration	1
 16.4	Missing.storyboard	missing	UIFont	UIFontDescriptor	3
 16.4	Missing.storyboard	told			4
 16.4	Missing.storyboard	value	NSString	NS.bytes	1
-16.4	Missing.storyboard	value	UIButtonConfiguration	UIButtonConfigurationPreferredSymbolConfigurationForImage	1
 16.4	Missing.storyboard	value	UIFont	NSName	3
 16.4	Missing.storyboard	value	UIFont	NSSize	3
 16.4	Missing.storyboard	value	UIFont	UIFontName	3
@@ -293,8 +289,6 @@
 16.4	Pads.storyboard	value	UILabel	UICenter	1
 16.4	Pads.storyboard	value	UIView	UIBounds	1
 16.4	Pads.storyboard	value	UIView	UICenter	1
-16.4	Pickers.storyboard	class	NSMutableArray		1
-16.4	Pickers.storyboard	class	NSMutableData		1
 16.4	Pickers.storyboard	extra	UISegmentedControl	UISubviews	1
 16.4	Pickers.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
 16.4	Pickers.storyboard	missing	NSObject	UINibTraitStorageListsKey[]	1
@@ -487,58 +481,22 @@
 16.4	SplitView.storyboard	value	UIView	UIAutoresizingMask	1
 16.4	SplitView.storyboard	value	UIView	UIBounds	45
 16.4	SplitView.storyboard	value	UIView	UICenter	49
-16.4	TextInputs.storyboard	class	NSMutableArray		1
-16.4	TextInputs.storyboard	class	NSMutableData		1
-16.4	TextInputs.storyboard	extra	UIColor	UIAlpha-Double	1
-16.4	TextInputs.storyboard	extra	UIColor	UISystemColorName	4
-16.4	TextInputs.storyboard	extra	UITextView	UIClipsToBounds	2
-16.4	TextInputs.storyboard	extra	UITextView	UIFont	1
-16.4	TextInputs.storyboard	missing	UIColor	UIAlpha-Double	2
-16.4	TextInputs.storyboard	missing	UIColor	UIBlue-Double	4
-16.4	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedAlphaComponent	1
-16.4	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedBaseColor	1
-16.4	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedContrast	1
-16.4	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedProminence	1
-16.4	TextInputs.storyboard	missing	UIColor	UIRed-Double	2
-16.4	TextInputs.storyboard	missing	UITextView	UIAutocapitalizationType	1
-16.4	TextInputs.storyboard	missing	UITextView	UITextColor	1
 16.4	TextInputs.storyboard	order	UITableView	UISubviews	1
 16.4	TextInputs.storyboard	told			2
-16.4	TextInputs.storyboard	value	NSString	NS.bytes	2
-16.4	TextInputs.storyboard	value	UIColor	NSRGB	5
-16.4	TextInputs.storyboard	value	UIColor	NSWhite	1
-16.4	TextInputs.storyboard	value	UIColor	UIAlpha	4
-16.4	TextInputs.storyboard	value	UIColor	UIBlue	4
-16.4	TextInputs.storyboard	value	UIColor	UIGreen	4
-16.4	TextInputs.storyboard	value	UIColor	UIGreen-Double	4
-16.4	TextInputs.storyboard	value	UIColor	UIRed	4
-16.4	TextInputs.storyboard	value	UITextView	UITextAlignment	1
-16.4	Values.storyboard	extra	NSDictionary	'NSFontNameAttribute'	1
 16.4	Values.storyboard	extra	NSNumber	NS.dblval	1
 16.4	Values.storyboard	extra	NSNumber	NS.intval	1
-16.4	Values.storyboard	missing	NSDictionary	'NSCTFontUIUsageAttribute'	1
 16.4	Values.storyboard	missing	NSNumber	NS.dblval	1
 16.4	Values.storyboard	missing	NSNumber	NS.intval	1
 16.4	Values.storyboard	missing	UIColor	UIWhite-Double	1
-16.4	Values.storyboard	missing	UIImageNibPlaceholder	UIImageVariableValue	2
-16.4	Values.storyboard	missing	UIImageSymbolConfiguration	UIDerivativeHierarchicalColors	1
-16.4	Values.storyboard	missing	UIImageSymbolConfiguration	UIHierarchicalColors	1
-16.4	Values.storyboard	missing	UIImageSymbolConfiguration	UIPrefersMonochrome	1
-16.4	Values.storyboard	missing	UIImageSymbolConfiguration	UIPrefersMulticolor	1
-16.4	Values.storyboard	missing	UIImageSymbolConfiguration	UISpecifiedPrefersMonochrome	1
-16.4	Values.storyboard	missing	UIImageSymbolConfiguration	UISpecifiedPrefersMulticolor	1
-16.4	Values.storyboard	missing	UIImageView	UIOpaque	5
 16.4	Values.storyboard	order	NSObject	UINibKeyValuePairsKey	1
-16.4	Values.storyboard	told			6
+16.4	Values.storyboard	shared	UIImageNibPlaceholder		1
+16.4	Values.storyboard	shared	UIImageSymbolConfiguration		1
 16.4	Values.storyboard	value	NSLayoutConstraint	NSConstant	12
-16.4	Values.storyboard	value	NSString	NS.bytes	1
 16.4	Values.storyboard	value	UIColor	UIAlpha-Double	1
 16.4	Values.storyboard	value	UIColor	UIBlue	1
 16.4	Values.storyboard	value	UIColor	UIGreen	1
 16.4	Values.storyboard	value	UIColor	UIRed	1
 16.4	Values.storyboard	value	UIColor	UIWhite-Double	1
-16.4	Values.storyboard	value	UIFont	UISystemFont	1
-16.4	Values.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
 16.4	Variations.storyboard	missing	NSSet	objects[]	3
 16.4	Variations.storyboard	missing	_UIAttributeTraitStorage	UIRecords[]	9
 16.4	Variations.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
@@ -689,8 +647,6 @@
 17.0	Base.lproj/Objects.xib	order	NSObject	UINibAccessibilityConfigurationsKey	1
 17.0	Base.lproj/Objects.xib	order	NSObject	UINibConnectionsKey	1
 17.0	Base.lproj/Objects.xib	order	NSObject	UINibTraitStorageListsKey	1
-17.0	Base.lproj/Pickers.storyboard	class	NSMutableArray		1
-17.0	Base.lproj/Pickers.storyboard	class	NSMutableData		1
 17.0	Base.lproj/Pickers.storyboard	class	NSString		4
 17.0	Base.lproj/Pickers.storyboard	extra	UISegmentedControl	UISubviews	1
 17.0	Base.lproj/Pickers.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
@@ -714,9 +670,7 @@
 17.0	Base.lproj/Settings.storyboard	extra	UIFont	UIFontMaximumPointSizeAfterScaling	1
 17.0	Base.lproj/Settings.storyboard	extra	UIFont	UIFontPointSizeForScaling	1
 17.0	Base.lproj/Settings.storyboard	extra	UIFont	UIFontTextStyleForScaling	1
-17.0	Base.lproj/Settings.storyboard	extra	UIImageView	UIOpaque	1
 17.0	Base.lproj/Settings.storyboard	missing	UIClassSwapper	UIViewControllerInteractionActivityTrackingBaseName	1
-17.0	Base.lproj/Settings.storyboard	missing	UITextField	UIRoundedRectBackgroundCornerRadius	1
 17.0	Base.lproj/Settings.storyboard	told			1
 17.0	Base.lproj/Settings.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
 17.0	Base.lproj/Tables.storyboard	order	NSObject	UINibConnectionsKey	6
@@ -755,64 +709,10 @@
 17.0	Base.lproj/Tabs.storyboard	shared	UITabBarItem		4
 17.0	Base.lproj/Tabs.storyboard	shared	UIViewController		12
 17.0	Base.lproj/Tabs.storyboard	value	NSString	NS.bytes	6
-17.0	Base.lproj/Text.storyboard	class	NSMutableArray		1
-17.0	Base.lproj/Text.storyboard	class	NSMutableData		1
-17.0	Base.lproj/Text.storyboard	class	NSMutableDictionary		1
-17.0	Base.lproj/Text.storyboard	class	NSString		1
 17.0	Base.lproj/Text.storyboard	extra	NSNumber	NS.intval	1
-17.0	Base.lproj/Text.storyboard	extra	UILabel	UIShadowOffset	1
-17.0	Base.lproj/Text.storyboard	extra	UITextField	UITextColor	1
-17.0	Base.lproj/Text.storyboard	missing	NSAttributedString	NSAttributes	1
-17.0	Base.lproj/Text.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
-17.0	Base.lproj/Text.storyboard	missing	NSMutableDictionary	'NSCTFontUIUsageOverrideAttribute'	1
 17.0	Base.lproj/Text.storyboard	missing	NSNumber	NS.dblval	1
-17.0	Base.lproj/Text.storyboard	missing	UITextField	UIAttributedText	2
-17.0	Base.lproj/Text.storyboard	missing	UITextField	UIFont	1
-17.0	Base.lproj/Text.storyboard	missing	UITextField	UIText	2
-17.0	Base.lproj/Text.storyboard	missing	UITextField	UITextColor	1
-17.0	Base.lproj/Text.storyboard	told			7
-17.0	Base.lproj/Text.storyboard	value	NSMutableParagraphStyle	NSLineBreakStrategy	1
-17.0	Base.lproj/Text.storyboard	value	NSNumber	NS.dblval	1
-17.0	Base.lproj/Text.storyboard	value	NSString	NS.bytes	3
-17.0	Base.lproj/Text.storyboard	value	UIFont	NSSize	1
-17.0	Base.lproj/Text.storyboard	value	UIFont	UIFontPointSize	1
-17.0	Base.lproj/Text.storyboard	value	UIFont	UIFontTraits	1
-17.0	Base.lproj/Text.storyboard	value	UILabel	UITextAlignment	1
-17.0	Base.lproj/Text.storyboard	value	UITextField	UIDisableTextColorUpdateOnTraitCollectionChange	2
-17.0	Base.lproj/Text.storyboard	value	UITextField	UITextAlignment	2
-17.0	Base.lproj/TextInputs.storyboard	class	NSMutableArray		1
-17.0	Base.lproj/TextInputs.storyboard	class	NSMutableData		1
-17.0	Base.lproj/TextInputs.storyboard	extra	UIColor	UIAlpha-Double	1
-17.0	Base.lproj/TextInputs.storyboard	extra	UIColor	UISystemColorName	4
-17.0	Base.lproj/TextInputs.storyboard	extra	UITextView	UIClipsToBounds	2
-17.0	Base.lproj/TextInputs.storyboard	extra	UITextView	UIFont	1
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIAlpha-Double	2
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIBlue-Double	4
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIDynamicModifiedAlphaComponent	1
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIDynamicModifiedBaseColor	1
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIDynamicModifiedContrast	1
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIDynamicModifiedProminence	1
-17.0	Base.lproj/TextInputs.storyboard	missing	UIColor	UIRed-Double	2
-17.0	Base.lproj/TextInputs.storyboard	missing	UITextView	UIAutocapitalizationType	1
-17.0	Base.lproj/TextInputs.storyboard	missing	UITextView	UITextColor	1
 17.0	Base.lproj/TextInputs.storyboard	order	UITableView	UISubviews	1
 17.0	Base.lproj/TextInputs.storyboard	told			2
-17.0	Base.lproj/TextInputs.storyboard	value	NSString	NS.bytes	2
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	NSRGB	5
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	NSWhite	1
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	UIAlpha	4
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	UIBlue	4
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	UIGreen	4
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	UIGreen-Double	4
-17.0	Base.lproj/TextInputs.storyboard	value	UIColor	UIRed	4
-17.0	Base.lproj/TextInputs.storyboard	value	UITextView	UITextAlignment	1
-17.0	Base.lproj/Translations.storyboard	extra	UINavigationItem	UIAttributedTitle	1
-17.0	Base.lproj/Translations.storyboard	extra	UINavigationItem	UITitle	1
-17.0	Base.lproj/Translations.storyboard	extra	UITextField	UIText	1
-17.0	Base.lproj/Translations.storyboard	missing	UITextField	UIAttributedText	1
-17.0	Base.lproj/Translations.storyboard	missing	UITextField	UIText	1
-17.0	Base.lproj/Translations.storyboard	told			1
-17.0	Base.lproj/Translations.storyboard	value	UITextField	UIDisableTextColorUpdateOnTraitCollectionChange	1
 17.0	Buttons.storyboard	extra	UIButton	UITintColor	1
 17.0	Buttons.storyboard	missing	UIColor	UIAlpha-Double	3
 17.0	Buttons.storyboard	missing	UIColor	UIBlue-Double	1
@@ -1000,13 +900,9 @@
 17.0	Menu.xib	order	NSObject	UINibConnectionsKey	1
 17.0	Menus.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Missing.storyboard	extra	UIFont	UIIBTextStyle	3
-17.0	Missing.storyboard	extra	UIImageSymbolConfiguration	UIPointSize	1
-17.0	Missing.storyboard	extra	UIImageView	UIOpaque	1
-17.0	Missing.storyboard	extra	UIImageView	UIPreferredSymbolConfiguration	1
 17.0	Missing.storyboard	missing	UIFont	UIFontDescriptor	3
 17.0	Missing.storyboard	told			4
 17.0	Missing.storyboard	value	NSString	NS.bytes	1
-17.0	Missing.storyboard	value	UIButtonConfiguration	UIButtonConfigurationPreferredSymbolConfigurationForImage	1
 17.0	Missing.storyboard	value	UIFont	NSName	3
 17.0	Missing.storyboard	value	UIFont	NSSize	3
 17.0	Missing.storyboard	value	UIFont	UIFontName	3
@@ -1129,8 +1025,6 @@
 17.0	OutletOrder.storyboard	order	NSObject	UINibConnectionsKey	2
 17.0	OutletOrder.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 17.0	OutletOrder.storyboard	shared	UIProxyObject		4
-17.0	Pickers.storyboard	class	NSMutableArray		1
-17.0	Pickers.storyboard	class	NSMutableData		1
 17.0	Pickers.storyboard	extra	UISegmentedControl	UISubviews	1
 17.0	Pickers.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
 17.0	Pickers.storyboard	missing	NSObject	UINibTraitStorageListsKey[]	1
@@ -1204,9 +1098,7 @@
 17.0	Settings.storyboard	extra	UIFont	UIFontMaximumPointSizeAfterScaling	1
 17.0	Settings.storyboard	extra	UIFont	UIFontPointSizeForScaling	1
 17.0	Settings.storyboard	extra	UIFont	UIFontTextStyleForScaling	1
-17.0	Settings.storyboard	extra	UIImageView	UIOpaque	1
 17.0	Settings.storyboard	missing	UIClassSwapper	UIViewControllerInteractionActivityTrackingBaseName	1
-17.0	Settings.storyboard	missing	UITextField	UIRoundedRectBackgroundCornerRadius	1
 17.0	Settings.storyboard	told			1
 17.0	Settings.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
 17.0	SizeClasses.storyboard	class	UILabel		2
@@ -1335,12 +1227,8 @@
 17.0	Stacks.storyboard	missing	NSObject	UINibObjectsKey[]	1
 17.0	Stacks.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Stacks.storyboard	value	UIStackView	UIAutoresizingMask	1
-17.0	SymbolFonts.xib	extra	UIImageView	UIOpaque	26
-17.0	SymbolFonts.xib	missing	UIImageSymbolConfiguration	UIPointSize	21
-17.0	SymbolFonts.xib	missing	UIImageSymbolConfiguration	UISymbolWeight	23
-17.0	SymbolFonts.xib	shared	UIImageSymbolConfiguration		21
+17.0	SymbolFonts.xib	shared	UIImageSymbolConfiguration		3
 17.0	SymbolFonts.xib	told			2
-17.0	SymbolFonts.xib	value	UIImageSymbolConfiguration	UIPointSize	1
 17.0	Tables.storyboard	order	NSObject	UINibConnectionsKey	6
 17.0	Tables.storyboard	order	UIClassSwapper	UIStoryboardSegueTemplates	1
 17.0	Tables.storyboard	order	UITableView	UISubviews	2
@@ -1373,108 +1261,31 @@
 17.0	Tabs.storyboard	shared	UITabBarItem		4
 17.0	Tabs.storyboard	shared	UIViewController		12
 17.0	Tabs.storyboard	value	NSString	NS.bytes	6
-17.0	Text.storyboard	class	NSMutableArray		2
-17.0	Text.storyboard	class	NSMutableData		1
-17.0	Text.storyboard	class	NSMutableDictionary		1
 17.0	Text.storyboard	extra	NSNumber	NS.intval	1
-17.0	Text.storyboard	extra	UILabel	UIShadowOffset	1
-17.0	Text.storyboard	extra	UITextField	UITextColor	1
-17.0	Text.storyboard	missing	NSAttributedString	NSAttributeInfo	1
-17.0	Text.storyboard	missing	NSAttributedString	NSAttributes	1
-17.0	Text.storyboard	missing	NSAttributedString	NSAttributes[]	2
-17.0	Text.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
-17.0	Text.storyboard	missing	NSMutableDictionary	'NSCTFontUIUsageOverrideAttribute'	1
 17.0	Text.storyboard	missing	NSNumber	NS.dblval	1
-17.0	Text.storyboard	missing	UITextField	UIAttributedText	2
-17.0	Text.storyboard	missing	UITextField	UIFont	1
-17.0	Text.storyboard	missing	UITextField	UIText	2
-17.0	Text.storyboard	missing	UITextField	UITextColor	1
-17.0	Text.storyboard	told			7
-17.0	Text.storyboard	value	NSMutableParagraphStyle	NSLineBreakStrategy	1
-17.0	Text.storyboard	value	NSNumber	NS.dblval	1
-17.0	Text.storyboard	value	NSString	NS.bytes	4
-17.0	Text.storyboard	value	UIFont	NSSize	1
-17.0	Text.storyboard	value	UIFont	UIFontPointSize	1
-17.0	Text.storyboard	value	UIFont	UIFontTraits	1
-17.0	Text.storyboard	value	UILabel	UITextAlignment	1
-17.0	Text.storyboard	value	UITextField	UIDisableTextColorUpdateOnTraitCollectionChange	2
-17.0	Text.storyboard	value	UITextField	UITextAlignment	2
-17.0	TextInputs.storyboard	class	NSMutableArray		1
-17.0	TextInputs.storyboard	class	NSMutableData		1
-17.0	TextInputs.storyboard	extra	UIColor	UIAlpha-Double	1
-17.0	TextInputs.storyboard	extra	UIColor	UISystemColorName	4
-17.0	TextInputs.storyboard	extra	UITextView	UIClipsToBounds	2
-17.0	TextInputs.storyboard	extra	UITextView	UIFont	1
-17.0	TextInputs.storyboard	missing	UIColor	UIAlpha-Double	2
-17.0	TextInputs.storyboard	missing	UIColor	UIBlue-Double	4
-17.0	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedAlphaComponent	1
-17.0	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedBaseColor	1
-17.0	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedContrast	1
-17.0	TextInputs.storyboard	missing	UIColor	UIDynamicModifiedProminence	1
-17.0	TextInputs.storyboard	missing	UIColor	UIRed-Double	2
-17.0	TextInputs.storyboard	missing	UITextView	UIAutocapitalizationType	1
-17.0	TextInputs.storyboard	missing	UITextView	UITextColor	1
 17.0	TextInputs.storyboard	order	UITableView	UISubviews	1
 17.0	TextInputs.storyboard	told			2
-17.0	TextInputs.storyboard	value	NSString	NS.bytes	2
-17.0	TextInputs.storyboard	value	UIColor	NSRGB	5
-17.0	TextInputs.storyboard	value	UIColor	NSWhite	1
-17.0	TextInputs.storyboard	value	UIColor	UIAlpha	4
-17.0	TextInputs.storyboard	value	UIColor	UIBlue	4
-17.0	TextInputs.storyboard	value	UIColor	UIGreen	4
-17.0	TextInputs.storyboard	value	UIColor	UIGreen-Double	4
-17.0	TextInputs.storyboard	value	UIColor	UIRed	4
-17.0	TextInputs.storyboard	value	UITextView	UITextAlignment	1
-17.0	Translations.storyboard	extra	UINavigationItem	UIAttributedTitle	1
-17.0	Translations.storyboard	extra	UINavigationItem	UITitle	1
-17.0	Translations.storyboard	extra	UITextField	UIText	1
-17.0	Translations.storyboard	missing	UITextField	UIAttributedText	1
-17.0	Translations.storyboard	missing	UITextField	UIText	1
-17.0	Translations.storyboard	told			1
-17.0	Translations.storyboard	value	UITextField	UIDisableTextColorUpdateOnTraitCollectionChange	1
-17.0	Values.storyboard	extra	NSDictionary	'NSFontNameAttribute'	1
 17.0	Values.storyboard	extra	NSNumber	NS.dblval	1
 17.0	Values.storyboard	extra	NSNumber	NS.intval	1
-17.0	Values.storyboard	missing	NSDictionary	'NSCTFontUIUsageAttribute'	1
 17.0	Values.storyboard	missing	NSNumber	NS.dblval	1
 17.0	Values.storyboard	missing	NSNumber	NS.intval	1
 17.0	Values.storyboard	missing	UIColor	UIWhite-Double	1
-17.0	Values.storyboard	missing	UIImageNibPlaceholder	UIImageVariableValue	2
-17.0	Values.storyboard	missing	UIImageSymbolConfiguration	UIDerivativeHierarchicalColors	1
-17.0	Values.storyboard	missing	UIImageSymbolConfiguration	UIHierarchicalColors	1
-17.0	Values.storyboard	missing	UIImageSymbolConfiguration	UIPrefersMonochrome	1
-17.0	Values.storyboard	missing	UIImageSymbolConfiguration	UIPrefersMulticolor	1
-17.0	Values.storyboard	missing	UIImageSymbolConfiguration	UISpecifiedPrefersMonochrome	1
-17.0	Values.storyboard	missing	UIImageSymbolConfiguration	UISpecifiedPrefersMulticolor	1
-17.0	Values.storyboard	missing	UIImageView	UIOpaque	5
 17.0	Values.storyboard	order	NSObject	UINibKeyValuePairsKey	1
-17.0	Values.storyboard	told			6
+17.0	Values.storyboard	shared	UIImageNibPlaceholder		1
+17.0	Values.storyboard	shared	UIImageSymbolConfiguration		1
 17.0	Values.storyboard	value	NSLayoutConstraint	NSConstant	12
-17.0	Values.storyboard	value	NSString	NS.bytes	1
 17.0	Values.storyboard	value	UIColor	UIAlpha-Double	1
 17.0	Values.storyboard	value	UIColor	UIBlue	1
 17.0	Values.storyboard	value	UIColor	UIGreen	1
 17.0	Values.storyboard	value	UIColor	UIRed	1
 17.0	Values.storyboard	value	UIColor	UIWhite-Double	1
-17.0	Values.storyboard	value	UIFont	UISystemFont	1
-17.0	Values.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
-17.0	Values.xib	extra	NSDictionary	'NSFontNameAttribute'	1
 17.0	Values.xib	extra	NSNumber	NS.dblval	1
 17.0	Values.xib	extra	NSNumber	NS.intval	1
-17.0	Values.xib	missing	NSDictionary	'NSCTFontUIUsageAttribute'	1
 17.0	Values.xib	missing	NSNumber	NS.dblval	1
 17.0	Values.xib	missing	NSNumber	NS.intval	1
-17.0	Values.xib	missing	UIImageNibPlaceholder	UIImageVariableValue	2
-17.0	Values.xib	missing	UIImageSymbolConfiguration	UIDerivativeHierarchicalColors	1
-17.0	Values.xib	missing	UIImageSymbolConfiguration	UIHierarchicalColors	1
-17.0	Values.xib	missing	UIImageSymbolConfiguration	UIPrefersMonochrome	1
-17.0	Values.xib	missing	UIImageSymbolConfiguration	UIPrefersMulticolor	1
-17.0	Values.xib	missing	UIImageSymbolConfiguration	UISpecifiedPrefersMonochrome	1
-17.0	Values.xib	missing	UIImageSymbolConfiguration	UISpecifiedPrefersMulticolor	1
-17.0	Values.xib	missing	UIImageView	UIOpaque	5
-17.0	Values.xib	told			6
+17.0	Values.xib	shared	UIImageNibPlaceholder		1
+17.0	Values.xib	shared	UIImageSymbolConfiguration		1
 17.0	Values.xib	value	NSLayoutConstraint	NSConstant	16
-17.0	Values.xib	value	NSString	NS.bytes	1
 17.0	Values.xib	value	UIColor	UIAlpha-Double	1
 17.0	Values.xib	value	UIColor	UIBlue	1
 17.0	Values.xib	value	UIColor	UIBlue-Double	1
@@ -1482,8 +1293,6 @@
 17.0	Values.xib	value	UIColor	UIGreen-Double	1
 17.0	Values.xib	value	UIColor	UIRed	1
 17.0	Values.xib	value	UIColor	UIRed-Double	1
-17.0	Values.xib	value	UIFont	UISystemFont	1
-17.0	Values.xib	value	UIFontDescriptor	UIFontDescriptorOptions	1
 17.0	Variations.storyboard	missing	NSSet	objects[]	3
 17.0	Variations.storyboard	missing	_UIAttributeTraitStorage	UIRecords[]	9
 17.0	Variations.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
@@ -1498,20 +1307,9 @@
 17.0	VariedCells.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
 17.0	VariedCells.storyboard	order	_UITraitStorageList	UITraitStorages	5
 17.0	VariedCells.storyboard	value	NSString	NS.bytes	1
-17.0	Versions-old.storyboard	extra	UITextField	UIFont	1
-17.0	Versions-old.storyboard	extra	UITextField	UITextColor	1
 17.0	Versions-old.storyboard	missing	NSMutableDictionary	NSNumber(NS.intval=0)	1
-17.0	Versions-old.storyboard	missing	UITextField	UIAttributedText	2
-17.0	Versions-old.storyboard	missing	UITextField	UIText	2
-17.0	Versions-old.storyboard	told			1
 17.0	Versions-old.storyboard	value	NSString	NS.bytes	1
 17.0	Versions-old.storyboard	value	UISwitch	UIBounds	1
 17.0	Versions-old.storyboard	value	UISwitch	UICenter	1
-17.0	Versions-old.storyboard	value	UITextField	UIDisableTextColorUpdateOnTraitCollectionChange	2
 17.0	Versions.storyboard	extra	UIButton	UIButtonStatefulContent	1
-17.0	Versions.storyboard	extra	UITextField	UIFont	1
-17.0	Versions.storyboard	extra	UITextField	UITextColor	1
-17.0	Versions.storyboard	missing	UITextField	UIAttributedText	1
-17.0	Versions.storyboard	missing	UITextField	UIText	1
 17.0	Versions.storyboard	told			1
-17.0	Versions.storyboard	value	UITextField	UIDisableTextColorUpdateOnTraitCollectionChange	1
