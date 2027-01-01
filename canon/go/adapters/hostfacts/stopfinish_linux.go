@@ -372,25 +372,60 @@ func (s *Stopper) ownAppRun(ctx context.Context, rec map[string]any) string {
 	return p
 }
 
-// dropSecrets deletes the launch's secret payload its record names, when it names a regular file directly in the state's secrets
-// folder (its clean path, no dot file), unlinked through the folder itself so that no link on the way is followed.
+// secretsPayload is a start's payload in its own folder of the state's secrets folder (frostline_core._private_launch_file).
+const secretsPayload = "launch.json"
+
+// dropSecrets deletes the launch's secret payload, and the folder of its own that it was in: SESSION/launch.json, whether the record names
+// it or not (an `up` that was killed may have written it before its record said so), and the file that the record names, which an older
+// kit made directly in the state's secrets folder. That path must be clean and without a dot name, and each step is taken through the
+// folder before it, so that no link on the way is followed.
 func (s *Stopper) dropSecrets(rec map[string]any) {
-	sec, _ := rec["secrets"].(map[string]any)
-	p, _ := sec["file"].(string)
 	dir := filepath.Join(s.State, "secrets")
-	if p == "" || filepath.Clean(p) != p || filepath.Dir(p) != dir || strings.HasPrefix(filepath.Base(p), ".") {
-		return
-	}
 	dfd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return
 	}
 	defer func() { _ = unix.Close(dfd) }()
-	var st unix.Stat_t
-	if unix.Fstatat(dfd, filepath.Base(p), &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+	if id, _ := rec["id"].(string); id != "" && !strings.HasPrefix(id, ".") && !strings.Contains(id, "/") {
+		dropSecretsFolder(dfd, id, time.Time{})
+	}
+	sec, _ := rec["secrets"].(map[string]any)
+	p, _ := sec["file"].(string)
+	rel, inside := strings.CutPrefix(p, dir+"/")
+	if !inside || filepath.Clean(p) != p || strings.HasPrefix(rel, ".") {
 		return
 	}
-	_ = unix.Unlinkat(dfd, filepath.Base(p), 0)
+	if own, name, nested := strings.Cut(rel, "/"); !nested {
+		dropSecretsFile(dfd, rel, time.Time{})
+	} else if name == secretsPayload {
+		dropSecretsFolder(dfd, own, time.Time{})
+	}
+}
+
+// dropSecretsFolder deletes the payload in the folder NAME of DFD, and the folder when that leaves it empty. With a BEFORE only what is
+// older than that: the folder of a start that is about to write its payload is young.
+func dropSecretsFolder(dfd int, name string, before time.Time) {
+	own, err := unix.Openat(dfd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	var st unix.Stat_t
+	err = unix.Fstat(own, &st)
+	dropSecretsFile(own, secretsPayload, before)
+	_ = unix.Close(own)
+	if err == nil && (before.IsZero() || time.Unix(st.Mtim.Unix()).Before(before)) {
+		_ = unix.Unlinkat(dfd, name, unix.AT_REMOVEDIR)
+	}
+}
+
+func dropSecretsFile(dfd int, name string, before time.Time) {
+	var st unix.Stat_t
+	if unix.Fstatat(dfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return
+	}
+	if before.IsZero() || time.Unix(st.Mtim.Unix()).Before(before) {
+		_ = unix.Unlinkat(dfd, name, 0)
+	}
 }
 
 // sweepSecrets deletes every payload older than secretsMaxAge: a launch killed before its runner read it leaves its file.
@@ -400,9 +435,21 @@ func (s *Stopper) sweepSecrets() {
 	if err != nil {
 		return
 	}
+	dfd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(dfd) }()
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if e.IsDir() {
+			dropSecretsFolder(dfd, name, s.now().Add(-secretsMaxAge))
+			continue
+		}
+		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		info, err := os.Lstat(filepath.Join(dir, name))
