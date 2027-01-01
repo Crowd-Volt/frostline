@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"frostline/api/https"
@@ -31,6 +30,7 @@ import (
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/lookcall"
+	"frostline/cli/newer"
 	"frostline/cli/recordanalyze"
 	"frostline/cli/refusal"
 	"frostline/cli/remote"
@@ -564,7 +564,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		shot.write(app, reply.Code, parsed.JSON)
 	}
 	if verb == "up" && reply.Code == 0 && app.remote == nil && !dispatchOnly {
-		sayNewerRelease(app.stderr, local.StateDir(), configuredKit(), time.Now())
+		newer.Say(app.stderr, local.StateDir(), configuredKit())
 	}
 	return reply.Code
 }

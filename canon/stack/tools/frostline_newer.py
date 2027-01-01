@@ -2,7 +2,7 @@
 
 It asks the kit's own get.sh (--look: the newest release's signed list of files, nothing of the kit itself) and writes
 STATE/newer-release.json when that release is newer than KIT. `frostline up` says it then, once a day
-(canon/go/cmd/frostline/newer.go). It never updates: the kit is the whole machine's and every phone has to be down for it, so a person
+(canon/go/cli/newer/newer.go). It never updates: the kit is the whole machine's and every phone has to be down for it, so a person
 runs `frostline update`. The request names nothing about this machine or its account.
 
 A kit that is no release is not asked for, and /etc/frostline/update-look with the word `off` turns it off for the machine.
@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_update as FU  # noqa: E402
 
-NEWER = "newer-release.json"  # newer.go reads it
+NEWER = "newer-release.json"  # canon/go/cli/newer reads it
 OFF = Path("/etc/frostline/update-look")
 
 

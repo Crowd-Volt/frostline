@@ -1,4 +1,4 @@
-package main
+package newer
 
 import (
 	"bytes"
@@ -23,29 +23,29 @@ func TestANewerReleaseIsSaidOnceADay(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			kit, state := t.TempDir(), t.TempDir()
-			writeNewer(t, filepath.Join(kit, "stack", "KIT-FILES.json"), `{"release": "`+c.release+`"}`)
+			write(t, filepath.Join(kit, "stack", "KIT-FILES.json"), `{"release": "`+c.release+`"}`)
 			if c.found != "" {
-				writeNewer(t, filepath.Join(state, newerFile), c.found)
+				write(t, filepath.Join(state, foundFile), c.found)
 			}
-			say := func(at time.Time) string {
+			heard := func(at time.Time) string {
 				var out bytes.Buffer
-				sayNewerRelease(&out, state, kit, at)
+				say(&out, state, kit, at)
 				return out.String()
 			}
-			if got := say(now); got != c.want {
+			if got := heard(now); got != c.want {
 				t.Fatalf("said %q, want %q", got, c.want)
 			}
-			if got := say(now.Add(time.Hour)); got != "" {
+			if got := heard(now.Add(time.Hour)); got != "" {
 				t.Fatalf("an hour later it said %q again", got)
 			}
-			if got := say(now.Add(25 * time.Hour)); got != c.want {
+			if got := heard(now.Add(25 * time.Hour)); got != c.want {
 				t.Fatalf("a day later it said %q, want %q", got, c.want)
 			}
 		})
 	}
 }
 
-func writeNewer(t *testing.T, path, text string) {
+func write(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)
