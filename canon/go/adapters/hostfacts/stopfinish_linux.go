@@ -378,7 +378,8 @@ const secretsPayload = "launch.json"
 // dropSecrets deletes the launch's secret payload, and the folder of its own that it was in: SESSION/launch.json, whether the record names
 // it or not (an `up` that was killed may have written it before its record said so), and the file that the record names, which an older
 // kit made directly in the state's secrets folder. That path must be clean and without a dot name, and each step is taken through the
-// folder before it, so that no link on the way is followed.
+// folder before it, so that no link on the way is followed. The phone's processes can write in the folder that is the session's own: it
+// goes with all that is in it, so that no other name or copy of the payload stays.
 func (s *Stopper) dropSecrets(rec map[string]any) {
 	dir := filepath.Join(s.State, "secrets")
 	dfd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -402,18 +403,26 @@ func (s *Stopper) dropSecrets(rec map[string]any) {
 	}
 }
 
-// dropSecretsFolder deletes the payload in the folder NAME of DFD, and the folder when that leaves it empty. With a BEFORE only what is
-// older than that: the folder of a start that is about to write its payload is young.
+// dropSecretsFolder deletes the folder NAME of DFD with all that is in it, and no link leads it out of there. With a BEFORE (the sweep, which
+// knows no session of the folder) it deletes a payload older than that, and an older folder that is empty then: the folder of a start that
+// is about to write its payload is young.
 func dropSecretsFolder(dfd int, name string, before time.Time) {
 	own, err := unix.Openat(dfd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return
 	}
+	defer func() { _ = unix.Close(own) }()
+	if before.IsZero() {
+		if root, opened := os.OpenRoot("/proc/self/fd/" + strconv.Itoa(dfd)); opened == nil {
+			_ = root.RemoveAll(name)
+			_ = root.Close()
+		}
+		return
+	}
 	var st unix.Stat_t
 	err = unix.Fstat(own, &st)
 	dropSecretsFile(own, secretsPayload, before)
-	_ = unix.Close(own)
-	if err == nil && (before.IsZero() || time.Unix(st.Mtim.Unix()).Before(before)) {
+	if err == nil && time.Unix(st.Mtim.Unix()).Before(before) {
 		_ = unix.Unlinkat(dfd, name, unix.AT_REMOVEDIR)
 	}
 }

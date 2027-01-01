@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import time
 from collections.abc import Callable
@@ -313,10 +314,17 @@ def _supervise_standby(
     import frostline_watch as W
 
     ctl, watch, ready, expire_at, expired = None, None, False, None, None
+    taken = False
     idle_s = float((s.get("standby") or {}).get("idle_s") or 0)
+    secrets_dir, touched = fl.SECRETS_DIR / str(s.get("id")), 0.0
     bound = time.time() + float(s.get("app_seconds") or 600) + 60
     try:
         while time.time() < bound and proc.poll() is None and not stop_file.exists():
+            if time.monotonic() - touched > 60:
+                # its folder for an `up`'s secrets is empty and old, as the ones that the sweeps take after ten minutes
+                touched = time.monotonic()
+                with contextlib.suppress(OSError):
+                    os.utime(secrets_dir, follow_symlinks=False)
             if ctl is None:
                 own = fl.own_app_run(fl.read_session() or s)
                 if own is not None and (fl.R / "control" / own.name).is_dir():
@@ -348,6 +356,7 @@ def _supervise_standby(
                 return False
             if ctl is not None:
                 if (ctl / "frostline-claim.taken").exists():
+                    taken = True
                     return True
                 if not ready and (ctl / "standby.ready").is_file():
                     try:
@@ -413,6 +422,8 @@ def _supervise_standby(
     finally:
         if watch is not None:
             watch.close()
+        if not taken:  # no runner reads what is in it any more
+            fl._standby_secrets_drop(s.get("id"))
     return False
 
 
@@ -674,7 +685,12 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             },
         )
         entries, shown = fl.claim_shown(d, store), []
+        secrets, named = None, False
         try:
+            # the last check that can still send this `up` to a plain start: the values, in a file without a name until the phone is its own
+            if fl._warm_given(a, "secret_env"):
+                secrets, cur["secrets"] = fl._claim_secrets(a, s)
+                before["secrets"] = None
             # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing.
             # fix b: a launching (booting) standby the supervisor flipped to standby since that read is claimed once more.
             while not fl.write_session(
@@ -697,6 +713,17 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 fl.hide_from_tree(s, gone)
             shown = fl.show_to_tree(s, entries)
             stage("show")
+            if secrets is not None:
+                named = (
+                    True  # from here on a process of the phone may have read the values
+                )
+                try:
+                    secrets.publish()
+                except FileExistsError:
+                    raise fl.Fail(
+                        "no-session",
+                        "--secrets: another file lies at their place in the standby",
+                    ) from None
             fl.control_write(
                 cfd,
                 "frostline-claim.req",
@@ -707,6 +734,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     "receipt_sha256": digest,
                     "app_data_store": str(store) if store else None,
                     "clear_state": bool(getattr(a, "clear_state", False)),
+                    "secrets": secrets
+                    is not None,  # that there are some, never what or where
                     "claim_bound_end": sb["claim_bound_end"],
                     "app_arguments": [
                         str(x) for x in getattr(a, "app_arg", None) or []
@@ -722,7 +751,20 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     and not (_ctl / "frostline-claim.taken").exists()
                     and os.path.samestat(os.fstat(cfd), _ctl.stat())
                 )
-            if unpublished:
+            if named and secrets is not None and not _claim_asked(_ctl):
+                # the phone has seen the values, or has a file of its own at their place: it is nobody's any more, and ends
+                secrets.unlink()
+                a._pool_stopped = s["id"]
+                with contextlib.suppress(
+                    OSError
+                ):  # a full disk: its record stays a claimed one's, which no `up` takes, and the claim's bound ends it
+                    fl._standby_stop_now(
+                        fl.STATE, s, "the claim of a standby with --secrets failed"
+                    )
+                fl.hide_from_tree(s, shown)
+            elif unpublished:
+                if secrets is not None:
+                    secrets.unlink()
                 # what the claim showed goes too (a failed show detached its own)
                 fl.hide_from_tree(s, shown)
                 back = fl.read_session() or {}
@@ -734,6 +776,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     )
             raise
         finally:
+            if secrets is not None:
+                secrets.close()
             os.close(cfd)
     finally:
         os.close(lock_fd)
@@ -878,8 +922,6 @@ STANDBY_BOOTING = (
 WARM_PLAIN_ONLY = (
     "label",  # dj-field B2: a pooled claim returns before the label is written
     "name",
-    "secrets",
-    "secret_env",
     "take_over_data",
     "from_device",
     "exec_host",
@@ -915,6 +957,8 @@ WARM_DEFAULT_ONLY = (
     "posture",
 )
 WARM_CLAIM_OK = (
+    "secrets",  # the claim hands them over once the phone is its own (_claim_secrets_refused)
+    "secret_env",
     "app_arg",  # the claim carries them to the app (_claim_arguments_refused: but no secret one)
     "sleep_idle",  # the core writes it on the claimed session's record once the up has answered
     "requires",  # the core checks it before the launch; nothing of the device depends on it
@@ -1046,6 +1090,43 @@ def _claim_arguments_refused(fl: ModuleType, a: argparse.Namespace) -> str | Non
     return None
 
 
+def _standby_secrets_id(fl: ModuleType, sid: object) -> list[int] | None:
+    """which folder a waiting phone's tree was shown for the secrets of the `up` that takes it (made empty with the phone, up_effects
+    start_supervisor), or None: a folder that was swept and made again is not the one the phone sees"""
+    try:
+        st = os.lstat(fl.SECRETS_DIR / str(sid))
+    except OSError:
+        return None
+    return [st.st_dev, st.st_ino] if stat.S_ISDIR(st.st_mode) else None
+
+
+def _standby_secrets_drop(fl: ModuleType, sid: object) -> None:
+    """a waiting phone ended without an app: its folder goes, with what an `up` that was killed in its claim left in it, and whatever a
+    process of the phone made of that there (another name, a copy). rmtree follows no link"""
+    import shutil
+
+    if fl._standby_secrets_id(sid) is not None:
+        shutil.rmtree(fl.SECRETS_DIR / str(sid), ignore_errors=True)
+
+
+def _claim_secrets_refused(
+    fl: ModuleType, a: argparse.Namespace, s: dict[str, Any]
+) -> str | None:
+    """why a claim of the waiting phone S cannot carry this `up`'s --secrets to its app, or None. --secret-arg is _claim_arguments_refused's."""
+    if not fl._warm_given(a, "secret_env"):
+        return (
+            "--secrets needs a plain launch without --secret-env"
+            if fl._warm_given(a, "secrets")
+            else None
+        )
+    shown = (s.get("standby") or {}).get("secrets_dir")
+    if not shown:
+        return "--secrets: the standby cannot take them"
+    if fl._standby_secrets_id(s.get("id")) != shown:
+        return "--secrets: the standby's folder for them is gone"
+    return None
+
+
 def _warm_mismatch(
     fl: ModuleType, a: argparse.Namespace, s: dict[str, Any], now: float | None = None
 ) -> str | None:
@@ -1057,7 +1138,7 @@ def _warm_mismatch(
     for dest in WARM_PLAIN_ONLY:
         if fl._warm_given(a, dest):
             return "--{} needs a plain launch".format(dest.replace("_", "-"))
-    if why := fl._claim_arguments_refused(a):
+    if why := fl._claim_arguments_refused(a) or fl._claim_secrets_refused(a, s):
         return why
     if fl._net_fakes_waiting():
         return "net fake: the app must meet it from its first call"
@@ -1161,6 +1242,17 @@ def _pool_epoch(fl: ModuleType, bump: bool = False, state: Path | None = None) -
     return n
 
 
+def _claim_asked(ctl: Path) -> bool:
+    """the runner of the phone with the control folder CTL has the request of a claim, or finds it there"""
+    # the runner takes the request with one rename: the source is looked for before the destination
+    try:
+        return (ctl / "frostline-claim.req").exists() or (
+            ctl / "frostline-claim.taken"
+        ).exists()
+    except OSError:
+        return False
+
+
 def _standby_stop(fl: ModuleType, state_dir: Path, s: dict[str, Any], why: str) -> bool:
     """stop an unclaimed standby as `down` stops one (teardown in CONTROL, then the stop marker), under its claim lock. False when
     a claim took it first (then it is a normal session and is left alone). Only this device's own up/down call it (lab 3 v198:
@@ -1180,21 +1272,29 @@ def _standby_stop(fl: ModuleType, state_dir: Path, s: dict[str, Any], why: str) 
         standby = cur.get("standby") or {}
         if standby.get("claimed_at"):
             return False
-        own = fl.own_app_run(cur)
-        if own is not None:
-            try:
-                cfd, _ = fl.control_dir(own)
-                try:
-                    fcntl.flock(cfd, fcntl.LOCK_EX)
-                    fl.control_write(cfd, "teardown", {"t": time.time(), "why": why})
-                finally:
-                    os.close(cfd)
-            except (fl.Fail, OSError):
-                pass  # run.sh also publishes teardown when the supervisor stops it
-        (Path(state_dir) / ("stop-" + s["id"])).write_text(str(time.time()))
+        fl._standby_stop_now(state_dir, cur, why)
         return True
     finally:
         os.close(lock)
+
+
+def _standby_stop_now(
+    fl: ModuleType, state_dir: Path, s: dict[str, Any], why: str
+) -> None:
+    """the two marks that end the standby S; the caller holds its claim lock. The supervisor's comes last, and also when the other fails"""
+    try:
+        own = fl.own_app_run(s)
+        if own is not None:
+            cfd, _ = fl.control_dir(own)
+            try:
+                fcntl.flock(cfd, fcntl.LOCK_EX)
+                fl.control_write(cfd, "teardown", {"t": time.time(), "why": why})
+            finally:
+                os.close(cfd)
+    except (fl.Fail, OSError):
+        pass  # run.sh also publishes teardown when the supervisor stops it
+    finally:
+        (Path(state_dir) / ("stop-" + s["id"])).write_text(str(time.time()))
 
 
 def _pool_discard(
@@ -1363,9 +1463,11 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
                 cur, why
             )  # stops it if still free; waits for it to end either way
         elif cur.get("id") == s.get("id") and (
-            cur.get("state") in ("ended", "failed") or not fl.supervisor_alive(cur)
+            cur.get("state") in ("ended", "failed")
+            or not fl.supervisor_alive(cur)
+            or getattr(a, "_pool_stopped", None) == cur.get("id")
         ):
-            # it ended by itself, claimed or not. One that lives on is another up's by now and is left alone
+            # it ended by itself, claimed or not, or this up stopped it in its claim. One that lives on is another up's by now and is left alone
             warm["discard_s"] = fl._pool_wait_gone(cur)
         return None
     finally:

@@ -277,7 +277,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
         1,
         "host: STATE/control/<run name>, O_NOFOLLOW",
     ),
-    "tools/frostline_warm_pool.py:_standby_stop": (
+    "tools/frostline_warm_pool.py:_standby_stop_now": (
         1,
         "host: the standby's R/control folder",
     ),

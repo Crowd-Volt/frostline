@@ -36,6 +36,7 @@ def load(
         "math",
         "os",
         "re",
+        "stat",
         "subprocess",
         "sys",
         "time",
@@ -63,6 +64,14 @@ def load(
     namespace.setdefault("hide_from_tree", lambda *_a: None)
     namespace.setdefault("shown_for_its_app", lambda *_a: [])
     namespace.setdefault("__file__", str(source))
+    # the way of an `up`'s secrets to the standby: test_standby_secrets' subject, and part of what every claim looks at
+    names = names | {
+        "_claim_asked",
+        "_claim_secrets_refused",
+        "_standby_secrets_drop",
+        "_standby_secrets_id",
+        "_standby_stop_now",
+    }
     for path in (source, source.with_name("frostline_warm_pool.py")):
         tree = ast.parse(path.read_text())
         keep: list[ast.stmt] = [

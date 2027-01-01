@@ -326,6 +326,9 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
         grant.append({'kind': 'dir', 'path': rel(Path(secrets_file).parent)})
     elif secrets_file:
         grant.append({'kind': 'file', 'path': rel(secrets_file)})
+    waiting = flag_value(argv, '--standby-secrets')
+    if waiting and Path(waiting).parent == state / 'secrets' and Path(waiting) != Path(secrets_file or '/').parent:
+        grant.append({'kind': 'dir', 'path': rel(waiting)})
     grant += [{'kind': 'dir', 'path': rel(Path(x).parent)} for x in [flag_value(argv, '--xct')] if x and Path(x).parent.parent == state / 'runs']   # frostline test's run config and skip file
     grant += [{'kind': 'dir', 'path': rel(x)} for x in [staged_call(state, flag_value(argv, '--xct'))] if x]
     record = flag_value(argv, '--prebuilt-record')   # pbrec's record folder (kit/build.sh reads it); unshown = EROFS (lab 3 r12)
@@ -658,6 +661,12 @@ def launch_secrets_flags(env):
         raise SystemExit('frostline: the launch secrets file is gone (%s); the app was not started without its secrets'
                          % os.path.basename(secrets))
     return ['--launch-secrets', secrets]
+
+
+def standby_secrets_flags(env, tokens):
+    """a warm phone's own empty folder, where the `up` that takes the phone puts its --secrets (the runner reads and deletes them)"""
+    folder = env.get('FROSTLINE_STANDBY_SECRETS')
+    return ['--standby-secrets', folder] if folder and 'standby' in tokens and os.path.isdir(folder) else []
 
 
 def ended_build(ended, record, limit=600.0):
@@ -1547,6 +1556,7 @@ def main():
     # a warm phone starts with the saved data of the app it was started for; that is saved to only once a claim has named it
     flags += standby_store_flags(os.environ, tokens, bool(args.app_directory and not args.xct and not overlay_requested))   # route-exception: app_data
     flags += launch_secrets_flags(os.environ)
+    flags += standby_secrets_flags(os.environ, tokens)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     # lab 4 L4-0114/L4-0119: the provider's daemons map the admitted shared cache by default (L4-0074 was opt-in). MEASURED lab 4
     # turn 28: cold, the C52 share group's sharingd read 669 MB of framework images from disk beside the cache; on the cache

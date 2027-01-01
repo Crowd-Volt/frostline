@@ -249,6 +249,7 @@ class Box:
         fakes: Record = dict(
             STATE=self.state,
             AGENT_ROOT=self.agent,
+            SECRETS_DIR=self.agent / "secrets",
             DEVICE=self.device,
             CANON=self.canon,
             RECIPE=self.canon / "core.json",
