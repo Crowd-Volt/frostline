@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="out-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="out-sc-001">
+            <objects>
+                <viewController id="out-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="out-vw-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="out-bx-001" userLabel="Wide screens only">
+                                <rect key="frame" x="16" y="75" width="361" height="300"/>
+                                <color key="backgroundColor" red="1" green="0.8" blue="0.4" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="300" id="out-cn-001"/>
+                                </constraints>
+                            </view>
+                            <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" translatesAutoresizingMaskIntoConstraints="NO" id="out-st-001">
+                                <rect key="frame" x="16" y="700" width="200" height="60"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="out-s1-001">
+                                        <rect key="frame" x="0.0" y="0.0" width="200" height="30"/>
+                                    </view>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="out-s2-001" userLabel="High screens only">
+                                        <rect key="frame" x="0.0" y="30" width="200" height="30"/>
+                                    </view>
+                                </subviews>
+                                <variation key="default">
+                                    <mask key="subviews">
+                                        <exclude reference="out-s2-001"/>
+                                    </mask>
+                                </variation>
+                                <variation key="heightClass=regular">
+                                    <mask key="subviews">
+                                        <include reference="out-s2-001"/>
+                                    </mask>
+                                </variation>
+                            </stackView>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Below the box, or at the top" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="out-lb-001">
+                                <rect key="frame" x="16" y="75" width="220" height="21"/>
+                                <accessibility key="accessibilityConfiguration" identifier="below"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="out-sa-001"/>
+                        <color key="backgroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                        <constraints>
+                            <constraint firstItem="out-bx-001" firstAttribute="top" secondItem="out-sa-001" secondAttribute="top" constant="16" id="out-cn-002"/>
+                            <constraint firstItem="out-bx-001" firstAttribute="leading" secondItem="out-sa-001" secondAttribute="leading" constant="16" id="out-cn-003"/>
+                            <constraint firstItem="out-sa-001" firstAttribute="trailing" secondItem="out-bx-001" secondAttribute="trailing" constant="16" id="out-cn-004"/>
+                            <constraint firstItem="out-lb-001" firstAttribute="top" secondItem="out-bx-001" secondAttribute="bottom" constant="8" id="out-cn-005"/>
+                            <constraint firstItem="out-lb-001" firstAttribute="top" secondItem="out-sa-001" secondAttribute="top" priority="500" constant="16" id="out-cn-006"/>
+                            <constraint firstItem="out-st-001" firstAttribute="leading" secondItem="out-sa-001" secondAttribute="leading" constant="16" id="out-cn-008"/>
+                            <constraint firstItem="out-sa-001" firstAttribute="bottom" secondItem="out-st-001" secondAttribute="bottom" constant="16" id="out-cn-009"/>
+                            <constraint firstItem="out-lb-001" firstAttribute="leading" secondItem="out-sa-001" secondAttribute="leading" constant="16" id="out-cn-007"/>
+                        </constraints>
+                        <variation key="default">
+                            <mask key="subviews">
+                                <exclude reference="out-bx-001"/>
+                            </mask>
+                        </variation>
+                        <variation key="widthClass=regular">
+                            <mask key="subviews">
+                                <include reference="out-bx-001"/>
+                            </mask>
+                        </variation>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="out-fr-001" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

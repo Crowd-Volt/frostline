@@ -1,0 +1,419 @@
+SweetPad: a view that is left out for a screen, and its constraints.
+A view that is "Installed" for some size classes alone was taken out of the page for the others, and the constraints that lead to it from the views beside it stayed. UIKit stops the app when such a page opens: "Unable to install constraint on view". They go and come with the view now, also when no mask of the document names them, and a stack view arranges the views that are there.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index c09b1fe..a076ab5 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -29,6 +29,7 @@ mod layout_guides;
+ mod lists;
+ mod more_views;
+ mod navigation;
++mod presence;
+ mod prototype;
+ mod system_colors;
+ pub(super) mod words;
+@@ -76,6 +77,8 @@ pub(super) struct Encoder<'a> {
+     trait_storages: Vec<(Id, Id, Id)>,
+     trait_descendants: Vec<(Id, Id)>,
+     current_trait_root: Option<Id>,
++    /// Frostline: which views there are for which size classes.
++    presence: presence::Presence,
+ }
+ 
+ /// Frostline: whether `child` is a view that a list has beside its rows.
+@@ -511,6 +514,7 @@ impl<'a> Encoder<'a> {
+             trait_storages: Vec::new(),
+             trait_descendants: Vec::new(),
+             current_trait_root: None,
++            presence: presence::Presence::of_views(document),
+         }
+     }
+ 
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+new file mode 100644
+index 0000000..fea54b5
+--- /dev/null
++++ b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+@@ -0,0 +1,226 @@
++//! Frostline: which views and constraints a page has for which size classes.
++//!
++//! The rules are those of `variation.rs` in Paron (<https://github.com/matinzd/paron>),
++//! Copyright (c) 2026 Matin Zadeh Dolatabad, MIT License, written anew for
++//! this compiler: a constraint goes with each view that it relates, also when
++//! no variation names it, and it comes with one of them when the others are
++//! there, with all that is around them.
++
++use std::collections::{BTreeMap, BTreeSet, HashMap};
++
++use sweetpad_lib::xcscheme::Element;
++
++/// The key of a variation, in the order in which the exact ones win: how many
++/// conditions it has, whether the width is among them, and the conditions.
++#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
++struct Condition {
++    exact: usize,
++    width: bool,
++    parts: Vec<String>,
++}
++
++impl Condition {
++    fn of(variation: &Element) -> Self {
++        // Interface Builder ignores a condition on the device.
++        let mut parts: Vec<_> = variation
++            .peek("key")
++            .unwrap_or("default")
++            .split('-')
++            .filter(|part| part.contains('=') && !part.starts_with("device="))
++            .map(str::to_string)
++            .collect();
++        parts.sort_unstable();
++        Condition {
++            exact: parts.len(),
++            width: parts.iter().any(|part| part.starts_with("widthClass=")),
++            parts,
++        }
++    }
++
++    /// Whether it holds wherever `other` does.
++    fn holds_for(&self, other: &Self) -> bool {
++        self.parts.iter().all(|part| other.parts.contains(part))
++    }
++
++    /// Whether it asks for size classes alone. The others are named and left
++    /// out where the variations are read.
++    fn is_known(&self) -> bool {
++        self.parts.iter().all(|part| {
++            matches!(
++                part.split_once('='),
++                Some(("widthClass" | "heightClass", "compact" | "regular"))
++            )
++        })
++    }
++
++    fn key(&self) -> String {
++        if self.parts.is_empty() {
++            "default".to_string()
++        } else {
++            self.parts.join("-")
++        }
++    }
++}
++
++/// What the masks of a page say, and which view is in which.
++#[derive(Default)]
++pub(super) struct Presence {
++    said: HashMap<String, BTreeMap<Condition, bool>>,
++    holders: HashMap<String, String>,
++}
++
++/// What a view gets and loses under one condition, by id.
++pub(super) struct Record {
++    pub key: String,
++    pub added: Vec<String>,
++    pub removed: Vec<String>,
++}
++
++impl Presence {
++    /// What the masks under `page` say of its views.
++    pub fn of_views(page: &Element) -> Self {
++        let mut presence = Self::default();
++        presence.read_views(page, None);
++        presence
++    }
++
++    fn read_views(&mut self, element: &Element, around: Option<&str>) {
++        self.read(element, "subviews");
++        let own = element.peek("id").or(around);
++        for child in &element.children {
++            if child.name == "subviews" {
++                for view in &child.children {
++                    self.hold(view, own);
++                }
++            } else if child.peek("key") == Some("contentView") {
++                self.hold(child, own);
++            } else {
++                self.read_views(child, None);
++            }
++        }
++    }
++
++    fn hold(&mut self, view: &Element, holder: Option<&str>) {
++        if let (Some(id), Some(holder)) = (view.peek("id"), holder) {
++            self.holders.insert(id.to_string(), holder.to_string());
++        }
++        self.read_views(view, holder);
++    }
++
++    fn read(&mut self, element: &Element, kind: &str) {
++        for variation in element.children_named("variation") {
++            for change in changes(variation, kind) {
++                if let Some(id) = change.peek("reference") {
++                    self.said
++                        .entry(id.to_string())
++                        .or_default()
++                        .insert(Condition::of(variation), change.name == "include");
++                }
++            }
++        }
++    }
++
++    fn said(&self, id: &str, condition: &Condition) -> Option<bool> {
++        self.said.get(id)?.get(condition).copied()
++    }
++
++    /// Whether it is there: the most exact condition that holds decides.
++    fn is_there(&self, id: &str, condition: &Condition) -> bool {
++        self.said
++            .get(id)
++            .and_then(|said| {
++                said.iter()
++                    .rev()
++                    .find(|(general, _)| general.holds_for(condition))
++            })
++            .is_none_or(|(_, there)| *there)
++    }
++
++    /// Whether it is there with all the views that it is in.
++    fn is_shown(&self, view: &str, condition: &Condition) -> bool {
++        std::iter::successors(Some(view), |view| {
++            self.holders.get(*view).map(String::as_str)
++        })
++        .all(|view| self.is_there(view, condition))
++    }
++
++    /// How the constraints that `element` holds change.
++    pub fn constraints(&self, element: &Element) -> Vec<Record> {
++        let mut own = Presence::default();
++        own.read(element, "constraints");
++        let held: Vec<(&str, Vec<&str>)> = element
++            .children_named("constraints")
++            .flat_map(|list| &list.children)
++            // A placeholder exists on Interface Builder's canvas alone.
++            .filter(|one| one.peek("placeholder") != Some("YES"))
++            .filter_map(|one| {
++                let first = one.peek("firstItem").or_else(|| element.peek("id"));
++                let related = first.into_iter().chain(one.peek("secondItem"));
++                Some((one.peek("id")?, related.collect()))
++            })
++            .collect();
++        let mut conditions: BTreeSet<Condition> = element
++            .children_named("variation")
++            .filter(|variation| changes(variation, "constraints").next().is_some())
++            .map(Condition::of)
++            .collect();
++        for view in held.iter().flat_map(|(_, related)| related) {
++            conditions.extend(self.said.get(*view).into_iter().flat_map(BTreeMap::keys).cloned());
++        }
++        conditions
++            .into_iter()
++            .filter(Condition::is_known)
++            .map(|condition| self.record(element, &own, &held, &condition))
++            .collect()
++    }
++
++    fn record(
++        &self,
++        element: &Element,
++        own: &Presence,
++        held: &[(&str, Vec<&str>)],
++        condition: &Condition,
++    ) -> Record {
++        let holder_is_shown = element
++            .peek("id")
++            .is_none_or(|holder| self.is_shown(holder, condition));
++        let mut record = Record {
++            key: condition.key(),
++            added: Vec::new(),
++            removed: Vec::new(),
++        };
++        for (id, related) in held {
++            let own_said = own.said(id, condition);
++            let says = |there| {
++                related
++                    .iter()
++                    .enumerate()
++                    .filter(move |(_, view)| self.said(view, condition) == Some(there))
++            };
++            let others_are_shown = |place| {
++                related
++                    .iter()
++                    .enumerate()
++                    .all(|(other, view)| other == place || self.is_shown(view, condition))
++            };
++            if own_said == Some(false) || says(false).next().is_some() {
++                record.removed.push((*id).to_string());
++            } else if own_said == Some(true)
++                || (holder_is_shown
++                    && own.is_there(id, condition)
++                    && says(true).any(|(place, _)| others_are_shown(place)))
++            {
++                record.added.push((*id).to_string());
++            }
++        }
++        record
++    }
++}
++
++/// What `variation` includes and excludes of the views or the constraints.
++fn changes<'e>(variation: &'e Element, kind: &'e str) -> impl Iterator<Item = &'e Element> {
++    variation
++        .children_named("mask")
++        .filter(move |mask| mask.peek("key") == Some(kind))
++        .flat_map(|mask| &mask.children)
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+index 078b315..f64bd5a 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+@@ -305,7 +305,8 @@ impl Encoder<'_> {
+         object: Id,
+         variations: &[&Element],
+     ) -> Result<(), String> {
+-        let mut masks: BTreeMap<&str, Vec<(&str, &Element)>> = BTreeMap::new();
++        // What each condition adds and removes, by id.
++        let mut masks: BTreeMap<&str, Vec<(String, Vec<String>, Vec<String>)>> = BTreeMap::new();
+         for variation in variations {
+             for mask in variation.children_named("mask") {
+                 let key = mask.attr("key").ok_or("a variation mask has no key")?;
+@@ -313,12 +314,35 @@ impl Encoder<'_> {
+                     remarks::left_out(variation, mask);
+                     continue;
+                 }
+-                masks
+-                    .entry(key)
+-                    .or_default()
+-                    .push((variation.attr("key").unwrap(), mask));
++                let (mut added, mut removed) = (Vec::new(), Vec::new());
++                for change in &mask.children {
++                    let reference = change
++                        .attr("reference")
++                        .ok_or("a variation mask entry has no reference")?;
++                    match change.name.as_str() {
++                        "include" => added.push(reference.to_string()),
++                        "exclude" => removed.push(reference.to_string()),
++                        other => return Err(format!("unsupported variation mask change {other}")),
++                    }
++                }
++                // Constraints go and come with views too, so their changes are
++                // worked out below.
++                if key == "subviews" {
++                    let condition = variation.attr("key").unwrap_or("default").to_string();
++                    masks.entry(key).or_default().push((condition, added, removed));
++                }
+             }
+         }
++        let constraints = self.presence.constraints(element);
++        if !constraints.is_empty() {
++            masks.insert(
++                "constraints",
++                constraints
++                    .into_iter()
++                    .map(|record| (record.key, record.added, record.removed))
++                    .collect(),
++            );
++        }
+         for (key, mut entries) in masks {
+             let (path, archive_key) = match key {
+                 "subviews" => ("traitStorageSubviews", "UISubviews"),
+@@ -347,34 +371,20 @@ impl Encoder<'_> {
+             self.graph.set(storage, "UIObject", object);
+             let path = self.graph.string(path);
+             self.graph.set(storage, "UIKeyPath", path);
+-            entries.sort_by_key(|(condition, _)| *condition != "default");
++            entries.sort_by_key(|(condition, ..)| condition != "default");
+             let mut records = Vec::new();
+             let mut candidates = original.clone();
+-            for (condition, mask) in entries {
+-                let mut added = Vec::new();
+-                let mut removed = Vec::new();
+-                for change in &mask.children {
+-                    let reference = change
+-                        .attr("reference")
+-                        .ok_or("a variation mask entry has no reference")?;
+-                    let changes = match change.name.as_str() {
+-                        "include" => &mut added,
+-                        "exclude" => &mut removed,
+-                        other => return Err(format!("unsupported variation mask change {other}")),
+-                    };
+-                    // Placeholder constraints exist only on IB's design canvas. They
+-                    // have no runtime object, including in trait relationship masks.
+-                    if key == "constraints" && placeholder_constraint(element, reference) {
+-                        continue;
+-                    }
+-                    // Frostline: what is not in the file is on no page.
+-                    let Some(target) = self.lookup(reference) else {
+-                        continue;
+-                    };
+-                    if !candidates.contains(&target) {
+-                        candidates.push(target);
++            for (condition, added, removed) in entries {
++                // Frostline: what is not in the file is on no page. A placeholder
++                // constraint is on Interface Builder's canvas alone.
++                let there = |ids: &[String]| -> Vec<Id> {
++                    ids.iter().filter_map(|id| self.lookup(id)).collect()
++                };
++                let (added, removed) = (there(&added), there(&removed));
++                for target in added.iter().chain(&removed) {
++                    if !candidates.contains(target) {
++                        candidates.push(*target);
+                     }
+-                    changes.push(target);
+                 }
+                 if condition == "default" {
+                     let defaults: Vec<_> = original
+@@ -388,9 +398,18 @@ impl Encoder<'_> {
+                         let defaults = self.graph.array("NSMutableArray", &defaults);
+                         self.graph.replace(object, archive_key, defaults);
+                     }
++                    // A stack arranges the views that are there.
++                    if key == "subviews" && element.name == "stackView" {
++                        self.graph.remove(object, "UIStackViewArrangedSubviews");
++                        if !defaults.is_empty() {
++                            let arranged = self.graph.array("NSArray", &defaults);
++                            self.graph
++                                .set(object, "UIStackViewArrangedSubviews", arranged);
++                        }
++                    }
+                 }
+                 let record = self.graph.object("_UIRelationshipTraitStorageRecord");
+-                let traits = self.trait_collection(condition)?;
++                let traits = self.trait_collection(&condition)?;
+                 self.graph.set(record, "UITraitCollection", traits);
+                 let added = self.set_objects("NSSet", &added);
+                 self.graph.set(record, "UIAddedObjects", added);
+@@ -456,14 +475,3 @@ fn known(element: &Element, variation: &Element, attribute: &str) {
+         let _ = variation.attr(attribute);
+     }
+ }
+-
+-fn placeholder_constraint(element: &Element, reference: &str) -> bool {
+-    element
+-        .children_named("constraints")
+-        .flat_map(|list| list.children.iter())
+-        .any(|c| {
+-            c.name == "constraint"
+-                && c.attr("id") == Some(reference)
+-                && c.attr("placeholder") == Some("YES")
+-        })
+-}
+diff --git a/sweetpad-lib/src/xcscheme.rs b/sweetpad-lib/src/xcscheme.rs
+index aaa8274..51bf8a3 100644
+--- a/sweetpad-lib/src/xcscheme.rs
++++ b/sweetpad-lib/src/xcscheme.rs
+@@ -32,6 +32,15 @@ impl Element {
+         Some(found.1.as_str())
+     }
+ 
++    /// Frostline: like `attr`, for the words of a warning: it does not count as read.
++    #[must_use]
++    pub fn peek(&self, key: &str) -> Option<&str> {
++        self.attributes
++            .iter()
++            .find(|(k, _)| k == key)
++            .map(|(_, value)| value.as_str())
++    }
++
+     /// Frostline: starts anew, before another document.
+     pub fn forget_read() {
+         READ.with_borrow_mut(std::collections::HashSet::clear);

@@ -85,7 +85,8 @@ class Page:
         return sorted(lines) + ['  ' + line for line in self.nested]
 
 
-path = pathlib.Path(sys.argv[1])
-for file in sorted(path.glob('*.nib')) if path.is_dir() else [path]:
-    print('== ' + file.name)
-    print('\n'.join(Page(file.read_bytes()).lines()))
+if __name__ == '__main__':
+    path = pathlib.Path(sys.argv[1])
+    for file in sorted(path.glob('*.nib')) if path.is_dir() else [path]:
+        print('== ' + file.name)
+        print('\n'.join(Page(file.read_bytes()).lines()))
