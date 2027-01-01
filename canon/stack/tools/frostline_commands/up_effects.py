@@ -1437,7 +1437,11 @@ def start_supervisor(
         env["FROSTLINE_DEVICE"] = (
             host.DEVICE
         )  # lab 4 L4-0097: the supervisor, run.sh and its children act for this device
-    elif host._bg_processes():  # canon4.15: a start of the kit's own is live: share UDP/5353 with its mdnsd (run.sh)
+    elif (
+        # canon4.15: a start of the kit's own is live: share UDP/5353 with its mdnsd (run.sh). And the kit's own first start,
+        # which checks an install or an update: a person's program that has Bonjour's port is no fault of the kit
+        host._bg_processes() or host.OWN_FIRST_START.fullmatch(sid)
+    ):
         env["FROSTLINE_SHARE_5353"] = "1"
     else:
         env.pop("FROSTLINE_SHARE_5353", None)
