@@ -585,10 +585,10 @@ def checked_file(path, digest, digest_of):
     with this inode, size and these times for read through. A file that changed meanwhile gets no identity that it still has, and one that
     changed moments before (CHECKED_FILE_YOUNG_NS, as there) no row but '': another change in the same tick of the kernel's clock would
     look like none, so DisplayHost reads it."""
-    s = os.stat(path)
+    s, asked = os.stat(path), time.time_ns()   # how old it was before it was read, which takes a while
     if digest_of(path) != digest:
         return None
-    if time.time_ns() - s.st_ctime_ns < CHECKED_FILE_YOUNG_NS:
+    if asked - s.st_ctime_ns < CHECKED_FILE_YOUNG_NS:
         return ''
     return '%s %d %d %d.%09d %d.%09d;' % (digest, s.st_ino, s.st_size, *divmod(s.st_mtime_ns, 10**9), *divmod(s.st_ctime_ns, 10**9))
 

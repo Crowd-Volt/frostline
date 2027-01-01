@@ -171,6 +171,14 @@ class FileDigest(unittest.TestCase):
         self.assertEqual(RUN["checked_file"](self.file, "ab" * 32, lambda path: "ab" * 32), "")
         self.assertIsNone(RUN["checked_file"](self.file, "ab" * 32, lambda path: "cd" * 32))
 
+        def slow(_path: object) -> str:   # old enough when it has been read, and too young before
+            time.sleep(0.3)
+            return "ab" * 32
+
+        with mock.patch.dict(RUN, CHECKED_FILE_YOUNG_NS=200_000_000):
+            self.file.touch()
+            self.assertEqual(RUN["checked_file"](self.file, "ab" * 32, slow), "")
+
     def test_what_the_runner_checked_is_not_read_here(self) -> None:
         runner = RUN["checked_file"]
         young = mock.patch.dict(RUN, CHECKED_FILE_YOUNG_NS=50_000_000)   # as the program here is built
