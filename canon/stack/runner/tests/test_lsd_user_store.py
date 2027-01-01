@@ -11,7 +11,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -233,6 +233,34 @@ class UserStore(unittest.TestCase):
         )
         self.assertEqual(self.read(self.kept_dir.parent / "cache/app"), b"whole")
 
+    def test_a_store_that_always_moves_is_copied_a_few_times_only(self) -> None:
+        # an app that touches a store file during each copy had the runner copy 128 MiB again and again, for as long as the phone was up
+        self.stage(SYSTEM, user=True)
+        real, copies, naps = runner.lsd_store_save, [], []
+
+        def save(*args: Any, **kw: Any) -> None:
+            copies.append(1)
+            self.lsd_writes(b"again" * (1 + len(copies) % 2) + str(len(copies)).encode())
+            real(*args, **kw)
+
+        def nap(seconds: float) -> None:
+            naps.append(seconds)
+            if len(naps) == 1:
+                self.registering()
+            elif len(naps) == 2:
+                self.written()
+            elif len(naps) > 400:
+                raise TimeoutError
+
+        (self.prefix / "frames").mkdir()
+        with mock.patch.object(runner, "lsd_store_save", save), mock.patch.object(runner.time, "sleep", nap):
+            runner.lsd_app_store_keep(self.prefix, self.lsdb, self.kept_dir.parent / "cache/app", "a", "/x/A.app", user=True)
+        self.assertEqual(len(copies), runner.LSD_KEEP_TRIES)
+        self.assertIsNone(self.read(self.kept_dir.parent / "cache/app"))
+        # and the mark of before says nothing about the later ones: each has to stand still for 1.5 s, looked at in the slow rhythm
+        self.assertGreaterEqual(sum(naps[3:]), 1.5 * (runner.LSD_KEEP_TRIES - 1))
+        self.assertEqual(runner.LSD_KEEPING, {})
+
     def test_a_store_that_moves_during_the_copy_is_not_kept(self) -> None:
         # one file of before and one of after would be a store that lsd never wrote
         self.stage(SYSTEM, user=True)
@@ -317,6 +345,59 @@ class UserStore(unittest.TestCase):
         self.assertFalse(adir.exists())   # so the next start can keep a whole one
         self.assertEqual(runner.lsd_store_whole(adir), {})
 
+    def test_a_folder_without_its_record_goes(self) -> None:
+        # it blocks each later save of the same app: a save never replaces a folder
+        adir = self.kept_dir.parent / "cache/app"
+        adir.mkdir(parents=True)
+        (adir / USER[0]).write_bytes(b"half")
+        self.assertEqual(runner.lsd_store_whole(adir), {})
+        self.assertFalse(adir.exists())
+        self.assertEqual(runner.lsd_store_whole(self.kept_dir.parent / "nowhere/app"), {})
+        self.assertFalse((self.kept_dir.parent / "nowhere").exists())   # a look makes nothing
+
+    def test_a_broken_store_is_judged_again_under_the_lock(self) -> None:
+        # two starts find the same broken store: the second must not take away the whole one that came in the first one's place
+        self.stage(SYSTEM, user=True)
+        self.looks(self.registering, self.written)
+        adir = self.kept_dir.parent / "cache/app"
+        good = {f.name: f.read_bytes() for f in adir.iterdir()}
+        (adir / USER[0]).write_bytes(b"")
+        real = runner.lsd_stores_lock
+
+        @runner.contextmanager
+        def lock(root: Path) -> Iterator[None]:
+            with real(root):
+                for name, data in good.items():
+                    (adir / name).write_bytes(data)
+                yield
+
+        with mock.patch.object(runner, "lsd_stores_lock", lock):
+            self.assertEqual({f.name for f in runner.lsd_store_whole(adir)}, set(USER))
+        self.assertTrue(adir.is_dir())
+
+    def test_a_broken_store_stays_while_another_start_has_the_lock(self) -> None:
+        adir = self.kept_dir.parent / "cache/app"
+        adir.mkdir(parents=True)
+        with mock.patch.object(runner, "LSD_STORES_LOCK_S", 0.05), runner.lsd_stores_lock(adir.parent):
+            self.assertEqual(runner.lsd_store_whole(adir), {})
+        self.assertTrue(adir.is_dir())
+
+    def test_a_kept_store_that_goes_meanwhile_counts_as_none(self) -> None:
+        # the cleanup took it away between the look and the copy: the phone starts from the system's store, whole, and registers the app
+        system = self.kept(SYSTEM)
+        gone = [*self.kept(SYSTEM)[:1], self.kept_dir / "com.apple.LaunchServices-1-v2.csstore"]
+        groot = runner.guest_root(self.prefix)
+        self.assertFalse(runner.lsd_app_store_stage(groot, self.lsdb, gone, system, user=True))
+        self.assertEqual({f.name: f.read_bytes() for f in self.lsdb.iterdir()},
+                         {u: b"kept " + n.encode() for n, u in zip(SYSTEM, USER)})
+        self.assertTrue(runner.lsd_app_store_stage(groot, self.lsdb, system, system, user=True))
+
+    def test_a_claims_staging_that_fails_leaves_nothing(self) -> None:
+        groot = runner.guest_root(self.prefix)
+        with self.assertRaises(FileNotFoundError):
+            runner.lsd_store_stage(groot, self.lsdb, [*self.kept(SYSTEM), self.kept_dir / "gone.csstore"], ".claim-", user=False)
+        self.assertEqual(list(self.lsdb.iterdir()), [])
+
     def test_a_claim_keeps_what_the_phones_lsd_writes(self) -> None:
         # a phone at the user writes the user names; a keeper that looked for the others never kept one
         for root in (False, True):
@@ -365,7 +446,8 @@ class UserStore(unittest.TestCase):
 
     def test_every_stage_and_app_key_follows_the_device_user(self) -> None:
         main = function_source("main")
-        self.assertEqual(main.count("lsd_store_stage(guest_root(prefix), lsdb, "), 3)   # the third: what a warm phone starts with
+        self.assertEqual(main.count("lsd_store_stage(guest_root(prefix), lsdb, "), 1)
+        self.assertEqual(main.count("lsd_app_store_stage(guest_root(prefix), lsdb, acached, cached, "), 2)   # the second: what a warm phone starts with
         self.assertEqual(main.count("user=not args.guest_root)"), 5)   # the three stages, the app keys of a launch and of a warm phone
         self.assertIn("kwargs={'user': not args.guest_root}, daemon=True).start()", main)   # the app store's keeper
         self.assertIn("'.claim-',\n", function_source("_generations"))

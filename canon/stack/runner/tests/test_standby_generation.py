@@ -425,6 +425,9 @@ with open(sys.argv[1], 'rb'):
         adir.mkdir(parents=True)
         (adir / 'System-x-v2.csstore').write_bytes(b's')
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [], 'an incomplete store is not used')
+        self.assertFalse(adir.exists(), 'and it goes: it would block each later save')
+        adir.mkdir()
+        (adir / 'System-x-v2.csstore').write_bytes(b's')
         (adir / 'complete.json').write_text(json.dumps({'files': {'System-x-v2.csstore': runner.hashlib.sha256(b's').hexdigest()}}))   # as lsd_store_save writes it
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [adir / 'System-x-v2.csstore'])
         for change in ({'daemon_logs': 'lsregister'}, {'lsd_register_app': False}):
