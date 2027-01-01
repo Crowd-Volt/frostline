@@ -11,15 +11,15 @@
 | Size classes           |       36 |       36 |             0 |              0 |                   0 |
 | Gestures               |       29 |       29 |             0 |              0 |                   0 |
 | Bars and their buttons |      148 |      143 |             0 |              0 |                   5 |
-| Tables and collections |      138 |      133 |             1 |              0 |                   4 |
+| Tables and collections |      138 |      134 |             1 |              0 |                   3 |
 | Screens and segues     |       73 |       71 |             0 |              2 |                   0 |
 | Menus                  |       15 |       15 |             0 |              0 |                   0 |
-| Texts and fonts        |       60 |       49 |             4 |              4 |                   3 |
+| Texts and fonts        |       60 |       52 |             4 |              1 |                   3 |
 | Colours and pictures   |       50 |       43 |             5 |              2 |                   0 |
-| Places and constraints |       45 |       33 |             5 |              0 |                   7 |
+| Places and constraints |       45 |       40 |             4 |              0 |                   1 |
 | Controls               |      348 |      325 |             5 |              9 |                   9 |
-| Other views and things |      239 |      206 |             5 |             17 |                  11 |
-| **All**                |     1181 |     1083 |            25 |             34 |                  39 |
+| Other views and things |      239 |      222 |             4 |              3 |                  10 |
+| **All**                |     1181 |     1110 |            23 |             17 |                  31 |
 
 - **as Xcode**: the setting brings our file nearer to the one of Xcode.
 - **another value**: it is written, with a value that Xcode does not have.
@@ -32,9 +32,9 @@ Settings that are in none of these pages are not counted.
 
 |                                                  | outputs |
 |--------------------------------------------------|--------:|
-| every value as in Xcode                          |      30 |
-| everything there, a value or an order is another |      45 |
-| something of Xcode is missing                    |      70 |
+| every value as in Xcode                          |      31 |
+| everything there, a value or an order is another |      49 |
+| something of Xcode is missing                    |      65 |
 | refused                                          |       0 |
 
 The pages are a hard test, not a picture of usual apps. Nothing here says how a page looks on a phone.
@@ -43,12 +43,11 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 
 - `attributes`: `NSColor`
 - `color`: `cocoaTouchSystemColor`, `colorSpace`, `xcode11CocoaTouchSystemColor`
-- `constraint`: `multiplier`
 - `directionalEdgeInsets`: `bottom`, `leading`, `top`, `trailing`
 - `imageView`: `autoresizingMask`, `translatesAutoresizingMaskIntoConstraints`
 - `integer`: `value`
 - `label`: `attributedText`, `textColor`, `usesAttributedText`
-- `mtkView`: `clearStencil`
+- `mtkView`: `clearColor`
 - `mutableString`: `base64-UTF8`
 - `outlet`: `property`
 - `refreshControl`: `tintColor`
@@ -57,7 +56,6 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `tableView`: `backgroundColor`
 - `userDefinedRuntimeAttribute`: `value`
 - `view`: `contentStretch`
-- `webView`: `dataDetectorTypes`
 
 ## No effect, and not told
 
@@ -73,7 +71,6 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `collectionViewCell`: `autoresizingMask`
 - `control`: `toolTip`
 - `datePicker`: `contentHorizontalAlignment`
-- `frame`: `height`, `maxX`, `maxY`, `minX`, `minY`, `width`
 - `glkView`: `autoresizingMask`
 - `mapView`: `autoresizingMask`
 - `mtkView`: `autoresizingMask`
@@ -86,35 +83,26 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `skView`: `autoresizingMask`
 - `switch`: `toolTip`
 - `tabBarAppearance`: `stackedLayoutAppearance`
-- `tableView`: `dataMode`
 - `toolbarAppearance`: `buttonAppearance`
 - `url`: `string`
 - `viewLayoutGuide`: `followsUndockedKeyboard`
 - `webView`: `autoresizingMask`
 - `wkWebView`: `autoresizingMask`
-- `wkWebViewConfiguration`: `dataDetectorTypes`
 
 ## Left out, with a warning
 
 - `backgroundConfiguration`: `imageContentMode`
 - `blurEffect`: `style`
 - `control`: `enabled`, `selected`
-- `dataDetectorTypes`: `address`, `flightNumber`, `phoneNumber`
 - `fontDescription`: `name`
-- `hybridMapConfiguration`: `showsTraffic`
 - `imageView`: `preferredSymbolConfiguration`
 - `label`: `backgroundColor`
-- `mapView`: `preferredConfiguration`
-- `mtkView`: `clearColor`
 - `preferredSymbolConfiguration`: `pointSize`
 - `refreshControl`: `attributedTitle`
-- `sceneKitView`: `wantsMultisampling`
 - `segue`: `inheritsFrom`
-- `skView`: `allowsTransparency`, `asynchronous`, `ignoresSiblingOrder`, `paused`, `preferredFramesPerSecond`, `sceneName`, `shouldCullNonVisibleNodes`
-- `standardMapConfiguration`: `emphasisStyle`, `showsTraffic`
 - `switch`: `on`, `showsMenuAsPrimaryAction`
 - `textView`: `textColor`, `layoutManager`, `text`
-- `view`: `frameInset`, `contentMode`
+- `view`: `contentMode`
 - `viewController`: `interactionActivityTrackingBaseName`
 
 ## For contributors

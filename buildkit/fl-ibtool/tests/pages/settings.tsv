@@ -236,7 +236,7 @@ constraint	<widthClass=regular>	same	SizeClasses.storyboard SizeClasses.xib
 constraint	constant	same	Backgrounds.storyboard Bars.storyboard Collections.storyboard Constraints.xib
 constraint	customClass	same	Holders.storyboard
 constraint	firstAttribute	same	Backgrounds.storyboard Bars.storyboard Cell.xib Collections.storyboard
-constraint	multiplier	other	Holders.storyboard
+constraint	multiplier	same	Holders.storyboard
 constraint	priority	same	Variations.storyboard
 constraint	relation	same	Holders.storyboard Objects.xib
 constraint	secondAttribute	same	Backgrounds.storyboard Bars.storyboard Cell.xib Collections.storyboard
@@ -262,9 +262,9 @@ dataDetectorType	address	same	Frameworks.storyboard TextInputs.storyboard
 dataDetectorType	calendarEvent	same	Frameworks.storyboard
 dataDetectorType	link	same	Frameworks.storyboard TextInputs.storyboard
 dataDetectorType	phoneNumber	same	TextInputs.storyboard
-dataDetectorTypes	address	told	Frameworks.storyboard
-dataDetectorTypes	flightNumber	told	Frameworks.storyboard
-dataDetectorTypes	phoneNumber	told	Frameworks.storyboard
+dataDetectorTypes	address	same	Frameworks.storyboard
+dataDetectorTypes	flightNumber	same	Frameworks.storyboard
+dataDetectorTypes	phoneNumber	same	Frameworks.storyboard
 date	timeIntervalSinceReferenceDate	same	Pickers.storyboard
 datePicker	<autoresizingMask>	same	Pickers.xib
 datePicker	<date>	same	Pickers.storyboard
@@ -304,12 +304,12 @@ fontDescription	style	same	Buttons.storyboard Missing.storyboard Settings.storyb
 fontDescription	type	same	Backgrounds.storyboard Bars.storyboard Buttons.storyboard Settings.storyboard
 fontDescription	weight	same	Bars.storyboard Settings.storyboard SymbolFonts.xib
 fragment	content	same	Colours.storyboard Colours.xib Fonts.storyboard Older.storyboard
-frame	height	unsaid	Collections.storyboard
-frame	maxX	unsaid	Collections.storyboard
-frame	maxY	unsaid	Collections.storyboard
-frame	minX	unsaid	Collections.storyboard
-frame	minY	unsaid	Collections.storyboard
-frame	width	unsaid	Collections.storyboard
+frame	height	same	Collections.storyboard
+frame	maxX	same	Collections.storyboard
+frame	maxY	same	Collections.storyboard
+frame	minX	same	Collections.storyboard
+frame	minY	same	Collections.storyboard
+frame	width	same	Collections.storyboard
 glkView	<autoresizingMask>	unsaid	Frameworks.storyboard
 glkView	<frame>	same	Frameworks.storyboard
 glkView	contentMode	same	Frameworks.storyboard
@@ -322,7 +322,7 @@ glkViewController	pauseOnWillResignActive	same	Controllers.storyboard
 glkViewController	preferredFramesPerSecond	same	Controllers.storyboard
 hostingController	customClass	same	Controllers.storyboard
 hostingController	title	same	Controllers.storyboard
-hybridMapConfiguration	showsTraffic	told	Frameworks.storyboard
+hybridMapConfiguration	showsTraffic	same	Frameworks.storyboard
 imagePickerController	allowsImageEditing	same	Controllers.storyboard
 imagePickerController	hidesBarsOnSwipe	same	Controllers.storyboard
 imagePickerController	navigationBarHidden	same	Controllers.storyboard
@@ -424,7 +424,7 @@ mapView	<accessibilityConfiguration>	same	Frameworks.storyboard
 mapView	<autoresizingMask>	unsaid	Frameworks.storyboard
 mapView	<directionalLayoutMargins>	same	Frameworks.storyboard
 mapView	<frame>	same	Frameworks.storyboard
-mapView	<preferredConfiguration>	told	Frameworks.storyboard
+mapView	<preferredConfiguration>	same	Frameworks.storyboard
 mapView	contentMode	same	Frameworks.storyboard
 mapView	mapType	same	Frameworks.storyboard
 mapView	pitchButtonVisibility	same	Frameworks.storyboard
@@ -446,11 +446,11 @@ menuOptions	destructive	same	Menus.storyboard
 menuOptions	displayInline	same	Menus.storyboard
 menuOptions	singleSelection	same	Menus.storyboard
 mtkView	<autoresizingMask>	unsaid	Frameworks.storyboard Older.storyboard Older.xib
-mtkView	<clearColor>	told	Frameworks.storyboard Older.storyboard Older.xib
+mtkView	<clearColor>	other	Frameworks.storyboard Older.storyboard Older.xib
 mtkView	<frame>	same	Frameworks.storyboard Older.storyboard Older.xib
 mtkView	autoResizeDrawable	same	Frameworks.storyboard
 mtkView	clearDepth	same	Frameworks.storyboard
-mtkView	clearStencil	other	Frameworks.storyboard
+mtkView	clearStencil	same	Frameworks.storyboard
 mtkView	colorPixelFormat	same	Frameworks.storyboard
 mtkView	contentMode	same	Frameworks.storyboard Older.storyboard Older.xib
 mtkView	depthStencilPixelFormat	same	Frameworks.storyboard
@@ -614,7 +614,7 @@ sceneKitView	jitteringEnabled	same	Frameworks.storyboard
 sceneKitView	loops	same	Frameworks.storyboard
 sceneKitView	playing	same	Frameworks.storyboard
 sceneKitView	sceneName	same	Frameworks.storyboard
-sceneKitView	wantsMultisampling	told	Frameworks.storyboard
+sceneKitView	wantsMultisampling	same	Frameworks.storyboard
 screenEdgePanGestureRecognizer	<edges>	same	Gestures.storyboard
 screenEdgePanGestureRecognizer	minimumNumberOfTouches	same	Gestures.storyboard
 scrollView	<autoresizingMask>	same	Controls.xib LayoutGuides.storyboard Objects.storyboard
@@ -709,14 +709,14 @@ segue	trigger	same	Previews.storyboard Tables.storyboard
 segue	unwindAction	same	Segues.storyboard
 skView	<autoresizingMask>	unsaid	Frameworks.storyboard
 skView	<frame>	same	Frameworks.storyboard
-skView	allowsTransparency	told	Frameworks.storyboard
-skView	asynchronous	told	Frameworks.storyboard
+skView	allowsTransparency	same	Frameworks.storyboard
+skView	asynchronous	same	Frameworks.storyboard
 skView	contentMode	same	Frameworks.storyboard
-skView	ignoresSiblingOrder	told	Frameworks.storyboard
-skView	paused	told	Frameworks.storyboard
-skView	preferredFramesPerSecond	told	Frameworks.storyboard
-skView	sceneName	told	Frameworks.storyboard
-skView	shouldCullNonVisibleNodes	told	Frameworks.storyboard
+skView	ignoresSiblingOrder	same	Frameworks.storyboard
+skView	paused	same	Frameworks.storyboard
+skView	preferredFramesPerSecond	same	Frameworks.storyboard
+skView	sceneName	same	Frameworks.storyboard
+skView	shouldCullNonVisibleNodes	same	Frameworks.storyboard
 slider	<autoresizingMask>	same	Controls.xib Scrolls.storyboard SizeClasses.storyboard
 slider	<frame>	same	Controls.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
 slider	<heightClass=compact>	same	SizeClasses.storyboard
@@ -770,8 +770,8 @@ stackView	spacing	same	Controls.xib SizeClasses.storyboard Stacks.storyboard
 stackView	spacingType	same	Stacks.storyboard
 stackView	translatesAutoresizingMaskIntoConstraints	same	Controls.xib SizeClasses.storyboard Stacks.storyboard TextInputs.storyboard
 standardMapConfiguration	elevationStyle	same	Frameworks.storyboard
-standardMapConfiguration	emphasisStyle	told	Frameworks.storyboard
-standardMapConfiguration	showsTraffic	told	Frameworks.storyboard
+standardMapConfiguration	emphasisStyle	same	Frameworks.storyboard
+standardMapConfiguration	showsTraffic	same	Frameworks.storyboard
 state	<attributedTitle>	same	Text.storyboard
 state	<preferredSymbolConfiguration>	same	Settings.storyboard
 state	<title>	same	Settings.storyboard
@@ -882,7 +882,7 @@ tableView	bounces	same	Tables.storyboard
 tableView	clipsSubviews	same	Backgrounds.storyboard CellIdentifiers.storyboard Controllers.xib Gestures.storyboard
 tableView	contentInsetAdjustmentBehavior	same	Tables.storyboard
 tableView	contentMode	same	Backgrounds.storyboard CellIdentifiers.storyboard Controllers.xib Details.xib
-tableView	dataMode	unsaid	Backgrounds.storyboard CellIdentifiers.storyboard Gestures.storyboard Holders.storyboard
+tableView	dataMode	same	Holders.storyboard
 tableView	estimatedRowHeight	same	Backgrounds.storyboard Details.xib Tables.storyboard
 tableView	estimatedSectionFooterHeight	same	Gestures.storyboard Objects.storyboard Older.storyboard Pickers.storyboard
 tableView	estimatedSectionHeaderHeight	same	Gestures.storyboard Objects.storyboard Older.storyboard Tables.storyboard
@@ -1093,7 +1093,7 @@ view	<contentStretch>	other	Details.xib
 view	<default>	same	Details.xib Effects.storyboard Holders.storyboard SizeClasses.storyboard
 view	<directionalLayoutMargins>	same	Settings.storyboard Values.storyboard Values.xib
 view	<frame>	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
-view	<frameInset>	told	Collections.storyboard
+view	<frameInset>	same	Collections.storyboard
 view	<heightClass=compact-widthClass=regular>	same	SizeClasses.storyboard
 view	<heightClass=compact>	same	SizeClasses.storyboard
 view	<heightClass=regular-widthClass=regular>	same	Details.xib SizeClasses.storyboard
@@ -1152,7 +1152,7 @@ visualEffectView	tag	same	Effects.storyboard
 visualEffectView	translatesAutoresizingMaskIntoConstraints	same	Effects.storyboard
 webView	<autoresizingMask>	unsaid	Frameworks.storyboard
 webView	<backgroundColor>	same	Frameworks.storyboard
-webView	<dataDetectorTypes>	other	Frameworks.storyboard
+webView	<dataDetectorTypes>	same	Frameworks.storyboard
 webView	<frame>	same	Frameworks.storyboard
 webView	contentMode	same	Frameworks.storyboard
 webView	opaque	same	Frameworks.storyboard
@@ -1169,7 +1169,7 @@ wkWebView	allowsLinkPreview	same	Frameworks.storyboard
 wkWebView	contentMode	same	Frameworks.storyboard
 wkWebView	customUserAgent	same	Frameworks.storyboard
 wkWebView	findInteractionEnabled	same	Frameworks.storyboard
-wkWebViewConfiguration	<dataDetectorTypes>	unsaid	Frameworks.storyboard
+wkWebViewConfiguration	<dataDetectorTypes>	same	Frameworks.storyboard
 wkWebViewConfiguration	<mediaTypesRequiringUserActionForPlayback>	same	Frameworks.storyboard
 wkWebViewConfiguration	<preferences>	same	Frameworks.storyboard
 wkWebViewConfiguration	allowsAirPlayForMediaPlayback	same	Frameworks.storyboard
