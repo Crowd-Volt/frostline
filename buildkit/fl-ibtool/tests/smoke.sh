@@ -224,3 +224,12 @@ for one in "Choices.storyboard --compile $out/Choices.storyboardc" "Choices.xib 
   else texts+=("UICommand: .*action='copyAll:', .*propertyList='copy', title='Copy'" "UIBarButtonItem: UIBarButtonMenu=UIMenu"); fi
   for text in "${texts[@]}"; do grep -q "$text" <<< "$said" || fail "a menu of $page has no $text (patch 0032)"; done
 done
+# What belongs to bars: groups of buttons in the middle, the look of a toolbar, the tab that is open at first, and pictures of an item that say themselves where they are from.
+said=$("${ib[@]}" --warnings --compile "$out/Toolbars.storyboardc" "$files/Toolbars.storyboard" 2>&1) || fail "Toolbars.storyboard does not compile: $said"
+[ -z "$said" ] || fail "Toolbars.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/Toolbars.storyboardc")
+for text in "UIBarButtonItemGroup: UIBarButtonItems=NSArray(UIBarButtonItem, UIBarButtonItem), UICustomizationDisposition=3, UICustomizationIdentifier='group', UIRepresentativeItem=UIBarButtonItem" \
+  'UIToolbar: .*UIToolbarScrollEdgeAppearance=UIToolbarAppearance, UIToolbarStandardAppearance=UIToolbarAppearance' 'UITabBar: .*UISelectedItem=UITabBarItem' '_UIBarItemLargeContentSizeImageInsetsCodingKey=(9 10 11 12)' \
+  "UIImageNibPlaceholder: .*UIResourceName='star', .*UISystemSymbolResourceName='star'"; do
+  grep -q "$text" <<< "$said" || fail "a bar has no $text (patch 0033)"
+done
