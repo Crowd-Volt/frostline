@@ -19,6 +19,8 @@ An .ipa:         -exportArchive makes one of an archive, with -archivePath, -exp
                  It is signed when the line names your certificate, in words that Xcode does not have: -signingCertificate FILE.p12, -provisioningProfile FILE or FOLDER (more than once),
                  and for the password -signingPasswordFile FILE or -signingPasswordVariable NAME
 Which tests:     -testPlan NAME, -only-testing:TARGET/SUITE/TEST, -skip-testing:..., -only-test-configuration NAME, -skip-test-configuration NAME
+Results:         -resultBundlePath FOLDER.xcresult, else with -derivedDataPath a new one in Logs/Test there: the results of a run of tests in Frostline's own form, which the
+                 xcresulttool of these tools reads. It is not Apple's format, and Xcode does not open it.
 Also:            -quiet, -jobs N, -onlyUsePackageVersionsFromResolvedFile
 
 What the line asks for and these tools cannot do ends it with one sentence that says what to do instead. A word that they do not know ends it too. What has no effect
@@ -30,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import flb
@@ -52,6 +55,9 @@ def run(options):
     except Refused as refused:
         print('xcodebuild: error: %s' % refused, file=sys.stderr)
         return refused.status
+
+
+RUN = {'test', 'test-without-building'}                         # the actions that run tests
 
 
 class Lined(flb.Project):
@@ -95,6 +101,7 @@ def version(kind):
 class Call:
     def __init__(self, line):
         self.runs = 1                                           # how often a test that fails may run
+        self.began = time.strftime('%Y.%m.%d_%H-%M-%S-%z')
         self.line, self.sdk, self.iphone = line, version('default') or '', version('iphone')
 
     def run(self):
@@ -108,8 +115,11 @@ class Call:
         self.path = None if line.has('-xctestrun') else self.container()
         self.tests(actions)                                     # before anything is built
         self.runs = line.runs()
-        if line.has('-resultBundlePath'):
-            line.without.append('-resultBundlePath (no result bundle is written)')
+        if set(actions) & RUN:
+            if line.phone():
+                line.without.append('%s of -destination (Frostline chooses the phone that the tests run on)' % line.phone())
+        elif line.has('-resultBundlePath'):
+            line.without.append('-resultBundlePath (only a run of tests leaves results)')
         if line.has('-scheme', '-target') and all(line.has(one) for one in ('-scheme', '-target')):
             line.without.append('-target %s (the scheme says what is built)' % ' '.join(line.given['-target']))
         if line.without:
@@ -304,6 +314,8 @@ class Call:
     def tests(self, actions):
         """Refuse what a line with ACTIONS asks of tests and cannot get"""
         line, asked = self.line, [one for one in actions if one in xcodeline.TESTS]
+        if set(actions) & RUN and line.has('-resultBundlePath') and os.path.lexists(line.one('-resultBundlePath')):
+            raise Refused("-resultBundlePath '%s' is there already, and nothing is written over it: delete it or name another one" % line.one('-resultBundlePath'))
         if line.has('-testProductsPath'):
             raise Refused('-testProductsPath is not done here: build-for-testing puts the products into Build/Products below -derivedDataPath, and test-without-building takes the file there with -xctestrun', SOFTWARE)
         if line.has('-xctestrun'):
@@ -355,21 +367,42 @@ class Call:
             if self.path:
                 project = flb.Project(self.path, options)
                 options.path = str(self.path)
-                return self.ended(products.run_built(options, None if self.is_package() else (self.path, options.config), project.derived))
-            return self.ended(products.run_built(options))
+                return self.ended(products.run_built(options, None if self.is_package() else (self.path, options.config), project.derived), options)
+            return self.ended(products.run_built(options), options)
         except Fail as failure:
             say(str(failure))
             return SOFTWARE if isinstance(failure, flb.ours('testrun').Unproved) else DATA
 
-    @staticmethod
-    def ended(code):
+    def ended(self, code, options):
+        """The status of the line after `flb test` with OPTIONS ended with CODE. What ran is left as results for others to read, and the tests that failed are named as xcodebuild names them."""
+        results, outcomes = flb.ours('results'), options.outcomes
+        if any(some for _, some, _ in outcomes):
+            try:
+                if folder := self.bundle():
+                    say("the results: %s (Frostline's own form for xcresulttool, not Apple's: Xcode does not open it)" % results.write(folder, outcomes))
+            except OSError as error:                            # a line whose results are not there does not succeed
+                say('the results could not be written: %s' % error)
+                code = code or flb.ours('commands.test').UNPROVED
+            if wrong := results.failing(outcomes):
+                print('\nFailing tests:\n%s' % ''.join('\t%s\n' % one for one in wrong), end='', flush=True)
         return {0: 0, 1: DATA}.get(code, SOFTWARE)
+
+    def bundle(self):
+        """Where the results go, or None: what the line says, else where Xcode puts them in the folder that the line names"""
+        line = self.line
+        if line.has('-resultBundlePath'):
+            return Path(line.one('-resultBundlePath')).absolute()
+        name = line.one('-scheme') or (line.has('-xctestrun') and Path(line.one('-xctestrun')).name.partition('_')[0]) or (self.path and self.path.stem)
+        if not self.data():
+            return None
+        places = (self.data() / 'Logs/Test' / ('Test-%s-%s%s.xcresult' % (name, self.began, more)) for more in ('', *('-%d' % at for at in range(2, 1000))))
+        return next(one for one in places if not one.exists())      # two runs can begin in one second
 
     def test(self):
         if self.is_package():
             options = self.for_tests()
             options.scheme, options.runs = None, self.runs      # the package itself, all its tests
-            return self.ended(flb.ours('commands.test').test(options))
+            return self.ended(flb.ours('commands.test').test(options), options)
         line, given = self.line, self.options()
         words = [given.path, '--config', given.config, '--jobs', str(given.jobs)]
         for option, ours in (('-scheme', '--scheme'), ('-testPlan', '--plan'), ('-only-testing', '--only'), ('-skip-testing', '--skip')):
@@ -383,7 +416,7 @@ class Call:
         except Fail as failure:
             say(str(failure))
             return DATA
-        return self.ended(code)
+        return self.ended(code, options)
 
     # ------------------------------------------------------------ questions
     def answer(self, asked):
@@ -485,6 +518,9 @@ class Call:
         return project.values(project.work / 'build.log')
 
     def show_settings(self):
+        if not self.line.has('-sdk', '-destination') and self.line.value('SDKROOT') is None and 'archive' not in self.line.actions:      # a question builds nothing for the wrong device, and tools ask it before they choose one
+            say('the line names neither -sdk nor -destination: these are the settings for the iOS simulator; add -sdk iphoneos for a real iPhone')
+            self.line.given['-sdk'] = ['iphonesimulator']
         self.refuse()
         found, action = self.settings(), (self.line.actions or ['build'])[0]
         if self.line.has('-json'):

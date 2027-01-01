@@ -1,0 +1,3 @@
+#!/bin/sh
+# For tools that call `xcodebuild` by its name: put this folder first on PATH, and flb does what the line says or refuses it.
+exec "$(dirname "$(readlink -f "$0")")/../../bin/flb" xcodebuild "$@"

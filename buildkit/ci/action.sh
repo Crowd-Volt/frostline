@@ -56,9 +56,7 @@ setup() {
   bash "$BUILDKIT/toolchain/setup.sh" "$way" "$FL_SDK" --prefix "$PREFIX" --accept-sdk-notice --no-checks --jobs "$(($(nproc) < 16 ? $(nproc) : 16))"
   rm -rf -- "$PREFIX/.dl"
   # A script of the project that calls xcodebuild gets flb, which does what the line says or refuses it.
-  mkdir -p "$PLACE/bin"
-  printf '#!/bin/sh\nexec "%s/bin/flb" xcodebuild "$@"\n' "$PREFIX" > "$PLACE/bin/xcodebuild"; chmod 755 "$PLACE/bin/xcodebuild"
-  printf '%s\n' "$PLACE/bin" "$PREFIX/bin" >> "$GITHUB_PATH"
+  printf '%s\n' "$PREFIX/swb/on-path" "$PREFIX/bin" >> "$GITHUB_PATH"
   echo "::add-matcher::$BUILDKIT/ci/matcher.json"
   took "The tools" $((SECONDS - at))
 }

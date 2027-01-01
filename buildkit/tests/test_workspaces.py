@@ -339,6 +339,28 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         phone.unlink()
         self.assertIn('Frostline is not installed', self.run_tool(kit / 'swb/bin/xcrun', 'simctl', 'list', env=env, code=72).stderr)
 
+    def test_the_folder_for_the_path(self):
+        """A tool that knows nothing of flb calls xcodebuild and xcrun by their names"""
+        kit = self.kit()
+        flb = self.stand_in(kit / 'bin/flb')
+        env = {'PATH': '%s:/usr/bin:/bin' % (kit / 'swb/on-path')}
+        self.run_tool('/bin/sh', '-c', 'xcodebuild -scheme "My App" test; xcrun xcodebuild -version', env=env)
+        self.assertEqual(self.said(flb), [['xcodebuild', '-scheme', 'My App', 'test'], ['xcodebuild', '-version']])
+        self.assertEqual(self.run_tool('/bin/sh', '-c', 'xcrun --show-sdk-version', env=env).stdout, '27.3\n')
+        self.assertEqual(self.run_tool('/bin/sh', '-c', 'xcrun xcresulttool version', env=env).stdout.split()[:3], ['xcresulttool', 'version', '23021'])
+
+    @unittest.skipUnless(shutil.which('ruby'), 'no Ruby here')
+    def test_a_ruby_tool_whose_line_needs_bash(self):
+        """fastlane's line begins with `set -o pipefail`, which the sh of Ubuntu does not know"""
+        script = self.file('a.rb', """line = 'set -o pipefail; echo "$A"; false | cat'
+PTY.spawn({'A' => 'x y'}, line) { |out, _, pid| puts out.gets; puts Process.wait2(pid)[1].exitstatus }
+Open3.popen2e(line, chdir: '/') { |_, out, done| out.read; puts done.value.exitstatus }
+PTY.spawn('echo', 'set -o pipefail') { |out, _, _| puts out.gets }
+PTY.spawn('echo $0') { |out, _, _| puts out.gets }
+""")
+        done = self.run_tool('ruby', script, env={'RUBYOPT': '-r%s' % (self.kit() / 'swb/on-path/bash.rb')})
+        self.assertEqual(done.stdout.replace('\r', '').splitlines(), ['x y', '1', '1', 'set -o pipefail', 'sh'], 'the status of the first in the pipe, and no other line changes')
+
     def test_xcodebuild_says_what_a_project_holds(self):
         """line by line as Xcode prints it: Flutter's tool reads this"""
         kit, project_file = self.kit(), self.file('app/One.xcodeproj/project.pbxproj', """// !$*UTF8*$!

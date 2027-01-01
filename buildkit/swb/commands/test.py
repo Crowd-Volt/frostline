@@ -424,6 +424,7 @@ def tested(options, project=None):
             say('%s: %d of %d right in %.1f s' % (one.name, sum(each.right for each in results), len(results), time.monotonic() - start))
     finally:
         runs.down(options.device)
+    options.outcomes = outcomes                                                     # for what `flb xcodebuild` leaves of a run (results.py)
     if options.junit:
         Path(options.junit).write_text(runs.junit(outcomes))
     many = sum(len(one.tests) for one in bundles)
@@ -442,7 +443,7 @@ def parsed(words):
 
 def add(commands):
     one = flb.project_words(commands.add_parser('test', help='build the tests and run them on a phone', description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter))
-    one.set_defaults(call=test, config=None, configurations=((), ()), runs=1)
+    one.set_defaults(call=test, config=None, configurations=((), ()), runs=1, outcomes=[])
     one.add_argument('--only', action='append', metavar='NAME', help='run only these: TARGET, TARGET/SUITE, TARGET/SUITE/TEST, or a suite or a test by its name alone; may be given several times')
     one.add_argument('--skip', action='append', metavar='NAME', help='leave these out, named in the same way')
     one.add_argument('--no-scripts', action='store_true', help='without the scripts that the scheme has for a build')

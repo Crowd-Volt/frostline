@@ -175,7 +175,7 @@ class Commands(Case):
         self.assertEqual(words[:7], ['--scheme', '--data', str(app / 'out'), '--packages', str(app / 'packages'), '--jobs', '2'])
         self.assertEqual((words[7:9], words[10:]), ([str(app / 'All.xcworkspace'), 'Stamp Staging'], ['StagingDebug', 'A=b c']), 'the configuration of the scheme')
         self.assertEqual(done.stdout, 'Compile A.swift\n/a/A.swift:1:1: warning: old\n\n** BUILD SUCCEEDED **\n\n')
-        self.assertIn('no effect here: -resultBundlePath (no result bundle is written)', done.stderr)
+        self.assertIn('no effect here: -resultBundlePath (only a run of tests leaves results)', done.stderr)
         self.assertRegex(done.stderr, r'built in [\d.]+ s: %s/out/Build/Products/StagingDebug-iphonesimulator/Stamp.app' % app)
 
     def test_a_build_that_fails(self):
@@ -265,6 +265,11 @@ class Commands(Case):
         self.assertEqual(self.flb('-scheme', 'Stamp', '-sdk', 'iphonesimulator', '-showBuildSettings').stdout,
                          'Build settings for action build and target Stamp:\n    CONFIGURATION = Debug\n    FULL_PRODUCT_NAME = Stamp.app\n    TARGET_BUILD_DIR = /nowhere\n\n')
         self.assertEqual(json.loads(self.flb('-scheme', 'Stamp', '-sdk', 'iphonesimulator', '-showBuildSettings', '-json').stdout)[0]['target'], 'Stamp')
+        done = self.flb('-scheme', 'Stamp', '-showBuildSettings')
+        self.assertIn('TARGET_BUILD_DIR = /nowhere', done.stdout, 'a tool that chooses the destination by these settings has none yet')
+        self.assertIn('these are the settings for the iOS simulator', done.stderr)
+        self.flb('-scheme', 'Stamp', '-showBuildSettings', '-sdk', 'iphoneos', code=70)
+        self.flb('-scheme', 'Stamp', 'build', code=70)
         self.assertIn('nothing to do for -downloadPlatform iOS', self.flb('-downloadPlatform', 'iOS').stderr)
         self.assertIn('Actions: build', self.flb('-help').stdout)
 

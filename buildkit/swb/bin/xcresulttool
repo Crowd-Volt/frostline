@@ -1,0 +1,60 @@
+#!/usr/bin/env -S python3 -I -B
+"""xcresulttool for the results that `flb xcodebuild` leaves of a run of tests (swb/results.py), and for no others.
+
+  xcresulttool version
+  xcresulttool get test-results tests --path FOLDER.xcresult [--compact]
+
+Apple's .xcresult format is not read here, and nothing else that Apple's tool does is done."""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import results
+
+# the first version of Apple's that knows `get test-results tests`: tools ask for the number before they ask for anything else
+VERSION = "xcresulttool version 23021 (of Frostline's build tools, for Frostline's own results; not Apple's tool)"
+ASKED = ['get', 'test-results', 'tests']
+
+
+def fail(text, status=64):
+    print('xcresulttool: error: ' + text, file=sys.stderr)
+    sys.exit(status)
+
+
+def main(words):
+    if words == ['version']:
+        return print(VERSION)
+    if words in (['help'], ['-h'], ['--help']):
+        return print(__doc__)
+    if words[:3] != ASKED:
+        fail("'%s' is not done here. This is the xcresulttool of Frostline's build tools, and it does `version` and `get test-results tests --path FOLDER.xcresult`; for anything else use JUnit "
+             "(`flb test --junit FILE`), or Apple's tool with a result bundle of Xcode's on a Mac" % ' '.join(words))
+    path, compact, rest = None, False, iter(words[3:])
+    for one in rest:
+        if one == '--path':
+            path = next(rest, None)
+        elif one == '--compact':
+            compact = True
+        elif one not in ('--format', '--schema-version') or next(rest, None) not in ('json', '0.1.0'):
+            fail("the word '%s' is not known here: get test-results tests --path FOLDER.xcresult [--compact]" % one)
+    if not path:
+        fail('--path FOLDER.xcresult is missing')
+    folder = Path(path)
+    if not folder.exists():
+        fail("'%s' does not exist" % path, 66)
+    if not (folder / results.FILE).is_file():
+        fail("'%s' has no results of Frostline. %s" % (path, "It is a result bundle of Xcode's, and only Apple's xcresulttool on a Mac reads those" if (folder / 'Info.plist').is_file() else
+                                                       'They are what `flb xcodebuild ... test` leaves at -resultBundlePath'), 65)
+    try:
+        said = json.loads((folder / results.FILE).read_text())
+        form, tests = said['form'], said['tests']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        fail("'%s' cannot be read: %r" % (folder / results.FILE, error), 65)
+    if form != results.FORM:
+        fail("'%s' is in the form %s, and this tool reads %s: read it with the build tools that made it" % (path, form, results.FORM), 65)
+    print(json.dumps(tests, ensure_ascii=False, **({'separators': (',', ':')} if compact else {'indent': 2})))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
