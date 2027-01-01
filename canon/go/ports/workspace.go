@@ -61,6 +61,14 @@ type HostRefusal struct{ Message string }
 
 func (e *HostRefusal) Error() string { return e.Message }
 
+// HostBusy is a private workspace the core would not make just now, for what another device of the account was doing at that moment:
+// nothing is wrong with the call or its device, and the same call may be let through a little later. Err is the refusal itself.
+type HostBusy struct{ Err error }
+
+func (e *HostBusy) Error() string { return e.Err.Error() }
+
+func (e *HostBusy) Unwrap() error { return e.Err }
+
 // PrivateError is a failure of the host's part of a call whose detail can name the core's private folders: What says what failed in
 // the caller's words and names none, Err is the detail, which only the core's own log (the account's journal) is given.
 type PrivateError struct {

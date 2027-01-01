@@ -571,12 +571,19 @@ func Cause(verb string, err error, fallback string) string {
 	return fallback
 }
 
+// WhyHostBusy is the `why` of a call that never began for what another device was doing at that moment (ports.HostBusy): the same
+// call may be let through a little later. A suite of flows reads it (cli/suite).
+const WhyHostBusy = "host-busy"
+
 // NotStarted is the answer of a call whose command could not be started: nothing ran, and the answer says why (a
 // *ports.PrivateError's What, else the error's text) and what to do, not only stderr (canary-r22: `test flow` answered "test ended
 // with exit 22 and no answer" under 8 devices). The full error is the core's log's, and the next step says where that is.
 func NotStarted(err error) Reply {
 	f := Fail(ClassInternal, "could not start the command: "+Cause("command", err, err.Error()))
 	f.Effect = wire.EffectNone
+	if busy := (*ports.HostBusy)(nil); errors.As(err, &busy) {
+		f.SetText("why", WhyHostBusy)
+	}
 	f.Step = nextstep.Frostline("status").Or(nextstep.Frostline("doctor")).
 		Hint("nothing ran: try again. status shows what is running, and doctor checks the machine if it repeats; " + InCoreLog)
 	return f.Outcome()

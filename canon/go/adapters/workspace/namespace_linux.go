@@ -251,7 +251,8 @@ const settleTime = time.Second
 // A stand-in systemd has just started in a unit (the `enter` client a unit's ExecStopPost runs when a device stops, the clients
 // `up` starts) is in the host's mount namespace until the namespace service vouches for it, a moment later (MEASURED, lab 7,
 // 8 devices: an unvouched `enter` client, and test flow refused at once with exit 22 as another device went down). A process that
-// stays unmasked still refuses, a second later. A walk that fails is not repeated (its member lists have their own reads).
+// stays unmasked still refuses, a second later, as a ports.HostBusy: the one refusal a later call may not meet. A walk that fails is
+// not repeated (its member lists have their own reads).
 func checkSettled(check func() error, wait func(time.Duration) error, now func() time.Time) error {
 	pause := sampler.Doubling(sampler.Retry, 25*time.Millisecond, 400*time.Millisecond)
 	end := now().Add(settleTime)
@@ -262,11 +263,8 @@ func checkSettled(check func() error, wait func(time.Duration) error, now func()
 			return err
 		}
 		next := pause.Next()
-		if now().Add(next).After(end) {
-			return err
-		}
-		if waitErr := wait(next); waitErr != nil {
-			return err
+		if now().Add(next).After(end) || wait(next) != nil {
+			return &ports.HostBusy{Err: err}
 		}
 	}
 }

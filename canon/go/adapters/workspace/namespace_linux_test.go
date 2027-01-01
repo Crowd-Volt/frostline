@@ -581,7 +581,7 @@ func TestACheckADeviceProcessRefusedIsRepeatedUntilItSettles(t *testing.T) {
 	}
 	calls, clock = 0, time.Unix(0, 0)
 	stays := func() error { calls++; return refused }
-	if err := checkSettled(stays, wait, now); !errors.Is(err, errUnmaskedCoreIO) || calls < 3 || clock.Sub(time.Unix(0, 0)) > settleTime {
+	if err := checkSettled(stays, wait, now); !errors.Is(err, errUnmaskedCoreIO) || !isHostBusy(err) || calls < 3 || clock.Sub(time.Unix(0, 0)) > settleTime {
 		t.Fatalf("a refusal that stays: %v after %d checks and %v", err, calls, clock.Sub(time.Unix(0, 0)))
 	}
 	calls = 0
@@ -589,9 +589,15 @@ func TestACheckADeviceProcessRefusedIsRepeatedUntilItSettles(t *testing.T) {
 		calls++
 		return fmt.Errorf("%w: list the device processes: walk the cgroups", errUnmaskedCoreIO)
 	}
-	if err := checkSettled(walk, wait, now); err == nil || calls != 1 {
+	if err := checkSettled(walk, wait, now); err == nil || isHostBusy(err) || calls != 1 {
 		t.Fatalf("a failed walk was repeated: %d checks", calls)
 	}
+}
+
+// isHostBusy is whether err says that a later call may be let through.
+func isHostBusy(err error) bool {
+	var busy *ports.HostBusy
+	return errors.As(err, &busy)
 }
 
 // A procfs mounted with hidepid answers "gone" for a live device thread the core may not ptrace-read (a non-dumpable one of its
