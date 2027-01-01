@@ -160,3 +160,20 @@ for text in "'Send' 'wor-bt-001.normalTitle'" "'Let go' 'wor-bt-001.highlightedT
   grep -q "$text" <<< "$said" || fail "a text of a translated page is not found by its translation: $text (patch 0027)"
 done
 ! grep -q "wor-cw-001.title" <<< "$said" || fail "the title of a colour well is translated (patch 0027)"
+# Words of controls that were taken as they stand, or for another default than Xcode's: Controls.storyboard has a password that is corrected, a spinner without a style and
+# one that is hidden, more progress than all and less than nothing, a page and a segment that are not there, wheels that are too low, and a table as the page of a
+# controller with layout guides. By hand: a document that names no plug-in has buttons of 17 points.
+said=$("${ib[@]}" --warnings --compile "$out/Controls.storyboardc" "$files/Controls.storyboard" 2>&1) || fail "Controls.storyboard does not compile: $said"
+[ -z "$said" ] || fail "Controls.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/Controls.storyboardc")
+for text in 'UITextField: .*UIAutocorrectionType=1, .*UISecureTextEntry=True' "UIActivityIndicatorView: UIActivityIndicatorViewStyle=0, UIActivityIndicatorViewStyle-Modern=0, .*UIViewContentHuggingPriority='{250, 250}'" \
+  'UIProgressView: .*UIBounds=(0 0 200 4), UICenter=(120 222), .*UIProgress=1.000' 'UIPageControl: .*UICurrentPage=2,' 'UISegmentedControl: .*UISelectedSegmentIndex=-1,' \
+  'UIDatePicker: .*UIBounds=(0 0 320 216), UICenter=(180 448), UICountDownDuration=300.000,' "UISwitch: .*UIViewContentHuggingPriority='{250, 250}'" 'UITableView: .*UIEstimatedRowHeight=2.000' 'UIButton: .*UIFontPointSize=15.000'; do
+  grep -q "$text" <<< "$said" || fail "a control has another value than Xcode gives it: $text (patch 0028)"
+done
+for text in 'UIActivityIndicatorView: .*UIHidden' 'UIProgressView: .*UIProgress=-' 'UISlider: .*UIValue' '_UILayoutGuide:'; do
+  ! grep -q "$text" <<< "$said" || fail "a control has a value that Xcode leaves out: $text (patch 0028)"
+done
+sed '/<dependencies>/,/<\/dependencies>/d' "$files/Controls.storyboard" > "$out/ByHand.storyboard"
+"${ib[@]}" --compile "$out/ByHand.storyboardc" "$out/ByHand.storyboard" >/dev/null || fail "a storyboard without dependencies does not compile"
+grep -q 'UIButton: .*UIFontPointSize=17.000' <<< "$(python3 -I "$here/nib.py" "$out/ByHand.storyboardc")" || fail "a button of a document that names no plug-in has another font than Xcode gives it (patch 0028)"
