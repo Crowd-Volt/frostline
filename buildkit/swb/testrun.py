@@ -303,19 +303,57 @@ def sorted_out(bundle, found, said, kept):
     for test in chosen:
         (new if test.swift else old).setdefault(test.name if test.swift else (test.suite.rpartition('.')[2], test.name), []).append(test)
     others = {test.name for test in bundle.tests if deep(test)} - {test.name for test in chosen}
+    deep_others = {(test.suite.replace('.', '/'), test.name) for test in bundle.tests if deep(test) and test not in chosen}
     for one in found:
-        name, module, suite = one['name'], *one['class'].rpartition('.')[::2]
+        cls, name = one['class'], one['name']
+        module, _, suite = cls.rpartition('.')
         bare = re.sub(r' #\d+$', '', name)
-        if suite == 'SwiftTesting' and bare in others:                              # selection()
-            continue
-        if suite == 'SwiftTesting':
+        is_swift = one.get('framework') == 'swift-testing' or suite == 'SwiftTesting' or bare.endswith(')') or (suite, name) not in old and bare in new
+        if is_swift:
+            if suite == 'SwiftTesting':                                             # older Frostline, or a free function without module
+                smod, ssuite = '', ''
+            elif '.' in cls:                                                        # Module.Suite or Module.Outer/Inner
+                smod, _, ssuite = cls.partition('.')
+            else:                                                                   # logic bundle without module (Suite or Outer/Inner), or Module of a free function
+                smod, ssuite = cls, cls
+            if (ssuite, bare) in deep_others if ssuite else bare in others:         # selection()
+                continue
             alike = new.get(bare) or []
-            test = alike[0] if len({str(each) for each in alike}) == 1 else None      # the phone says a function's name without its suite
-            shown = ' or '.join(sorted({str(each) for each in alike})) or '%s/%s' % (bundle.name, bare)
-            if alike:
-                alike.pop()
+            if '.' in cls and suite != 'SwiftTesting':
+                exact = [each for each in alike if each.suite.replace('.', '/') == ssuite and (not smod or each.module == smod or each.target == smod)]
+                if not exact and ssuite:
+                    exact = [each for each in alike if each.suite.replace('.', '/') == ssuite]
+                if exact:
+                    alike = exact
+            elif suite != 'SwiftTesting':
+                exact = [each for each in alike if each.suite.replace('.', '/') == cls]
+                if not exact:
+                    exact = [each for each in alike if not each.suite and (each.module == cls or each.target == cls)]
+                if not exact:
+                    exact = [each for each in alike if not each.suite]
+                if exact:
+                    alike = exact
+            test = alike[0] if len({str(each) for each in alike}) == 1 else None    # older Frostline says a function's name without its suite
+            if test:
+                new[bare].remove(test)
+                shown = str(test)
+            elif alike:
+                shown = ' or '.join(sorted({str(each) for each in alike}))
+                new[bare].remove(alike[-1])
             else:
-                unnamed += 1                                                        # it has a name for people: @Test("...")
+                if one['result'] == 'skipped' and not bare.endswith(')'):           # a whole Swift Testing suite left out
+                    if suite == 'SwiftTesting':
+                        whole = bare
+                    elif '.' in cls:
+                        whole = '/'.join(filter(None, (ssuite, bare)))
+                    else:
+                        whole = bare if cls in (bundle.module, bundle.name) else '%s/%s' % (cls, bare)
+                    for key in list(new):
+                        new[key] = [each for each in new[key] if each.suite.replace('.', '/') != whole and not each.suite.replace('.', '/').startswith(whole + '/')]
+                    shown = '%s/%s' % (bundle.name, whole)
+                else:
+                    unnamed += 1                                                    # it has a name for people: @Test("...")
+                    shown = '%s/%s' % (bundle.name, bare if suite == 'SwiftTesting' or '.' not in cls and cls in (bundle.module, bundle.name) else '/'.join(filter(None, (ssuite, bare))))
         else:
             alike = old.get((suite, name)) or []
             test = next((each for each in alike if each.target == module), alike[0] if alike else None)
@@ -369,7 +407,7 @@ class Log:
     def failures(self, one):
         """([(path, line, message)], the last step before the first of them) of the test ONE, which did not pass"""
         part, found = self.of(one), []
-        if one['class'].endswith('SwiftTesting'):
+        if one.get('framework') == 'swift-testing' or one['class'].endswith('SwiftTesting') or re.sub(r' #\d+$', '', one['name']).endswith(')'):
             found = self.issues(re.sub(r' #\d+$', '', one['name']))
         said = list(re.finditer(r'^(\S[^\n]*?:\d+): error: -\[%s %s\] : (.*(?:\n(?!    t = |Test (?:Case|Suite) \'|flb: |frostline|\S[^\n]*:\d+: (?:error|Fatal error|Precondition failed|Assertion failed)\b).*){0,15})' % (re.escape(one['class']), re.escape(one['name'])), part, re.M))
         for number, each in enumerate(said):
