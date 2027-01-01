@@ -1,0 +1,231 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:33:21 +0000
+Subject: [PATCH] fix(emulation): pselect takes timespec nanoseconds and sub-ms
+ kevent uses ppoll (D477)
+
+What: sys_pselect() and sys_pselect_nocancel() now accept `const struct bsd_timespec*` and pass `tv_nsec` directly (including in the D159 and D251 time-scale paths), while sys_select_nocancel() converts its `struct bsd_timeval*` to `struct bsd_timespec` before delegating to sys_pselect_nocancel(). Also passes `&lmask` (pointer to function-scope sigset) to Linux pselect6 instead of casting the mask value. libkqueue's linux_kevent_wait_hires() now waits via hidden `_wait_readable_4libkqueue()` calling Linux ppoll(2) instead of pselect(2).
+
+Why: sys_pselect_nocancel() treated its timespec argument as a timeval and multiplied tv_nsec by 1000, making sub-millisecond waits last 1000x too long (0.5 ms became 500 ms) and waits with >=1 ms fractional nanoseconds fail with EINVAL. In addition, pselect6's 6th argument expected a pointer to the signal mask rather than the mask integer value, and libkqueue's pselect() fallback silently broke on internal kqueue descriptors >= FD_SETSIZE (1024).
+
+How it stays right: select(2) validates tv_usec in [0, 1000000) and converts microseconds to nanoseconds before calling sys_pselect_nocancel(); pselect(2) preserves nanoseconds and keeps both static and live time-scale slicing; _wait_readable_4libkqueue() is hidden in libsystem_kernel so no new public symbol is exported.
+
+Evidence: probes b1-b6 (pselect 0.5 ms, 1.5 ms, 1 s, mask; kevent 0.5 ms, 1.5 ms) red on 0.5.1; host unit test compiles real sys_pselect_nocancel / sys_select_nocancel / _wait_readable_4libkqueue against Linux syscalls and verifies exact timings, EINVAL bounds, signal mask pointer, and fd >= 1024.
+
+Origin: adapted from x86sim/darling-libkqueue (9581a58, 72ce8b8, 57d6510, ISC) and x86sim/darling-xnu (GPL-3.0).
+---
+ src/external/libkqueue/src/linux/platform.c   | 21 ++++++++----
+ .../linux_premigration/ext/for-libkqueue.h    |  5 ++++
+ .../xnu_syscall/bsd/impl/select/pselect.h     | 10 +++++--
+ .../linux_premigration/ext/for-libkqueue.c    | 11 +++++++
+ .../src/xnu_syscall/bsd/impl/select/pselect.c | 30 +++++++++----------
+ .../src/xnu_syscall/bsd/impl/select/select.c  |  8 ++++-
+ 6 files changed, 60 insertions(+), 25 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index 95c2bd8..516bf2c 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -21,6 +21,7 @@
+ 
+ #ifdef DARLING
+ #include "../darling/listenregistry.h"
++#include <darling/emulation/linux_premigration/ext/for-libkqueue.h>
+ #endif
+ 
+ /*
+@@ -103,11 +104,20 @@ linux_kevent_wait_hires(
+         const struct timespec *timeout)
+ {
+     int n;
+-#if HAVE_DECL_PPOLL
+-    struct pollfd fds;
+ 
+     dbg_printf("waiting for events (timeout=%ld sec %ld nsec)",
+             timeout->tv_sec, timeout->tv_nsec);
++
++#ifdef DARLING
++    /* D477: ppoll via libsystem_kernel avoids pselect's FD_SETSIZE (1024) limit on internal epoll fds. */
++    n = _wait_readable_4libkqueue(kqueue_epfd(kq), timeout);
++    if (n < 0) {
++        errno = -n;
++        n = -1;
++    }
++#elif HAVE_DECL_PPOLL
++    struct pollfd fds;
++
+     fds.fd = kqueue_epfd(kq);
+     fds.events = POLLIN;
+ 
+@@ -116,9 +126,6 @@ linux_kevent_wait_hires(
+     int epfd;
+     fd_set fds;
+ 
+-    dbg_printf("waiting for events (timeout=%ld sec %ld nsec)",
+-            timeout->tv_sec, timeout->tv_nsec);
+-
+     epfd = kqueue_epfd(kq);
+     FD_ZERO(&fds);
+     FD_SET(epfd, &fds);
+@@ -220,8 +227,9 @@ linux_kevent_wait(
+         ts = &fl_ts;
+     }
+ 
+-    /* Use a high-resolution syscall if the timeout value is less than one millisecond.  */
+-    if (ts != NULL && ts->tv_sec == 0 && ts->tv_nsec > 0 && ts->tv_nsec < 1000000) {
++    /* D477: use the high-resolution ppoll path whenever the timeout has a sub-millisecond fraction
++     * (e.g. 0.5 ms or 1.5 ms), so epoll_wait's integer-millisecond truncation never shortens a wait. */
++    if (ts != NULL && ts->tv_sec >= 0 && ts->tv_nsec > 0 && ts->tv_nsec < 1000000000 && (ts->tv_nsec % 1000000) != 0) {
+         nret = linux_kevent_wait_hires(kq, ts);
+         if (nret <= 0)
+             return (nret);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+index 1988712..3d7c902 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+@@ -56,4 +56,9 @@ int _socket_error_4libkqueue(int fd, int linux_error);
+ __attribute__((visibility("hidden")))
+ void _socket_watch_4libkqueue(int fd, int delta);
+ 
++/* D477: ppoll(2) wait for libkqueue's sub-millisecond kevent wait (avoids FD_SETSIZE limit). */
++struct timespec;
++__attribute__((visibility("hidden")))
++int _wait_readable_4libkqueue(int epfd, const struct timespec* timeout);
++
+ #endif // _DARLING_EMULATION_FOR_LIBKQUEUE_H_
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/select/pselect.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/select/pselect.h
+index d84932d..d0aebf5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/select/pselect.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/select/pselect.h
+@@ -4,7 +4,13 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+ #include <darling/emulation/conversion/signal/duct_signals.h>
+ 
+-long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask);
+-long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask);
++/* D477: Darwin's struct timespec, which pselect(2) takes (nanoseconds, not timeval microseconds). */
++struct bsd_timespec {
++	long tv_sec;
++	long tv_nsec;
++};
++
++long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, const struct bsd_timespec* timeout, const sigset_t* mask);
++long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, const struct bsd_timespec* timeout, const sigset_t* mask);
+ 
+ #endif // LINUX_PSELECT_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+index 5461bc2..8b1da60 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+@@ -76,3 +76,14 @@ int _socket_error_4libkqueue(int fd, int linux_error) {
+ void _socket_watch_4libkqueue(int fd, int delta) {
+ 	socket_watch(fd, delta);
+ };
++
++/* D477: ppoll(2) for libkqueue's sub-millisecond wait; handles internal epoll fds above FD_SETSIZE. */
++int _wait_readable_4libkqueue(int epfd, const struct timespec* timeout) {
++	struct { int fd; short events, revents; } fds = { epfd, 1 /* POLLIN */, 0 };
++	struct { long tv_sec; long tv_nsec; } left;
++	const long* in = (const long*)timeout;
++	left.tv_sec = in[0];
++	left.tv_nsec = in[1];
++	long ret = LINUX_SYSCALL(__NR_ppoll, &fds, 1, &left, 0, 0);
++	return ret < 0 ? errno_linux_to_bsd(ret) : (int) ret;
++};
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+index e369e03..17b5530 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+@@ -16,27 +16,28 @@ extern int __fl_ts_live;   /* D251 (clock_gettime.c) */
+ extern unsigned long long __fl_ts_app_now(void);
+ extern unsigned long long __fl_ts_slice(unsigned long long app_deadline, int* last);
+ 
+-long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask)
++long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, const struct bsd_timespec* timeout, const sigset_t* mask)
+ {
+ 	CANCELATION_POINT();
+ 	return sys_pselect_nocancel(nfds, rfds, wfds, efds, timeout, mask);
+ }
+ 
+-long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask)
++long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, const struct bsd_timespec* timeout, const sigset_t* mask)
+ {
+ 	int ret;
+-	// Linux pselect6 takes a TIMESPEC (sec + nanoseconds), not a TIMEVAL
+-	// (sec + microseconds). Upstream code passed a timeval-shaped struct
+-	// directly; the kernel re-interpreted the tv_usec field as tv_nsec,
+-	// shrinking every timeout by 1000x. Convert properly.
++	/* D477: Darwin pselect(2) takes a struct timespec (sec + nanoseconds), not a struct timeval.
++	 * Previously tv_nsec was multiplied by 1000 as if it were tv_usec, turning <1 ms waits into
++	 * 1000x longer waits and >=1 ms waits into EINVAL. select(2) converts its timeval to a
++	 * bsd_timespec in select.c before calling here. */
+ 	struct linux_timespec { long tv_sec; long tv_nsec; } lts;
++	linux_sigset_t lmask;
+ 	long data[2];
+ 
+ 	if (timeout != NULL)
+ 	{
+ 		lts.tv_sec = timeout->tv_sec;
+-		lts.tv_nsec = (long)timeout->tv_usec * 1000L;
+-		if (__builtin_expect(__fl_ts_n > 1, 0) && lts.tv_sec >= 0 && lts.tv_nsec >= 0)   /* lab 3 L3-0331 */
++		lts.tv_nsec = timeout->tv_nsec;
++		if (__builtin_expect(__fl_ts_n > 1, 0) && lts.tv_sec >= 0 && lts.tv_nsec >= 0 && lts.tv_nsec < 1000000000L)   /* lab 3 L3-0331 */
+ 		{
+ 			unsigned long long sec = (unsigned long long)lts.tv_sec;
+ 			if (sec > 0x7fffffffffffffffULL / 1000000000ULL / (unsigned long long)__fl_ts_n)
+@@ -51,20 +52,19 @@ long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct b
+ 	}
+ 	if (mask != NULL)
+ 	{
+-		linux_sigset_t lmask;
+-
+ 		sigset_bsd_to_linux(mask, &lmask);
+ 		lmask = tpidrro_emulation_mask_to_linux(lmask, "pselect");
+ 
+-		data[0] = (long)lmask;
+-		data[1] = 65/8; // _NSIG / 8
++		/* D477: Linux pselect6 takes { const sigset_t *ss; size_t ss_len; }, i.e. a pointer to lmask. */
++		data[0] = (long)&lmask;
++		data[1] = sizeof(lmask);
+ 	}
+ 
+ 	/* D251 follow-up (lab 3 v153): a live time scale. A finite wait sleeps in slices against its device-time deadline, as
+ 	 * poll does; the descriptor sets are restored before each slice (Linux clears them on a timeout). select comes here on
+ 	 * arm64 too (no __NR_select). Sets larger than 8 KiB keep the single wait. */
+-	if (__builtin_expect(__fl_ts_live, 0) && timeout != NULL && timeout->tv_sec >= 0 && timeout->tv_usec >= 0 &&
+-		(timeout->tv_sec || timeout->tv_usec) && nfds >= 0 && nfds <= 65536)
++	if (__builtin_expect(__fl_ts_live, 0) && timeout != NULL && timeout->tv_sec >= 0 && timeout->tv_nsec >= 0 &&
++		timeout->tv_nsec < 1000000000L && (timeout->tv_sec || timeout->tv_nsec) && nfds >= 0 && nfds <= 65536)
+ 	{
+ 		size_t nb = ((size_t)nfds + 63) / 64 * 8;
+ 		unsigned char* keep = (unsigned char*)__builtin_alloca(nb * 3 + 1);
+@@ -73,7 +73,7 @@ long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct b
+ 			if (sets[i])
+ 				__builtin_memcpy(keep + nb * i, sets[i], nb);
+ 		unsigned long long deadline = __fl_ts_app_now() +
+-			(unsigned long long)timeout->tv_sec * 1000000000ULL + (unsigned long long)timeout->tv_usec * 1000ULL;
++			(unsigned long long)timeout->tv_sec * 1000000000ULL + (unsigned long long)timeout->tv_nsec;
+ 		for (int first = 1;; first = 0)
+ 		{
+ 			int last;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
+index 16fd240..c41ac26 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
+@@ -48,6 +48,12 @@ long sys_select_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct bs
+ 
+ 		return ret;
+ 	#else
+-		return sys_pselect_nocancel(nfds, rfds, wfds, efds, timeout, NULL);
++		struct bsd_timespec ts;
++		if (timeout != NULL)
++		{
++			ts.tv_sec = timeout->tv_sec;
++			ts.tv_nsec = (timeout->tv_usec < 0 || timeout->tv_usec >= 1000000) ? -1L : (long)timeout->tv_usec * 1000L;
++		}
++		return sys_pselect_nocancel(nfds, rfds, wfds, efds, (timeout != NULL) ? &ts : NULL, NULL);
+ 	#endif
+ }
+-- 
+2.43.0
+

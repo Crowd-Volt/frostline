@@ -1,7 +1,12 @@
 /* D389: what libsystem_kernel's sostate.c gives read(), write(), dup2() and libkqueue, for the host probes that build those files
  * alone. No socket has an EVFILT_SOCK knote here and none holds an error, so every answer is "nothing": what the probes check is
  * what the files do for everything else. (EVFILT_SOCK itself and the held errors: connect_in_progress.c, in the guest.) */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <errno.h>
+#include <poll.h>
+#include <time.h>
 
 struct socket_state_4libkqueue;
 
@@ -23,6 +28,12 @@ int _owned_4libkqueue(int fd) { (void)fd; return 1; }
 void _close_owned_4libkqueue(void) {}
 /* D392: the size of its table of kqueues */
 unsigned int _fd_limit_4libkqueue(void) { return 65536; }
+/* D477: sub-millisecond wait via ppoll */
+int _wait_readable_4libkqueue(int epfd, const struct timespec *timeout) {
+    struct pollfd pfd = { .fd = epfd, .events = POLLIN };
+    int r = ppoll(&pfd, 1, timeout, 0);
+    return r < 0 ? -errno : r;
+}
 /* D386: the emulation's side of signal watches. No host probe but run_libkqueue_signal_enable_test.sh, which has its own, watches one */
 __attribute__((weak)) void (*__fl_signal_note)(int linux_signum);
 __attribute__((weak)) void *sig_handlers[32];

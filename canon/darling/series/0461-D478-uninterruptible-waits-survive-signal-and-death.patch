@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:34:02 +0000
+Subject: [PATCH] fix(server): signals and thread death do not break
+ uninterruptible waits (D478)
+
+What: thread_mark_wait_locked() now sets TH_UNINT when interruptible is THREAD_UNINT, and dtape_thread_sigexc_enter(), dtape_thread_dying(), and dtape_thread_entering() preserve TH_UNINT waits instead of clearing TH_UNINT and delivering THREAD_INTERRUPTED. When a signal or thread death arrives during a TH_UNINT wait, lab3_interrupt_deferred is set so the thread's next interruptible wait returns THREAD_INTERRUPTED.
+
+Why: mutex_pause() waits uninterruptibly for a timeout and asserts wait_result == THREAD_TIMED_OUT (enabled in release builds under __DARLING__). A signal or process exit arriving while a call paused for a task or map lock previously cleared TH_UNINT, delivered THREAD_INTERRUPTED, and aborted darlingserver.
+
+How it stays right: dtape_thread_entering() uses a lock-free CAS loop to preserve L3-0328 (never clobbering a concurrent thread_unblock) while keeping TH_WAIT|TH_UNINT intact; thread_block_parameter() clears TH_WAIT|TH_UNINT once the wait completes; deferred interruption is consumed only by non-THREAD_UNINT waits.
+
+Evidence: host unit test exercises thread_mark_wait_locked(), dtape_thread_entering(), dtape_thread_sigexc_enter(), and dtape_thread_dying() across TH_UNINT and interruptible waits.
+
+Origin: written for this tree following the design of x86sim/darlingserver b81b390 (GPL-3.0).
+---
+ .../darlingserver/duct-tape/thread.h          |  1 +
+ .../darlingserver/duct-tape/src/thread.c      | 58 +++++++++++++++----
+ 2 files changed, 48 insertions(+), 11 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index 9c29824..1d661d6 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -47,6 +47,7 @@ struct dtape_thread {
+ 	void* lab3_pending_kmsg;   /* lab 3 v49 L3-0279: a message ipc_mqueue_post handed to this waiting receiver, not yet consumed */
+ 	void* lab3_pending_port;   /* lab 3 v49 L3-0279: the port that message was sent to */
+ 	bool lab3_result_unread;   /* lab 3 v51 L3-0291: thread_unblock delivered a wait result its waiter has not read yet (thread lock) */
++	bool lab3_interrupt_deferred;   /* D478: signal or death arrived during TH_UNINT wait; interrupt next interruptible wait */
+ 	unsigned long lab3_sigexc_gen;   /* lab 3 v51 L3-0291: bumped by every signal entry and by dying (thread lock); wakes the sigexc sleep */
+ 	/* lab 3 v50 L3-0287 (DIAG): the last 8 writes of xnu_thread.wait_result (dtape_lab3_wr_note), dumped when L3-0279 keeps a
+ 	 * handed message over a later result or the L3-0274 watchdog recovers a lost resume, to name the late writer */
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index c75bd2b..99d2006 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -300,9 +300,16 @@ void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]) {
+  * "thread_unblock, AWAKENED" 5 us apart and nothing after; state TH_WAIT, no waitq). Atomic bit operations cannot lose it.
+  */
+ void dtape_thread_entering(dtape_thread_t* thread) {
+-	// if the thread is entering, it cannot be waiting
++	// if the thread is entering, it cannot be waiting unless it is in an uninterruptible wait (D478):
++	// a thread resumed while in a TH_UNINT wait stays on its waitq and goes back to waiting; its timer
++	// can fire in between and clear_wait_internal() requires TH_WAIT to end the wait. CAS preserves L3-0328.
+ 	__atomic_fetch_or(&thread->xnu_thread.state, TH_RUN, __ATOMIC_ACQ_REL);
+-	__atomic_fetch_and(&thread->xnu_thread.state, ~(TH_WAIT | TH_UNINT), __ATOMIC_ACQ_REL);
++	int cur = __atomic_load_n(&thread->xnu_thread.state, __ATOMIC_ACQUIRE);
++	while (!(cur & TH_UNINT) && (cur & TH_WAIT)) {
++		if (__atomic_compare_exchange_n(&thread->xnu_thread.state, &cur, cur & ~TH_WAIT, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			break;
++		}
++	}
+ 	thread->xnu_thread.block_hint = kThreadWaitNone;
+ };
+ 
+@@ -756,12 +763,22 @@ unsigned int dtape_thread_lab3_wr_count(dtape_thread_t* thread) {   /* lab 3 v50
+  */
+ void dtape_thread_sigexc_enter(dtape_thread_t* thread) {
+ 	thread_lock(&thread->xnu_thread);
++	__atomic_add_fetch(&thread->lab3_sigexc_gen, 1, __ATOMIC_RELEASE);   /* lab 3 v51 L3-0291: wakes the sigexc sleep */
++	/* D478: leave an uninterruptible wait alone (e.g. mutex_pause asserts THREAD_TIMED_OUT);
++	 * defer the interruption to the next interruptible wait of the call instead. */
++	if (thread->xnu_thread.state & TH_UNINT) {
++		thread->lab3_interrupt_deferred = true;
++		thread_unlock(&thread->xnu_thread);
++		return;
++	}
+ 	bool waiting = (thread->xnu_thread.state & TH_WAIT) != 0;
+ 	wait_result_t prior = thread->xnu_thread.wait_result;
+ 	bool parked = __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE);
+ 	bool unread = thread->lab3_result_unread;   /* lab 3 v51 L3-0291 */
+-	__atomic_add_fetch(&thread->lab3_sigexc_gen, 1, __ATOMIC_RELEASE);   /* lab 3 v51 L3-0291: wakes the sigexc sleep */
+-	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
++	if (waiting) {
++		dtape_wait_timer_cancel_locked(&thread->xnu_thread);
++	}
++	thread->xnu_thread.state &= ~TH_WAIT;
+ 	if (waiting || !(parked || unread)) {
+ 		thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
+ 		dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 6);   /* L3-0287 */
+@@ -811,12 +828,18 @@ void dtape_thread_sigexc_exit(dtape_thread_t* thread) {
+ 
+ void dtape_thread_dying(dtape_thread_t* thread) {
+ 	thread_lock(&thread->xnu_thread);
+-	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
+-	thread->xnu_thread.state |= TH_TERMINATE;
+ 	__atomic_add_fetch(&thread->lab3_sigexc_gen, 1, __ATOMIC_RELEASE);   /* lab 3 v51 L3-0291 */
+-	thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
+-	dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 7);   /* L3-0287 */
+-	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
++	if (thread->xnu_thread.state & TH_UNINT) {
++		/* D478: let an uninterruptible wait complete (e.g. mutex_pause); interrupt the next interruptible wait. */
++		thread->lab3_interrupt_deferred = true;
++	} else {
++		dtape_wait_timer_cancel_locked(&thread->xnu_thread);
++		thread->xnu_thread.state &= ~TH_WAIT;
++		thread->xnu_thread.state |= TH_TERMINATE;
++		thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
++		dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 7);   /* L3-0287 */
++		clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
++	}
+ 	thread_unlock(&thread->xnu_thread);
+ 
+ 	/* Darling D335 (darlinghq/darlingserver ebf8378, x86sim/darlingserver 71de01f): a thread that dies never parks in
+@@ -912,6 +935,8 @@ wait_result_t thread_block_parameter(thread_continue_t continuation, void* param
+ 	thread_lock(&thread->xnu_thread);
+ 	wait_result_t wait_result = thread->xnu_thread.wait_result;
+ 	thread->lab3_result_unread = false;   /* lab 3 v51 L3-0291: read */
++	/* D478: ensure TH_WAIT|TH_UNINT are cleared once the wait has completed. */
++	__atomic_fetch_and(&thread->xnu_thread.state, ~(TH_WAIT | TH_UNINT), __ATOMIC_ACQ_REL);
+ 	thread_unlock(&thread->xnu_thread);
+ 
+ 	if (continuation) {
+@@ -955,6 +980,8 @@ kern_return_t thread_go(thread_t thread, wait_result_t wresult, waitq_options_t
+ 
+ wait_result_t thread_mark_wait_locked(thread_t thread, wait_interrupt_t interruptible_orig) {
+ 	dtape_stub_safe();
++	wait_interrupt_t interruptible = interruptible_orig & TH_OPT_INTMASK;
++	dtape_thread_t* dthread = dtape_thread_for_xnu_thread(thread);
+ 	/*
+ 	 * Some paths leave a wait without thread_unblock() (dtape_thread_entering,
+ 	 * dtape_thread_sigexc_enter, dtape_thread_dying). A new wait must never
+@@ -962,9 +989,18 @@ wait_result_t thread_mark_wait_locked(thread_t thread, wait_interrupt_t interrup
+ 	 * arms a fresh timer after this when the new wait has a deadline.
+ 	 */
+ 	dtape_wait_timer_cancel_locked(thread);
+-	thread->state = TH_WAIT;
++	/* D478: a signal or death that arrived during an uninterruptible wait interrupts the next interruptible wait. */
++	if (dthread->lab3_interrupt_deferred && interruptible != THREAD_UNINT) {
++		dthread->lab3_interrupt_deferred = false;
++		thread->wait_result = THREAD_INTERRUPTED;
++		dthread->lab3_result_unread = false;
++		dtape_lab3_wr_note(thread, THREAD_INTERRUPTED, 8);
++		thread->pending_block_hint = kThreadWaitNone;
++		return THREAD_INTERRUPTED;
++	}
++	thread->state = (interruptible == THREAD_UNINT) ? (TH_WAIT | TH_UNINT) : TH_WAIT;
+ 	thread->wait_result = THREAD_WAITING;
+-	dtape_thread_for_xnu_thread(thread)->lab3_result_unread = false;   /* lab 3 v51 L3-0291: a new wait */
++	dthread->lab3_result_unread = false;   /* lab 3 v51 L3-0291: a new wait */
+ 	dtape_lab3_wr_note(thread, THREAD_WAITING, 2);   /* lab 3 v50 L3-0287 (DIAG) */
+ 	thread->block_hint = thread->pending_block_hint;
+ 	thread->pending_block_hint = kThreadWaitNone;
+-- 
+2.43.0
+

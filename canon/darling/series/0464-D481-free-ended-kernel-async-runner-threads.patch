@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:35:05 +0000
+Subject: [PATCH] fix(server): free ended temporary kernel async runner threads
+ (D481)
+
+What: kernelAsyncRunnerThreadWorker() now clears both its local `self` and the thread-local `currentContinuation` (which held std::bind's copy of the Thread shared_ptr) and invokes terminate() through a raw pointer so no temporary shared_ptr stays on the abandoned microthread stack. Thread::~Thread() allows unregistered kernelProcess() threads to be destroyed without throwing, and Thread::kernelAsync() unlocks kernelAsyncRunnerQueueLock before rethrowing if spawning a runner fails.
+
+Why: temporary kernel async runners spawned during bursts (such as process exits) never released their Thread object or 64 KiB microthread stack because `currentThread()->terminate()` left a temporary shared_ptr on an abandoned stack that is never unwound. In addition, ~Thread() threw when an unregistered kernel runner was destroyed, and an allocation failure in kernelAsync() left kernelAsyncRunnerQueueLock held indefinitely.
+
+How it stays right: `currentThreadVar` and `notifyDead()`'s self-reference keep the Thread alive until doWork() leaves its stack; once released, ~Thread() returns its 64 KiB stack to the pool and exits cleanly for kernelProcess() runners; kernelAsync() always unlocks kernelAsyncRunnerQueueLock and still signals existing runners before rethrowing.
+
+Evidence: probe e (64 KiB mapping count of darlingserver across heavy process exits); host check verifies ~Thread() and kernelAsyncRunnerThreadWorker() stack/reference release.
+
+Origin: ported from x86sim/darlingserver 5e5277c and 9e2ec97 (GPL-3.0).
+---
+ src/external/darlingserver/src/thread.cpp | 47 +++++++++++++++++------
+ 1 file changed, 36 insertions(+), 11 deletions(-)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 98ae709..d5882fd 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -488,6 +488,11 @@ DarlingServer::Thread::~Thread() noexcept(false) {
+ 		++it;
+ 	}
+ 	if (it == _process->_threads.end()) {
++		// D481: kernelAsync() runners are not registered with the kernel process;
++		// temporary runners reach ~Thread() here once their references are released.
++		if (_process == Process::kernelProcess()) {
++			return;
++		}
+ 		throw std::runtime_error("Thread was not registered with Process");
+ 	}
+ 	_process->_threads.erase(it);
+@@ -1423,8 +1428,18 @@ static void kernelAsyncRunnerThreadWorker(bool permanent, std::shared_ptr<Darlin
+ 		}
+ 	}
+ 
++	// D481: drop our own shared_ptr and the thread-local continuation holding std::bind's copy
++	// of `self`, then call terminate() through a raw pointer so no temporary shared_ptr stays live
++	// on this abandoned microthread stack (terminate() suspends for good and never unwinds it).
++	// The worker's currentThreadVar and notifyDead()'s self-reference keep `this` alive until
++	// doWork() has left this stack.
+ 	self = nullptr;
+-	DarlingServer::Thread::currentThread()->terminate();
++	{
++		auto continuation = std::exchange(currentContinuation, nullptr);
++		continuation = nullptr;
++	}
++	DarlingServer::Thread* current = currentThreadVar.get();
++	current->terminate();
+ 	__builtin_unreachable();
+ };
+ 
+@@ -1436,22 +1451,32 @@ void DarlingServer::Thread::kernelAsync(std::function<void()> fn) {
+ 	}();
+ 
+ 	libsimple_lock_lock(&kernelAsyncRunnerQueueLock);
+-	kernelAsyncRunnerQueue.push(fn);
+-	if (kernelAsyncRunnersAvailable == 0) {
+-		// we need to get some work done, but there are no workers available.
+-		// if we have less workers than the max permanent number of workers,
+-		// let's spawn a permanent worker. otherwise, just spawn a temporary worker.
+-		auto thread = std::make_shared<Thread>(KernelThreadConstructorTag());
+-		auto permanent = permanentKernelAsyncRunners.size() < MAX_PERMANENT_KERNEL_RUNNERS;
+-		thread->startKernelThread(std::bind(kernelAsyncRunnerThreadWorker, permanent, thread));
+-		if (permanent) {
+-			permanentKernelAsyncRunners.push_back(std::move(thread));
++	std::exception_ptr spawnFailure;
++	try {
++		kernelAsyncRunnerQueue.push(fn);
++		if (kernelAsyncRunnersAvailable == 0) {
++			// we need to get some work done, but there are no workers available.
++			// if we have less workers than the max permanent number of workers,
++			// let's spawn a permanent worker. otherwise, just spawn a temporary worker.
++			auto thread = std::make_shared<Thread>(KernelThreadConstructorTag());
++			auto permanent = permanentKernelAsyncRunners.size() < MAX_PERMANENT_KERNEL_RUNNERS;
++			thread->startKernelThread(std::bind(kernelAsyncRunnerThreadWorker, permanent, thread));
++			if (permanent) {
++				permanentKernelAsyncRunners.push_back(std::move(thread));
++			}
+ 		}
++	} catch (...) {
++		// D481: never leave kernelAsyncRunnerQueueLock held if allocation/spawn throws.
++		spawnFailure = std::current_exception();
+ 	}
+ 	libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
+ 
+ 	// increment the semaphore to let workers know there's work available.
+ 	dtape_semaphore_up(kernelAsyncRunnerQueueSempahore);
++
++	if (spawnFailure) {
++		std::rethrow_exception(spawnFailure);
++	}
+ };
+ 
+ void DarlingServer::Thread::kernelSync(std::function<void()> fn) {
+-- 
+2.43.0
+

@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:37:44 +0000
+Subject: [PATCH] perf(core): omit connected RPC address, drop kqueue lock
+ gettid, and wake workq outside lock (D484)
+
+What: three small hot-path cuts in libsystem_kernel and libkqueue:
+1. dserver_rpc_hooks_send_message() clears msg_name/msg_namelen on already-connected RPC sockets (falling back to connect() + retry on -ENOTCONN).
+2. libkqueue uses plain pthread_mutex_t in Darling builds unless KQUEUE_TRACING_MUTEX is set, and drops four unused epoll_event_dump(ev) calls in fs.c, machport.c, proc.c, and write.c.
+3. workq_kernreturn.c splits sem_add() (under workq_parked_lock) from sem_wake_unlocked() (after releasing workq_parked_lock) when waking a parked worker or returning a workq_sem token.
+
+Why: D302 already connects every RPC socket to darlingserver, yet every sendmsg still named the server path and paid a Unix-domain path lookup; libkqueue tracing mutexes made a gettid syscall on every kqueue lock/unlock and formatted discarded epoll_event_dump strings on every Mach-port event; waking workqueue threads under workq_parked_lock serialized futex syscalls behind the global pool lock.
+
+How it stays right: unconnected RPC sockets fall back seamlessly via -ENOTCONN -> connect(); libkqueue asserts stay enabled (not -DNDEBUG); keeping sem_add(&workq_sem) and sem_add(&thread->sem) under workq_parked_lock preserves D235's trydown ordering and 15 s idle-timeout race checks while moving the futex wake syscall outside the lock.
+
+Evidence: existing host probe suite (79+ scripts) and core gates; Row 14 benchmarkable on line1/line2.
+
+Origin: ported from x86sim/darling-xnu (e9520b8, 4131241, GPL-3.0) and x86sim/darling-libkqueue (9defec7, 28aa73e, ISC).
+---
+ src/external/libkqueue/src/common/debug.h     | 21 ++++++++----
+ src/external/libkqueue/src/linux/fs.c         |  3 +-
+ src/external/libkqueue/src/linux/machport.c   |  2 +-
+ src/external/libkqueue/src/linux/proc.c       |  2 +-
+ src/external/libkqueue/src/linux/write.c      |  1 -
+ .../resources/dserver-rpc-defs.h              | 23 +++++++++++--
+ .../bsd/impl/bsdthread/workq_kernreturn.c     | 32 +++++++++++++++----
+ 7 files changed, 64 insertions(+), 20 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/debug.h b/src/external/libkqueue/src/common/debug.h
+index 7aaeba6..43eaa7a 100644
+--- a/src/external/libkqueue/src/common/debug.h
++++ b/src/external/libkqueue/src/common/debug.h
+@@ -88,12 +88,25 @@ FILE* debug_file();
+ #  define dbg_wsalasterror(str)  ;
+ # endif
+ 
++#else /* NDEBUG */
++# define dbg_puts(str)           do {} while (0)
++# define dbg_printf(fmt,...)     do {} while (0)
++# define dbg_perror(str)         do {} while (0)
++# define dbg_lasterror(str)      do {} while (0)
++# define dbg_wsalasterror(str)   do {} while (0)
++# define reset_errno()           do {} while (0)
++#endif
++
+ /*
+  * Tracing mutexes are a thin wrapper around the pthread_mutex_t 
+  * datatype that tracks and reports when a mutex is locked or unlocked.
+  * It also allows you to assert that a mutex has (or has not) been locked
+  * by calling tracing_mutex_assert().
++ *
++ * D484: tracking the owner costs a gettid syscall per lock/unlock. In Darling
++ * use plain mutexes unless KQUEUE_TRACING_MUTEX is defined.
+  */
++#if !defined(NDEBUG) && (!defined(DARLING) || defined(KQUEUE_TRACING_MUTEX))
+ 
+ # define MTX_UNLOCKED    0
+ # define MTX_LOCKED      1
+@@ -136,13 +149,7 @@ typedef struct {
+     dbg_printf("unlocked %s", # x); \
+ } while (0)
+ 
+-#else /* NDEBUG */
+-# define dbg_puts(str)           do {} while (0)
+-# define dbg_printf(fmt,...)     do {} while (0)
+-# define dbg_perror(str)         do {} while (0)
+-# define dbg_lasterror(str)      do {} while (0)
+-# define dbg_wsalasterror(str)   do {} while (0)
+-# define reset_errno()           do {} while (0)
++#else
+ # define MTX_UNLOCKED                
+ # define MTX_LOCKED                 
+ # define tracing_mutex_t            pthread_mutex_t
+diff --git a/src/external/libkqueue/src/linux/fs.c b/src/external/libkqueue/src/linux/fs.c
+index ac587a0..8137780 100644
+--- a/src/external/libkqueue/src/linux/fs.c
++++ b/src/external/libkqueue/src/linux/fs.c
+@@ -34,9 +34,8 @@
+ int
+ evfilt_fs_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+-    struct epoll_event * const ev = (struct epoll_event *) ptr;
++    (void) ptr;
+ 
+-    epoll_event_dump(ev);
+     kevent_int_to_64(&src->kev, dst);
+ 
+ 	// TODO: filter out events
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index e3403eb..bae570f 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -199,7 +199,7 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	int rv;
+ 	unsigned first_tag = 0, first_seq = 0;
+ 
+-    epoll_event_dump(ev);
++	(void) ev;
+     kevent_int_to_64(&src->kev, dst);
+ 
+ 	// first, read the notification.
+diff --git a/src/external/libkqueue/src/linux/proc.c b/src/external/libkqueue/src/linux/proc.c
+index c24de1c..5f4d9da 100644
+--- a/src/external/libkqueue/src/linux/proc.c
++++ b/src/external/libkqueue/src/linux/proc.c
+@@ -77,7 +77,7 @@ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	};
+ 	struct cmsghdr* reply_cmsg;
+ 
+-	epoll_event_dump(ev);
++	(void) ev;
+ 	kevent_int_to_64(&src->kev, dst);
+ 
+ 	// first, read the notification. D225: without waiting, as the Mach-port filter does since L3-0266: epoll_wait runs
+diff --git a/src/external/libkqueue/src/linux/write.c b/src/external/libkqueue/src/linux/write.c
+index 9d31b6c..4e31f92 100644
+--- a/src/external/libkqueue/src/linux/write.c
++++ b/src/external/libkqueue/src/linux/write.c
+@@ -45,7 +45,6 @@ evfilt_socket_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+     struct epoll_event * const ev = (struct epoll_event *) ptr;
+ 
+-    epoll_event_dump(ev);
+ #ifdef DARLING
+     if ((ev->events & EPOLLHUP) && !(ev->events & EPOLLERR) &&
+         !(src->kn_flags & KNFL_PASSIVE_SOCKET) && src->kdata.kn_dupfd >= 0 &&
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index ff1ca47..21d1518 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -1,6 +1,7 @@
+ #include <stddef.h>
+ #include <sys/_types/_iovec_t.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
+@@ -85,8 +86,7 @@ struct linux_sockaddr_un {
+ /* lab 3 0255: sends a deferred port-set extract of this thread first, unless this call cannot observe it (mach_traps.c) */
+ extern void __lab3_rpc_before_send(int socket, const void* call);
+ 
+-static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hooks_msghdr_t* message) {
+-	__lab3_rpc_before_send(socket, message->msg_iov->iov_base);
++static long int dserver_rpc_hooks_send_raw(int socket, const dserver_rpc_hooks_msghdr_t* message) {
+ #ifdef __NR_socketcall
+ 	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDMSG, ((long[6]) { socket, message, 0 }));
+ #else
+@@ -94,6 +94,25 @@ static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hoo
+ #endif
+ };
+ 
++/* D484: D302 connects every RPC socket to darlingserver when created. Omitting msg_name skips the
++ * kernel Unix-socket path lookup on every RPC; an unconnected socket (-ENOTCONN) connects once and retries. */
++static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hooks_msghdr_t* message) {
++	__lab3_rpc_before_send(socket, message->msg_iov->iov_base);
++	dserver_rpc_hooks_msghdr_t connected = *message;
++	connected.msg_name = NULL;
++	connected.msg_namelen = 0;
++	long int ret = dserver_rpc_hooks_send_raw(socket, &connected);
++	if (ret != -LINUX_ENOTCONN) {
++		return ret;
++	}
++#ifdef __NR_socketcall
++	LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { socket, (long)message->msg_name, message->msg_namelen }));
++#else
++	LINUX_SYSCALL(__NR_connect, socket, message->msg_name, message->msg_namelen);
++#endif
++	return dserver_rpc_hooks_send_raw(socket, message);
++};
++
+ /* lab 3 0228: execute one S2C call (already received into out_message) and send its reply. Returns the sendto status
+  * (< 0 on failure) or 0. Signals must be blocked by the caller (0226). */
+ static long int lab3_s2c_execute(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index 8630dd8..cb29367 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -195,6 +195,9 @@ void __attribute__((weak)) os_unfair_lock_lock(os_unfair_lock_t lock) {}
+ //void* __attribute__((weak)) __attribute__((visibility("default"))) pthread_getspecific(unsigned long key) { return NULL; }
+ //int __attribute__((weak)) __attribute__((visibility("default"))) pthread_setspecific(unsigned long key, const void* value) { return 1; }
+ 
++static void sem_add(int* sem);
++static void sem_wake_unlocked(int* sem);
++
+ static int priority_to_class(int prio);
+ 
+ /* Bound after libpthread initializes this worker's TSD. Each active kevent
+@@ -386,10 +389,11 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 			// Enqueue for future WQOPS_QUEUE_REQTHREADS
+ 			TAILQ_INSERT_HEAD(&workq_parked_head, &me, entries);
+ 
+-			// Decrease the amount of running threads
+-			sem_up(&workq_sem);
+-
++			// D484: increment workq_sem under workq_parked_lock (preserves D235 trydown ordering),
++			// then perform the futex wake after releasing the lock.
++			sem_add(&workq_sem);
+ 			os_unfair_lock_unlock(&workq_parked_lock);
++			sem_wake_unlocked(&workq_sem);
+ 
+ 			// Wait until someone calls WQOPS_QUEUE_REQTHREADS
+ 			// and wakes us up
+@@ -571,9 +575,13 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 					// Dequeue
+ 					TAILQ_REMOVE(&workq_parked_head, thread, entries);
+ 
+-					// Resume the thread
+-					sem_up(&thread->sem);
++					// D484: post the parked thread's semaphore under the lock (so a thread whose
++					// 15 s idle timeout fired observes me.sem > 0 under the lock), then perform the
++					// futex wake after releasing workq_parked_lock.
++					int* const sem = &thread->sem;
++					sem_add(sem);
+ 					os_unfair_lock_unlock(&workq_parked_lock);
++					sem_wake_unlocked(sem);
+ 
+ 					continue;
+ 				}
+@@ -660,7 +668,7 @@ int sem_down(int* sem, int timeout)
+     }
+ }
+ 
+-void sem_up(int* sem)
++static void sem_add(int* sem)
+ {
+     int value=__atomic_load_n(sem,__ATOMIC_RELAXED);
+     do {
+@@ -669,6 +677,18 @@ void sem_up(int* sem)
+         }
+     } while(!__atomic_compare_exchange_n(sem,&value,value+1,1,
+         __ATOMIC_RELEASE,__ATOMIC_RELAXED));
++}
++
++/* D484: futex wake performed after releasing workq_parked_lock. A parked thread may have already
++ * consumed the post and unwound its stack semaphore, so EFAULT is harmless here. */
++static void sem_wake_unlocked(int* sem)
++{
++    (void)__linux_futex_reterr(sem,FUTEX_WAKE,1,NULL,NULL,0);
++}
++
++void sem_up(int* sem)
++{
++    sem_add(sem);
+     /* Every release can make a different waiter runnable, even when another
+      * token is outstanding. Wake does not itself grant or consume a token. */
+     if(__linux_futex_reterr(sem,FUTEX_WAKE,1,NULL,NULL,0)<0) {
+-- 
+2.43.0
+

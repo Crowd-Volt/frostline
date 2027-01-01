@@ -95,6 +95,47 @@ Partly ported from x86sim, the rest written for this tree:
   - libkqueue registrations of one process or signal kept apart by udata,
     series D376: the order of the keys in src/common/knote.c follows
     x86sim/darling-libkqueue 3727dd14
+  - a closed kqueue channel stops receiving, series D474: darlingserver
+    src/kqchan.cpp, src/message.cpp and internal-include/darlingserver/message.hpp,
+    ported from x86sim/darlingserver (GPL-3.0, Copyright (C) 2025-2026 the
+    x86Sim authors)
+  - truncated incoming messages dropped and ENOMEM/ENOBUFS receive recovery,
+    series D475: darlingserver src/message.cpp, adapted from
+    StackFlip/darlingserver 2f9e2ea and x86sim/darlingserver (GPL-3.0)
+  - concurrent default workqueue event deliveries with per-delivery Mach
+    message copies, series D476: emulation kevent_qos.c, workq_kernreturn.h
+    and workq_kernreturn.c, adapted from x86sim/darling-xnu f025962 and
+    e183304 (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors)
+  - short pselect() and kevent() waits end on time, series D477: emulation
+    pselect.[ch], select.c, for-libkqueue.[ch] and libkqueue
+    src/linux/platform.c, adapted from x86sim/darling-libkqueue 9581a58,
+    72ce8b8, 57d6510 (ISC, Copyright (C) 2026 Lubos Dolezel / x86Sim authors)
+    and x86sim/darling-xnu (GPL-3.0)
+  - uninterruptible waits preserved across signals and thread death, series
+    D478: darlingserver duct-tape/src/thread.c and thread.h, written for this
+    tree following the design of x86sim/darlingserver b81b390 (GPL-3.0)
+  - VM map references retain their task, series D479: darlingserver
+    duct-tape/src/memory.c, ported from x86sim/darlingserver ecb631d (GPL-3.0,
+    Copyright (C) 2026 Lubos Dolezel)
+  - thread creation synchronized with process retirement, series D480:
+    darlingserver src/thread.cpp and src/call.cpp, ported from
+    x86sim/darlingserver 21ddb89 (GPL-3.0)
+  - ended temporary kernel async runner threads freed, series D481:
+    darlingserver src/thread.cpp, ported from x86sim/darlingserver 5e5277c
+    and 9e2ec97 (GPL-3.0, Copyright (C) 2026 Cole Leavitt and Lubos Dolezel)
+  - vm_protect() rounds unaligned ranges to whole pages, series D482:
+    emulation mach_traps.c, ported from x86sim/darling-xnu f976900 (GPL-3.0,
+    Copyright (C) 2026 Lubos Dolezel)
+  - real thread and task CPU time and cpu_usage reported from Linux /proc,
+    series D483: darlingserver duct-tape types.h, hooks.h, thread.h, task.c,
+    thread.c and src/server.cpp, adapted from StackFlip/darlingserver aebd28a
+    (GPL-3.0)
+  - connected RPC address omission, plain libkqueue mutexes, and unlocked
+    workqueue wakes, series D484: emulation dserver-rpc-defs.h and
+    workq_kernreturn.c from x86sim/darling-xnu e9520b8 and 4131241 (GPL-3.0),
+    and libkqueue src/common/debug.h and src/linux/{fs,machport,proc,write}.c
+    from x86sim/darling-libkqueue 9defec7 and 28aa73e (ISC, Copyright (C)
+    2026 Lubos Dolezel)
 The motion sensors apps read (runtime/linux-ui-observer/motion_sim.m and
 fl_motion_sample.h) are ported from x86sim's host/simmotion/simmotion.m
 at commit 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).

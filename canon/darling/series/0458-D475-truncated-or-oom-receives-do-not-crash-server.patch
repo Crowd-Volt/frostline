@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:30:45 +0000
+Subject: [PATCH] fix(server): drop truncated messages and survive ENOMEM on
+ receive (D475)
+
+What: MessageQueue::receiveMany() now drops any received message flagged with MSG_TRUNC or MSG_CTRUNC (replacing the slot so any received descriptors close cleanly), and handles ENOMEM/ENOBUFS from recvmmsg() by backing off 1 ms and returning canReadMore=true instead of throwing an uncaught exception.
+
+Why: a message whose payload or ancillary descriptors were truncated was queued and decoded as complete, misreading descriptors when SCM_RIGHTS was cut; and ENOMEM/ENOBUFS from recvmmsg() threw out of Server::start()'s main loop and terminated darlingserver and every process in the phone.
+
+How it stays right: truncated messages are discarded with rate-limited diagnostics and their control fds are closed by Message's destructor after copying msg_hdr; on ENOMEM/ENOBUFS nothing was dequeued from the edge-triggered socket, so returning canReadMore=true ensures the next loop pass retries without losing readiness.
+
+Evidence: host unit test canon/darling/tests/run_dserver_kqchan_eof_test.sh tests MSG_TRUNC, MSG_CTRUNC (verifying zero fd leaks via /proc/self/fd), and ENOMEM/ENOBUFS recovery.
+
+Origin: ported from StackFlip/darlingserver 2f9e2ea and x86sim/darlingserver (GPL-3.0).
+---
+ src/external/darlingserver/src/message.cpp | 25 ++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 4272348..a59b431 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -859,6 +859,20 @@ bool DarlingServer::MessageQueue::receiveMany(int socket, bool connected) {
+ 				resetRetried = true;
+ 				dserverPeerResetNote("receive");
+ 				ret = 0;
++			} else if (errno == ENOMEM || errno == ENOBUFS) {
++				// D475: kernel short of memory on receive; nothing was dequeued. Keep canReadMore=true
++				// for edge-triggered epoll and back off briefly instead of terminating the server.
++				int err = errno;
++				static std::atomic<unsigned> oomCount{0};
++				unsigned n = ++oomCount;
++				if (n <= 8 || !(n & (n - 1))) {
++					dprintf(2, "darlingserver: d475-recv-oom errno=%d n=%u\n", err, n);
++				}
++				lock.unlock();
++				struct timespec ts = { 0, 1000000 };
++				nanosleep(&ts, nullptr);
++				lock.lock();
++				break;
+ 			} else {
+ 				throw std::system_error(errno, std::generic_category(), "Failed to receive messages through socket");
+ 			}
+@@ -872,6 +886,17 @@ bool DarlingServer::MessageQueue::receiveMany(int socket, bool connected) {
+ 				canReadMore = false;
+ 				continue;
+ 			}
++			if (mmsgs[i].msg_hdr.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
++				// D475: body or control descriptors did not fit; replace slot so any received
++				// descriptors close with the old Message instead of processing a truncated call.
++				static std::atomic<unsigned> truncCount{0};
++				unsigned n = ++truncCount;
++				if (n <= 8 || !(n & (n - 1))) {
++					dprintf(2, "darlingserver: d475-recv-truncated flags=0x%x n=%u\n", mmsgs[i].msg_hdr.msg_flags, n);
++				}
++				messages[i] = Message();
++				continue;
++			}
+ 			messages[i].data().resize(mmsgs[i].msg_len);
+ 			messages[i].setAddress(Address(*(const struct sockaddr_un*)mmsgs[i].msg_hdr.msg_name, mmsgs[i].msg_hdr.msg_namelen));
+ 			_messages.push_back(std::move(messages[i]));
+-- 
+2.43.0
+

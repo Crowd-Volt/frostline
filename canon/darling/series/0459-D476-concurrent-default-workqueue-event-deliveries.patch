@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:32:26 +0000
+Subject: [PATCH] fix(emulation): deliver default workqueue events concurrently
+ with per-delivery message copies (D476)
+
+What: default workqueue event deliveries in kevent_qos.c now use a pool of 48 delivery slots (WQ_BATCH_SLOTS) and apply returned kevent changes on the returning worker thread via wq_kevent_data.returned instead of blocking pump() on a single stack delivery. Event-manager events are split from worker events and serialized to at most one active manager thread per process in workq_kernreturn.c. Every delivered Mach-port message (payload plus auxiliary data) is copied into slot-owned memory and freed when that batch returns.
+
+Why: pump() previously waited in sem_down(&delivery.sem, -1) until the worker returned from libdispatch. A slow file, socket, or Mach-port handler on a global queue stalled all other default-queue events and timers in that process. Copying Mach messages per delivery ensures concurrent workers and subsequent polls cannot overwrite or free a message buffer while a handler is reading it.
+
+How it stays right: each batch slot holds its own event array and copied Mach message pointers, freeing them in wq_batch_returned() before returning the slot to the pool; returned changelist updates take state_lock; event-manager deliveries remain strictly serialized (matching XNU's single event-manager invariant) and reuse the returning manager worker directly when queued.
+
+Evidence: probes a1-a5 (file/timer/dispatch_after/Mach port while a global queue handler is held 2 s) red on 0.5.1; host unit test verifies concurrent slot allocation, Mach message isolation across concurrent deliveries, and single-manager serialization.
+
+Origin: adapted from x86sim/darling-xnu (f025962, e183304, GPL-3.0).
+---
+ .../bsd/impl/bsdthread/workq_kernreturn.h     |   1 +
+ .../bsd/impl/bsdthread/workq_kernreturn.c     |  70 +++++++-
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 170 ++++++++++++++----
+ 3 files changed, 199 insertions(+), 42 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
+index d21d359..e523186 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
+@@ -17,6 +17,7 @@ struct wq_kevent_data
+ 	int sem;
+ 	uint64_t workloop_id;
+ 	uint32_t servicer; /* actual worker Mach thread, set after TSD binding */
++	void (*returned)(struct wq_kevent_data*); /* D476: async completion callback on returning worker */
+ };
+ 
+ struct timespec;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index 7be5e33..8630dd8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -159,6 +159,15 @@ static int wq_coop_return_locked(int my_flags)
+ 		}
+ 	return 0;
+ }
++/* D476: XNU runs at most one event-manager thread per process (libdispatch's manager queue and
++ * shared muxnotes assume single-threaded event-manager access). Requests that arrive while an
++ * event-manager thread is active are queued under workq_parked_lock and handed directly to the
++ * returning manager thread instead of spawning a second concurrent manager. */
++#define WQ_MGR_PENDING_MAX 64
++static int wq_mgr_active;
++static int wq_mgr_pending_plain;
++static struct wq_kevent_data* wq_mgr_pending_kevent[WQ_MGR_PENDING_MAX];
++static int wq_mgr_npending_kevent;
+ #endif
+ 
+ struct parked_thread
+@@ -293,6 +302,8 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 					__builtin_unreachable();
+ 				}
+ 			}
++			else if (delivery->returned)
++				delivery->returned(delivery);
+ 			else
+ 				sem_up(&delivery->sem);
+ 			/* Continue into the ordinary park/reuse path after acknowledging. */
+@@ -319,8 +330,33 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 			// doesn't extract `WQ_FLAG_THREAD_KEVENT` if we had it set, but that shouldn't matter
+ 			// like i said before, the only case where we actually need these flags to be set here is when the thread is going to die immediately after creation
+ 			me.flags = extract_wq_flags(prio);
++			int my_flags = (int) (uintptr_t) _pthread_getspecific_direct(WQ_FLAGS_SLOT);
++			// D476: an event-manager thread serves any queued manager work directly before releasing the role
++			if (my_flags & WQ_FLAG_THREAD_EVENT_MANAGER)
++			{
++				if (wq_mgr_npending_kevent > 0)
++				{
++					struct wq_kevent_data* next = wq_mgr_pending_kevent[0];
++					for (int j = 1; j < wq_mgr_npending_kevent; j++)
++						wq_mgr_pending_kevent[j - 1] = wq_mgr_pending_kevent[j];
++					wq_mgr_npending_kevent--;
++					me.flags = extract_wq_flags(_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) | WQ_FLAG_THREAD_KEVENT;
++					me.event = next;
++					os_unfair_lock_unlock(&workq_parked_lock);
++					goto wakeup;
++				}
++				if (wq_mgr_pending_plain)
++				{
++					wq_mgr_pending_plain = 0;
++					me.flags = extract_wq_flags(_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG);
++					me.event = NULL;
++					os_unfair_lock_unlock(&workq_parked_lock);
++					goto wakeup;
++				}
++				wq_mgr_active = 0;
++			}
+ 			// D363: give back this worker's cooperative place; a cooperative request that now fits is its next one
+-			int coop_next = wq_coop_return_locked((int) (uintptr_t) _pthread_getspecific_direct(WQ_FLAGS_SLOT));
++			int coop_next = wq_coop_return_locked(my_flags);
+ 
+ 			// D235: a request queued while every worker was busy: serve it now (this thread keeps its running token)
+ 			if (wq_pending_n > 0)
+@@ -422,7 +458,7 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 			 * not narrowed to the CPU count here; libdispatch bounds its own requests. */
+ 			if (options == WQOPS_QUEUE_REQTHREADS2 && wq_event == NULL)
+ 				flags |= WQ_FLAG_THREAD_COOPERATIVE;
+-			if (!(wq_event && prio == _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) &&
++			if (!(prio == _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) &&
+ 				(!_pthread_priority_has_qos(prio) ||
+ 				 ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) &
+ 				  ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) - 1)))) return -EINVAL;
+@@ -432,6 +468,29 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 			
+ 			// __simple_printf("Thread requested with prio %d\n", prio & WQ_FLAG_THREAD_PRIOMASK);
+ 
++			// D476: serialize event-manager thread requests (at most one active per process)
++			if (flags & WQ_FLAG_THREAD_EVENT_MANAGER)
++			{
++				os_unfair_lock_lock(&workq_parked_lock);
++				if (wq_mgr_active)
++				{
++					if (wq_event == NULL)
++						wq_mgr_pending_plain = 1;
++					else if (wq_mgr_npending_kevent < WQ_MGR_PENDING_MAX)
++						wq_mgr_pending_kevent[wq_mgr_npending_kevent++] = wq_event;
++					else
++					{
++						os_unfair_lock_unlock(&workq_parked_lock);
++						return -EAGAIN;
++					}
++					os_unfair_lock_unlock(&workq_parked_lock);
++					return 0;
++				}
++				wq_mgr_active = 1;
++				os_unfair_lock_unlock(&workq_parked_lock);
++				affinity = 1;
++			}
++
+ 			if ((flags & WQ_FLAG_THREAD_COOPERATIVE) && !__atomic_load_n(&wq_coop_width, __ATOMIC_RELAXED))
+ 				__atomic_store_n(&wq_coop_width, wq_cpu_width(), __ATOMIC_RELAXED);
+ 
+@@ -531,10 +590,13 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 						&callbacks, NULL) == NULL)
+ 				{
+ 					sem_up(&workq_sem);
+-					if (flags & WQ_FLAG_THREAD_COOPERATIVE)
++					if (flags & (WQ_FLAG_THREAD_COOPERATIVE | WQ_FLAG_THREAD_EVENT_MANAGER))
+ 					{
+ 						os_unfair_lock_lock(&workq_parked_lock);
+-						wq_coop_running[wq_qos_bucket(flags)]--;
++						if (flags & WQ_FLAG_THREAD_COOPERATIVE)
++							wq_coop_running[wq_qos_bucket(flags)]--;
++						if (flags & WQ_FLAG_THREAD_EVENT_MANAGER)
++							wq_mgr_active = 0;
+ 						os_unfair_lock_unlock(&workq_parked_lock);
+ 					}
+ 					__simple_printf("workqueue thread creation failed\n");
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 3f2686f..f00a250 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -117,51 +117,145 @@ static int remember(const struct kevent_qos_s *e) {
+     if (e->qos) r->qos=e->qos;
+     return 0;
+ }
++/* D476: concurrent event deliveries on the default workqueue.
++ * Before, pump() blocked in sem_down(&delivery.sem, -1) until the worker returned
++ * from libdispatch, so a slow handler on a global queue stalled all other default-queue
++ * file, socket, Mach-port, and timer events in the process. Each batch now gets its own
++ * slot (WQ_BATCH_SLOTS) and applies its returned changes on the returning worker thread
++ * (wq_batch_returned), matching XNU. Event-manager events are split into their own batch
++ * (serialized by workq_kernreturn's single-manager gate). Every delivered Mach message
++ * (payload + auxiliary data) is copied into slot-owned memory so concurrent deliveries
++ * and subsequent polls cannot overwrite or free the receive buffer while a worker reads it. */
++#define WQ_BATCH_SLOTS 48
++extern int darling_kqueue_data_begin(void *,size_t) __attribute__((visibility("hidden")));
++extern size_t darling_kqueue_data_end(void) __attribute__((visibility("hidden")));
++extern int darling_kqueue_event_metadata(const struct kevent64_s *,uint64_t [2]) __attribute__((visibility("hidden")));
++
++struct wq_batch_slot {
++    struct wq_kevent_data data;
++    struct kevent_qos_s events[EVENT_LIMIT];
++    void *msg_bufs[EVENT_LIMIT];
++    int nmsgs;
++    int used;
++};
++static struct wq_batch_slot wq_batch_slots[WQ_BATCH_SLOTS];
++static os_unfair_lock wq_batch_lock = OS_UNFAIR_LOCK_INIT;
++static int wq_batch_free_sem = WQ_BATCH_SLOTS;
++
++static void wq_batch_returned(struct wq_kevent_data *data) {
++    struct wq_batch_slot *slot = (struct wq_batch_slot *)((char *)data - offsetof(struct wq_batch_slot, data));
++    for (int i = 0; i < slot->nmsgs; i++) {
++        free(slot->msg_bufs[i]);
++        slot->msg_bufs[i] = NULL;
++    }
++    slot->nmsgs = 0;
++    /* The callback may return a batch of real kevent changes. Apply those
++     * on the returning worker thread before releasing the slot. */
++    if (data->nevents > 0) {
++        struct kevent64_s raw[EVENT_LIMIT];
++        struct timespec zero = {0, 0};
++        int n = data->nevents;
++        if (n > EVENT_LIMIT) n = EVENT_LIMIT;
++        for (int i = 0; i < n; i++) to64(&slot->events[i], &raw[i]);
++        os_unfair_lock_lock(&state_lock);
++        long ret = sys_kevent64(default_kq, raw, n, raw, EVENT_LIMIT, KEVENT_FLAG_ERROR_EVENTS | KEVENT_FLAG_IMMEDIATE, &zero);
++        if (ret < 0) { __simple_printf("workqueue callback changes failed: %ld\n", ret); __simple_abort(); }
++        /* D296: EINPROGRESS is a deferred delete; ENOENT can occur when another thread concurrently
++         * cancelled/deleted a source while this worker's handler was running. */
++        for (int i = 0; i < ret; i++) if (raw[i].data && raw[i].data != EINPROGRESS && raw[i].data != ENOENT) { __simple_printf("workqueue callback change refused: %ld\n", (long)raw[i].data); __simple_abort(); }
++        for (int i = 0; i < n; i++) {
++            int skip = 0;
++            for (int j = 0; j < ret; j++) if ((raw[j].data == EINPROGRESS || raw[j].data == ENOENT) &&
++                raw[j].ident == slot->events[i].ident && raw[j].filter == slot->events[i].filter) skip = 1;
++            if (!skip && remember(&slot->events[i])) __simple_abort();
++        }
++        os_unfair_lock_unlock(&state_lock);
++    }
++    os_unfair_lock_lock(&wq_batch_lock);
++    slot->used = 0;
++    os_unfair_lock_unlock(&wq_batch_lock);
++    sem_up(&wq_batch_free_sem);
++}
++
++static void wq_deliver_batch(const struct kevent_qos_s *events, int n, unsigned priority) {
++    sem_down(&wq_batch_free_sem, -1);
++    struct wq_batch_slot *slot = NULL;
++    os_unfair_lock_lock(&wq_batch_lock);
++    for (int i = 0; i < WQ_BATCH_SLOTS; i++) {
++        if (!wq_batch_slots[i].used) {
++            slot = &wq_batch_slots[i];
++            slot->used = 1;
++            break;
++        }
++    }
++    os_unfair_lock_unlock(&wq_batch_lock);
++    if (!slot) __simple_abort();
++    slot->nmsgs = 0;
++    for (int i = 0; i < n; i++) {
++        slot->events[i] = events[i];
++        struct kevent_qos_s *ev = &slot->events[i];
++        if (ev->filter == EVFILT_MACHPORT && ev->fflags == 0 /* MACH_MSG_SUCCESS */ && ev->ext[0] != 0 && ev->ext[1] != 0) {
++            size_t sz = (size_t)(uint32_t)ev->ext[1] + (uint32_t)ev->ext[3];
++            void *buf = malloc(sz);
++            if (buf) {
++                __builtin_memcpy(buf, (const void *)(uintptr_t)ev->ext[0], sz);
++                ev->ext[0] = (uint64_t)(uintptr_t)buf;
++                slot->msg_bufs[slot->nmsgs++] = buf;
++            }
++        }
++    }
++    slot->data = (struct wq_kevent_data){
++        .events = slot->events,
++        .nevents = n,
++        .capacity = EVENT_LIMIT,
++        .sem = 0,
++        .workloop_id = 0,
++        .servicer = 0,
++        .returned = wq_batch_returned,
++    };
++    long ret;
++    for (unsigned attempt = 0; (ret = sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &slot->data, 1, priority)) == -EAGAIN; attempt++)
++        wl_eagain_backoff(0, attempt);
++    if (ret < 0) { __simple_printf("workqueue kevent request failed: %ld\n", ret); __simple_abort(); }
++}
++
+ static void *pump(void *unused) {
+     struct kevent64_s raw[EVENT_LIMIT];
+-    struct kevent_qos_s events[EVENT_LIMIT];
+-    struct timespec zero={0,0};
++    struct kevent_qos_s mgr[EVENT_LIMIT], work[EVENT_LIMIT];
++    const size_t arena_bytes = (size_t)EVENT_LIMIT * 16384UL;
++    unsigned char *arena = calloc(1, arena_bytes);
+     for (;;) {
+-        long n=sys_kevent64(default_kq,NULL,0,raw,EVENT_LIMIT,0,NULL);
+-        if (n==-EINTR) continue;
+-        if (n<0 || n>EVENT_LIMIT) {__simple_printf("workqueue kevent pump failed: %ld\n",n);__simple_abort();}
++        if (arena && darling_kqueue_data_begin(arena, arena_bytes)) __simple_abort();
++        long n = sys_kevent64(default_kq, NULL, 0, raw, EVENT_LIMIT, 0, NULL);
++        if (arena) (void)darling_kqueue_data_end();
++        if (n == -EINTR) continue;
++        if (n < 0 || n > EVENT_LIMIT) { __simple_printf("workqueue kevent pump failed: %ld\n", n); __simple_abort(); }
+         if (!n) continue;
+-        unsigned priority=0x8ff;
++        int nmgr = 0, nwork = 0;
++        unsigned work_prio = 0x8ff;
+         os_unfair_lock_lock(&state_lock);
+-        for (int i=0;i<n;i++) {
+-            from64(&raw[i],&events[i]);
+-            struct qos_record *r=find_priority(events[i].ident,events[i].filter);
+-            events[i].qos=r?r->qos:0x8ff;
+-            /* Event-manager work is a separate libpthread role, not a QoS class.
+-             * One serialized pump permits at most one active manager delivery. */
+-            if (events[i].qos==_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG ||
+-                (priority!=_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG &&
+-                 (i==0 || (events[i].qos & 0xffffff)>(priority & 0xffffff)))) priority=events[i].qos;
+-        }
+-        os_unfair_lock_unlock(&state_lock);
+-        struct wq_kevent_data delivery={.events=events,.nevents=(int)n,.capacity=EVENT_LIMIT,.sem=0};
+-        long ret;
+-        for(unsigned attempt=0;(ret=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,1,priority))==-EAGAIN;attempt++)
+-            wl_eagain_backoff(0,attempt);
+-        if (ret<0) {__simple_printf("workqueue kevent request failed: %ld\n",ret);__simple_abort();}
+-        sem_down(&delivery.sem,-1);
+-        /* The callback may return a batch of real kevent changes. Apply those
+-         * before polling again; never manufacture completion events. */
+-        if (delivery.nevents) {
+-            for (int i=0;i<delivery.nevents;i++) to64(&events[i],&raw[i]);
+-            ret=sys_kevent64(default_kq,raw,delivery.nevents,raw,EVENT_LIMIT,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+-            if (ret<0) {__simple_printf("workqueue callback changes failed: %ld\n",ret);__simple_abort();}
+-            /* D296: EINPROGRESS is a deferred delete, not a refusal: the registration stays until its delete ack */
+-            for (int i=0;i<ret;i++) if (raw[i].data && raw[i].data!=EINPROGRESS) {__simple_printf("workqueue callback change refused: %ld\n",(long)raw[i].data);__simple_abort();}
+-            os_unfair_lock_lock(&state_lock);
+-            for (int i=0;i<delivery.nevents;i++) {
+-                int deferred=0;
+-                for (int j=0;j<ret;j++) if ((events[i].flags&EV_DELETE) && raw[j].data==EINPROGRESS &&
+-                    raw[j].ident==events[i].ident && raw[j].filter==events[i].filter) deferred=1;
+-                if (!deferred && remember(&events[i])) __simple_abort();
++        for (int i = 0; i < n; i++) {
++            struct kevent_qos_s ev;
++            from64(&raw[i], &ev);
++            if (arena && ev.filter == EVFILT_MACHPORT) {
++                uint64_t extra[2];
++                if (darling_kqueue_event_metadata(&raw[i], extra) == 0) {
++                    ev.ext[2] = extra[0];
++                    ev.ext[3] = extra[1];
++                }
++            }
++            struct qos_record *r = find_priority(ev.ident, ev.filter);
++            ev.qos = r ? r->qos : 0x8ff;
++            if (ev.qos == _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) {
++                mgr[nmgr++] = ev;
++            } else {
++                if (nwork == 0 || (ev.qos & 0xffffff) > (work_prio & 0xffffff)) work_prio = ev.qos;
++                work[nwork++] = ev;
+             }
+-            os_unfair_lock_unlock(&state_lock);
+         }
++        os_unfair_lock_unlock(&state_lock);
++        if (nmgr > 0) wq_deliver_batch(mgr, nmgr, _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG);
++        if (nwork > 0) wq_deliver_batch(work, nwork, work_prio);
+     }
+ }
+ 
+-- 
+2.43.0
+

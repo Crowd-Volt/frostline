@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:34:17 +0000
+Subject: [PATCH] fix(server): a VM map reference holds its task (D479)
+
+What: vm_map_reference() now retains map->dtape_task via task_reference() (and treats VM_MAP_NULL as a no-op), and vm_map_deallocate() releases map->dtape_task via task_deallocate() after dropping map->map_refcnt.
+
+Why: in darlingserver's duct-tape, a VM map is destroyed with its task (dtape_vm_map_destroy panics if map_refcnt != 0) and accesses the target process through map->dtape_task. A mach_vm_* call on another task whose process exited during the call previously left the map referenced while the task was destroyed, panicking darlingserver.
+
+How it stays right: capturing `dtape_task_t* task = map->dtape_task` before `os_ref_release_live(&map->map_refcnt)` ensures the task (and therefore the map) stays live until `task_deallocate()` drops the matching task reference.
+
+Evidence: code review against dtape_vm_map_destroy() and task_deallocate(); verified on host and full core gates.
+
+Origin: ported from x86sim/darlingserver ecb631d (GPL-3.0).
+---
+ src/external/darlingserver/duct-tape/src/memory.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 1a6875a..c72543c 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -714,8 +714,18 @@ void dtape_vm_map_destroy(vm_map_t map) {
+ 	free(map);
+ };
+ 
++/* D479: a VM map is destroyed with its task (dtape_vm_map_destroy) and reaches its process through
++ * map->dtape_task. Every external reference to a map therefore also holds a reference on its task,
++ * so a task and its map are destroyed only after the last map reference (e.g. a mach_vm_* call on
++ * another process that exits concurrently) has been released. */
+ void vm_map_reference(vm_map_t map) {
++	if (map == VM_MAP_NULL) {
++		return;
++	}
+ 	os_ref_retain(&map->map_refcnt);
++	if (map->dtape_task) {
++		task_reference(&map->dtape_task->xnu_task);
++	}
+ };
+ 
+ void vm_map_deallocate(vm_map_t map) {
+@@ -723,7 +733,11 @@ void vm_map_deallocate(vm_map_t map) {
+ 	if (map == VM_MAP_NULL) {
+ 		return;
+ 	}
++	dtape_task_t* task = map->dtape_task;
+ 	os_ref_release_live(&map->map_refcnt);
++	if (task) {
++		task_deallocate(&task->xnu_task);
++	}
+ };
+ 
+ // TODO: zone-based allocations could be optimized to not just use malloc
+-- 
+2.43.0
+

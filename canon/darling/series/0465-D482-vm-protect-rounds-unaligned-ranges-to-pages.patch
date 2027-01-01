@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 23:35:49 +0000
+Subject: [PATCH] fix(emulation): vm_protect rounds unaligned ranges to whole
+ pages (D482)
+
+What: _kernelrpc_mach_vm_protect_trap_impl() now rounds the requested range outward to host page boundaries before calling sys_mprotect()/mprotect(), returns KERN_SUCCESS for a zero-length range, and returns KERN_INVALID_ARGUMENT for a wrapping range.
+
+Why: on Darwin, vm_protect() and mach_vm_protect() accept unaligned start addresses and change every page the range touches (hooking libraries such as fishhook pass a Mach-O section's unaligned start address). Previously, _kernelrpc_mach_vm_protect_trap_impl() passed the unaligned start straight to sys_mprotect()/vm_guard_mprotect(), which rejected it with EINVAL and returned KERN_FAILURE.
+
+How it stays right: checks `size == 0` -> KERN_SUCCESS, checks `address + size < address` and `pages_end < first_page` -> KERN_INVALID_ARGUMENT, rounds `first_page` down and `pages_end` up by `vm_page_size - 1` (falling back to 4095 if unset), and passes `(first_page, pages_end - first_page)` to sys_mprotect().
+
+Evidence: probes c1-c3 (vm_protect inside a page, across a page edge, mach_vm_protect) red on 0.5.1; host unit test compiles real _kernelrpc_mach_vm_protect_trap_impl against Linux mprotect and verifies unaligned, cross-boundary, empty, and wrapping ranges.
+
+Origin: ported from x86sim/darling-xnu f976900 (GPL-3.0).
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c      | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index de78b0d..5e12093 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1035,6 +1035,19 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
+ 	if (target != 0 && target != mach_task_self())
+ 		return MACH_SEND_INVALID_DEST;
+ 
++	/* D482: match XNU mach_vm_protect(): empty range succeeds, wrapping range is
++	 * KERN_INVALID_ARGUMENT, and the change covers every page the range touches
++	 * (sys_mprotect / mprotect rejects an unaligned start with EINVAL). */
++	if (size == 0)
++		return KERN_SUCCESS;
++	if (address + size < address)
++		return KERN_INVALID_ARGUMENT;
++	const mach_vm_address_t page_mask = vm_page_size ? (mach_vm_address_t)vm_page_size - 1 : 4095;
++	const mach_vm_address_t first_page = address & ~page_mask;
++	const mach_vm_address_t pages_end = (address + size + page_mask) & ~page_mask;
++	if (pages_end < first_page)
++		return KERN_INVALID_ARGUMENT;
++
+ 	if (new_protection & VM_PROT_READ)
+ 		prot |= PROT_READ;
+ 	if (new_protection & VM_PROT_WRITE)
+@@ -1045,12 +1058,12 @@ kern_return_t _kernelrpc_mach_vm_protect_trap_impl(
+ #if defined(__aarch64__) || defined(__arm64__)
+ 	/* Use the same checked native operation as BSD and S2C protect. Its BSD
+ 	 * errno result must be tested as negative, not only the libc -1 value. */
+-	ret = sys_mprotect((void*)address, size, prot);
++	ret = sys_mprotect((void*)first_page, (size_t)(pages_end - first_page), prot);
+ 	if (ret == -LINUX_EACCES)
+ 		return KERN_PROTECTION_FAILURE;
+ 	if (ret < 0)
+ #else
+-	ret = mprotect((void*)address, size, prot);
++	ret = mprotect((void*)first_page, (size_t)(pages_end - first_page), prot);
+ 	if (ret == -1)
+ #endif
+ 		return KERN_FAILURE;
+-- 
+2.43.0
+
