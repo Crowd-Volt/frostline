@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner">
+            <connections>
+                <outlet property="tap" destination="own-t1-aaa" id="own-o1-aaa"/>
+                <outlet property="view" destination="own-vw-aaa" id="own-o2-aaa"/>
+            </connections>
+        </placeholder>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <tapGestureRecognizer numberOfTapsRequired="2" id="own-t1-aaa">
+            <connections>
+                <action selector="same:" destination="-1" id="own-a1-aaa"/>
+            </connections>
+        </tapGestureRecognizer>
+        <view contentMode="scaleToFill" id="own-vw-aaa">
+            <rect key="frame" x="0" y="0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+                <view contentMode="scaleToFill" id="own-v1-aaa">
+                    <rect key="frame" x="20" y="120" width="100" height="100"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <gestureRecognizers/>
+                    <connections>
+                        <outletCollection property="gestureRecognizers" destination="own-t1-aaa" appends="YES" id="own-t1-v1c"/>
+                        <outletCollection property="gestureRecognizers" destination="own-w1-aaa" appends="YES" id="own-w1-v1c"/>
+                    </connections>
+                </view>
+                <view contentMode="scaleToFill" id="own-v2-aaa">
+                    <rect key="frame" x="20" y="240" width="100" height="100"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <gestureRecognizers/>
+                    <connections>
+                        <outletCollection property="gestureRecognizers" destination="own-p1-aaa" appends="YES" id="own-p1-v2c"/>
+                        <outletCollection property="gestureRecognizers" destination="own-l1-aaa" appends="YES" id="own-l1-v2c"/>
+                    </connections>
+                </view>
+            </subviews>
+            <viewLayoutGuide key="safeArea" id="own-sa-aaa"/>
+            <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+        </view>
+        <swipeGestureRecognizer direction="up" id="own-w1-aaa" customClass="SampleSwipe" customModule="Sample">
+            <connections>
+                <action selector="press:" destination="own-v1-aaa" id="own-a2-aaa"/>
+            </connections>
+        </swipeGestureRecognizer>
+        <panGestureRecognizer delaysTouchesEnded="NO" minimumNumberOfTouches="1" id="own-p1-aaa">
+            <connections>
+                <action selector="same:" destination="-2" id="own-a3-aaa"/>
+            </connections>
+        </panGestureRecognizer>
+        <pongPressGestureRecognizer minimumPressDuration="0.75" id="own-l1-aaa">
+            <connections>
+                <outlet property="delegate" destination="-1" id="own-o3-aaa"/>
+            </connections>
+        </pongPressGestureRecognizer>
+    </objects>
+</document>

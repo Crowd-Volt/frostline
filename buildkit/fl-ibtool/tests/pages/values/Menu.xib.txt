@@ -1,0 +1,36 @@
+== made 17.0 - -
+== file Menu.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 320 200) UICenter=(160 100) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIButton(UIBounds=(0 0 200 30) UICenter=(100 115) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"Actions" UITitleColor=&5=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowColor=&5)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&6=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=17d) UIButtonMenu=
+&7=UIMenu(title=@"Document" accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-1" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&8=UICommand(title=@"Copy" accessibilityIdentifier=nil preferredDisplayMode=0 action=&9=@"" propertyList=@"copy") =
+&10=UICommand(title=@"Share" accessibilityIdentifier=nil preferredDisplayMode=0 action=&9 propertyList=@"share") =
+&11=UIMenu(title=@"Size" accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-2" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&12=UICommand(title=@"Small" accessibilityIdentifier=nil preferredDisplayMode=0 action=&9 propertyList=@"small")) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807))) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonConfiguration=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &7 &8 &10 &11 &12] UINibConnectionsKey=[
+UIRuntimeEventConnection(UILabel=@"copyText:" UISource=&8 UIDestination=&2) 
+UIRuntimeEventConnection(UILabel=@"resize:" UISource=&12 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"share:" UISource=&10 UIDestination=&1)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== made 17.0 Base.lproj SceneApp
+== file Menu.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 320 200) UICenter=(160 100) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIButton(UIBounds=(0 0 200 30) UICenter=(100 115) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Actions" NSKey=@"B-1.normalTitle" NSDev=@"Actions") UITitleColor=&5=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowColor=&5)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&6=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=17d) UIButtonMenu=
+&7=UIMenu(title=NSLocalizableString(NS.bytes="Document" NSKey=@"M-1.title" NSDev=@"Document") accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-1" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&8=UICommand(title=NSLocalizableString(NS.bytes="Copy" NSKey=@"copy.title" NSDev=@"Copy") accessibilityIdentifier=nil preferredDisplayMode=0 action=&9=@"" propertyList=@"copy") =
+&10=UICommand(title=NSLocalizableString(NS.bytes="Share" NSKey=@"share.title" NSDev=@"Share") accessibilityIdentifier=nil preferredDisplayMode=0 action=&9 propertyList=@"share") =
+&11=UIMenu(title=NSLocalizableString(NS.bytes="Size" NSKey=@"M-2.title" NSDev=@"Size") accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-2" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&12=UICommand(title=NSLocalizableString(NS.bytes="Small" NSKey=@"small.title" NSDev=@"Small") accessibilityIdentifier=nil preferredDisplayMode=0 action=&9 propertyList=@"small")) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807))) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonConfiguration=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &7 &8 &10 &11 &12] UINibConnectionsKey=[
+UIRuntimeEventConnection(UILabel=@"copyText:" UISource=&8 UIDestination=&2) 
+UIRuntimeEventConnection(UILabel=@"resize:" UISource=&12 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"share:" UISource=&10 UIDestination=&1)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)

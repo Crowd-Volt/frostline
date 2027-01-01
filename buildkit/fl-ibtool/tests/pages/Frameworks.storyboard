@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="web-vc-aaa">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="web-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Web" id="web-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="web-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <wkWebView contentMode="scaleToFill" id="web-w1-aaa">
+                                <rect key="frame" x="20" y="80" width="350" height="150"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <wkWebViewConfiguration key="configuration">
+                                    <audiovisualMediaTypes key="mediaTypesRequiringUserActionForPlayback" none="YES"/>
+                                    <wkPreferences key="preferences"/>
+                                </wkWebViewConfiguration>
+                                <connections>
+                                    <outlet property="navigationDelegate" destination="web-vc-aaa" id="web-o1-aaa"/>
+                                </connections>
+                            </wkWebView>
+                            <wkWebView contentMode="scaleToFill" allowsBackForwardNavigationGestures="YES" customUserAgent="Agent" allowsLinkPreview="NO" findInteractionEnabled="YES" id="web-w2-aaa">
+                                <rect key="frame" x="20" y="250" width="350" height="150"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <wkWebViewConfiguration key="configuration" suppressesIncrementalRendering="YES" applicationNameForUserAgent="Sample" allowsAirPlayForMediaPlayback="NO" allowsInlineMediaPlayback="YES" ignoresViewportScaleLimits="YES" allowsPictureInPictureMediaPlayback="NO" selectionGranularity="character">
+                                    <dataDetectorTypes key="dataDetectorTypes" phoneNumber="YES" address="YES" flightNumber="YES"/>
+                                    <audiovisualMediaTypes key="mediaTypesRequiringUserActionForPlayback" all="YES"/>
+                                    <wkPreferences key="preferences" minimumFontSize="14" javaScriptCanOpenWindowsAutomatically="YES" javaScriptEnabled="NO"/>
+                                </wkWebViewConfiguration>
+                            </wkWebView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="web-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="web-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="old-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="OldWeb" autoresizesArchivedViewToFullSize="NO" id="old-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="old-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <webView contentMode="scaleToFill" id="old-w1-aaa">
+                                <rect key="frame" x="20" y="80" width="350" height="150"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <outlet property="delegate" destination="old-vc-aaa" id="old-o1-aaa"/>
+                                </connections>
+                            </webView>
+                            <webView contentMode="scaleToFill" opaque="NO" scalesPageToFit="YES" id="old-w2-aaa">
+                                <rect key="frame" x="20" y="250" width="350" height="150"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <dataDetectorType key="dataDetectorTypes" link="YES" address="YES" calendarEvent="YES"/>
+                            </webView>
+                            <webView contentMode="scaleToFill" id="old-w3-aaa">
+                                <rect key="frame" x="20" y="420" width="350" height="150"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <dataDetectorType key="dataDetectorTypes"/>
+                            </webView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="old-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <connections>
+                        <segue destination="web-vc-aaa" kind="show" identifier="New" id="old-s1-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="old-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="900"/>
+        </scene>
+        <scene sceneID="map-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Maps" id="map-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="map-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <mapView contentMode="scaleToFill" id="map-m0-aaa">
+                                <rect key="frame" x="20" y="60" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </mapView>
+                            <mapView contentMode="scaleToFill" mapType="hybridFlyover" showsTraffic="YES" id="map-m1-aaa">
+                                <rect key="frame" x="200" y="60" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </mapView>
+                            <mapView contentMode="scaleToFill" mapType="mutedStandard" id="map-m2-aaa">
+                                <rect key="frame" x="20" y="160" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </mapView>
+                            <mapView contentMode="scaleToFill" zoomEnabled="NO" scrollEnabled="NO" rotateEnabled="NO" pitchEnabled="NO" showsCompass="NO" showsScale="YES" showsPointsOfInterest="NO" pitchButtonVisibility="visible" showsUserTrackingButton="YES" id="map-m3-aaa">
+                                <rect key="frame" x="200" y="160" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <standardMapConfiguration key="preferredConfiguration" elevationStyle="realistic" emphasisStyle="muted" showsTraffic="YES"/>
+                            </mapView>
+                            <mapView contentMode="scaleToFill" pitchButtonVisibility="adaptive" id="map-m4-aaa">
+                                <rect key="frame" x="20" y="260" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <imageryMapConfiguration key="preferredConfiguration" elevationStyle="realistic"/>
+                            </mapView>
+                            <mapView contentMode="scaleToFill" id="map-m5-aaa">
+                                <rect key="frame" x="200" y="260" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <hybridMapConfiguration key="preferredConfiguration" showsTraffic="YES"/>
+                                <directionalEdgeInsets key="directionalLayoutMargins" top="1" leading="2" bottom="3" trailing="4"/>
+                            </mapView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="map-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="map-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="atl-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Atlas" id="atl-vc-aaa" sceneMemberID="viewController">
+                    <mapView key="view" contentMode="scaleToFill" mapType="satellite" showsTraffic="YES" id="atl-m1-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <accessibility key="accessibilityConfiguration" label="An atlas"/>
+                        <connections>
+                            <outlet property="delegate" destination="atl-vc-aaa" id="atl-o1-aaa"/>
+                        </connections>
+                    </mapView>
+                    <connections>
+                        <outlet property="map" destination="atl-m1-aaa" id="atl-o2-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="atl-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="dra-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Drawing" id="dra-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="dra-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <sceneKitView contentMode="scaleToFill" playing="YES" loops="NO" autoenablesDefaultLighting="YES" jitteringEnabled="YES" allowsCameraControl="YES" wantsMultisampling="YES" id="dra-d0-aaa">
+                                <rect key="frame" x="20" y="60" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </sceneKitView>
+                            <sceneKitView contentMode="scaleToFill" id="dra-d1-aaa">
+                                <rect key="frame" x="200" y="60" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </sceneKitView>
+                            <skView contentMode="scaleToFill" preferredFramesPerSecond="30" paused="YES" asynchronous="NO" allowsTransparency="YES" ignoresSiblingOrder="YES" shouldCullNonVisibleNodes="NO" id="dra-d2-aaa">
+                                <rect key="frame" x="20" y="160" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </skView>
+                            <skView contentMode="scaleToFill" id="dra-d3-aaa">
+                                <rect key="frame" x="200" y="160" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </skView>
+                            <mtkView contentMode="scaleToFill" colorPixelFormat="BGRA10_XR_sRGB" depthStencilPixelFormat="Depth32Float_Stencil8" sampleCount="4" clearDepth="0.5" clearStencil="3" preferredFramesPerSecond="30" enableSetNeedsDisplay="YES" paused="YES" autoResizeDrawable="NO" id="dra-d4-aaa">
+                                <rect key="frame" x="20" y="260" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="clearColor" red="1" green="0.5" blue="0.25" alpha="0.75" colorSpace="custom" customColorSpace="displayP3"/>
+                            </mtkView>
+                            <mtkView contentMode="scaleToFill" colorPixelFormat="BGRA8Unorm" depthStencilPixelFormat="Invalid" clearStencil="-1" id="dra-d5-aaa">
+                                <rect key="frame" x="200" y="260" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="clearColor" white="0.4" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                            </mtkView>
+                            <glkView contentMode="scaleToFill" drawableColorFormat="SRGBA8888" drawableDepthFormat="24" drawableStencilFormat="8" drawableMultisample="4X" enableSetNeedsDisplay="NO" id="dra-d6-aaa">
+                                <rect key="frame" x="20" y="360" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </glkView>
+                            <glkView contentMode="scaleToFill" id="dra-d7-aaa">
+                                <rect key="frame" x="200" y="360" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </glkView>
+                            <arscnView contentMode="scaleToFill" autoenablesDefaultLighting="YES" id="dra-d8-aaa">
+                                <rect key="frame" x="20" y="460" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </arscnView>
+                            <arskView contentMode="scaleToFill" id="dra-d9-aaa">
+                                <rect key="frame" x="200" y="460" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </arskView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="dra-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dra-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="nam-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Named" id="nam-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="nam-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <sceneKitView contentMode="scaleToFill" sceneName="Game.scn" id="nam-d0-aaa">
+                                <rect key="frame" x="20" y="60" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </sceneKitView>
+                            <skView contentMode="scaleToFill" sceneName="Game" id="nam-d1-aaa">
+                                <rect key="frame" x="20" y="160" width="170" height="90"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </skView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="nam-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="nam-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

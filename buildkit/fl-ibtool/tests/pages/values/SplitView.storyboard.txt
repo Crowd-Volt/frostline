@@ -1,0 +1,247 @@
+== made 17.0 - -
+== file Empty-C-view-EMP-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 600 834) UICenter=(300 417) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 1000 1000) UICenter=(500 500) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 1010 1020) UICenter=(508 514) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIView(UIBounds=(0 0 333 333) UICenter=(499.5 499.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=63 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&7=UIView(UIBounds=(0 0 10 20) UICenter=(8 14) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&8=UIView(UIBounds=(0 0 2000 2000) UICenter=(1000 1000) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&9=UIView(UIBounds=(0 0 1207 982) UICenter=(603.5 491) UISubviews=NSMutableArray(NSInlinedValue=T =
+&10=UIView(UIBounds=(0 0 406 331) UICenter=(1014 826.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=27 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&11=UIView(UICenter=(5 6) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&12=UIView(UIBounds=(0 0 10 10) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &9 &11 &12 &5 &6 &7 &8 &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== file Empty.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Empty-C-view-EMP-V" UIStoryboardIdentifier=@"Empty" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Freeform-C-view-FRE-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 500.5 700.25) UICenter=(250.25 350.125) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 460 149) UICenter=(250 132.75) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file Freeform.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Freeform-C-view-FRE-V" UIStoryboardIdentifier=@"Freeform" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Masks",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "Empty": "Empty",
+  "Freeform": "Freeform",
+  "Inner": "Inner",
+  "Masks": "Masks",
+  "Moved": "Moved",
+  "Navigation": "Navigation",
+  "Nested": "Nested",
+  "Outer": "Outer",
+  "Root": "Root",
+  "Table": "Table"
+ }
+}
+== file Inner-C-view-INN-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 560 282) UICenter=(280 141) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 520 242) UICenter=(280 141) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file Inner.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Inner-C-view-INN-V" UIStoryboardIdentifier=@"Inner" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Masks-C-view-MAS-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 600 834) UICenter=(300 417) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 33.5 100.25) UICenter=(26.75 70.625) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 20 50.5) UICenter=(13.25 29.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIView(UIBounds=(0 0 33 100) UICenter=(273.5 52) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UIView(UIBounds=(0 0 19 50) UICenter=(12.5 29) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=9 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&8=UIView(UIBounds=(0 0 240 82) UICenter=(210 61) UISubviews=NSMutableArray(NSInlinedValue=T =
+&9=UIView(UIBounds=(0 0 197 32) UICenter=(130.5 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&10=UIView(UIBounds=(0 0 76 85) UICenter=(332 59.5) UISubviews=NSMutableArray(NSInlinedValue=T =
+&11=UIView(UIBounds=(0 0 56 35) UICenter=(37 21.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=27 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&12=UIView(UIBounds=(0 0 33.5 100.25) UICenter=(186.75 70.625) UISubviews=NSMutableArray(NSInlinedValue=T =
+&13=UIView(UIBounds=(0 0 20 50.5) UICenter=(13.25 29.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&14=UIView(UIBounds=(0 0 34 100) UICenter=(347 70) UISubviews=NSMutableArray(NSInlinedValue=T =
+&15=UIView(UIBounds=(0 0 20 50) UICenter=(13 29) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=45 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&16=UIView(UIBounds=(0 0 81 98) UICenter=(290.5 69) UISubviews=NSMutableArray(NSInlinedValue=T =
+&17=UIView(UIBounds=(0 0 61 48) UICenter=(39.5 28) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=54 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&18=UIView(UIBounds=(0 0 51 98) UICenter=(467.5 69) UISubviews=NSMutableArray(NSInlinedValue=T =
+&19=UIView(UIBounds=(0 0 35 48) UICenter=(22.5 28) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=63 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&20=UIView(UIBounds=(0 0 393 20) UICenter=(299.5 10) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=37 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&21=UIView(UIBounds=(0 0 392 20) UICenter=(300 40) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=37 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&22=UIView(UIBounds=(0 0 300 20) UICenter=(450 70) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=37 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&23=UIView(UIBounds=(0 0 500 20) UICenter=(350 100) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=38 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&24=UIView(UIBounds=(0 0 207 20) UICenter=(496.5 130) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=38 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&25=UIView(UIBounds=(0 0 407 82) UICenter=(503.5 841) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &6 &8 &10 &12 &14 &16 &18 &20 &21 &22 &23 &24 &25 &5 &7 &9 &11 &13 &15 &17 &19] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&26=[] UINibAccessibilityConfigurationsKey=&26 UINibTraitStorageListsKey=&26 UINibKeyValuePairsKey=&26 IBUINibLNEVersionKey=1)
+== file Masks.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Masks-C-view-MAS-V" UIStoryboardIdentifier=@"Masks" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Moved-C-view-MOV-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 600 834) UICenter=(312 451) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 560 282) UICenter=(300 200) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file Moved.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Moved-C-view-MOV-V" UIStoryboardIdentifier=@"Moved" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Navigation.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIClassSwapper(UIStoryboardIdentifier=@"Navigation" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&7=UIClassSwapper(UINavigationItem=
+&8=UINavigationItem(UILargeTitleDisplayMode=0 UINavigationBar=
+&9=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 86) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UIViewContentHuggingPriority=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&8) UIDelegate=&6 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading={} UINibName=@"Root-C-view-ROO-V" UIStoryboardIdentifier=@"Root" UIParentViewController=&6 UIClassName=&10=@"UIViewController" UIOriginalClassName=&10)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&7) UINavigationBar=&9 UIClassName=&11=@"UINavigationController" UIOriginalClassName=&11)] UINibObjectsKey=[&1 &3 &4 &5 &6 &9 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&12=@"storyboard" UISource=&6 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=&12 UISource=&7 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&3 UIDestination=&6)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== file Nested-C-view-NES-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 600 834) UICenter=(300 417) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 560 682) UICenter=(300 400) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 528 300) UICenter=(280 160) UISubviews=NSMutableArray(NSInlinedValue=T =
+&6=UIView(UIBounds=(0 0 159 100) UICenter=(87.5 55) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=63 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=47 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&7=UIView(UIBounds=(0 0 560 682) UICenter=(300 400) UISubviews=NSMutableArray(NSInlinedValue=T =
+&8=UIView(UIBounds=(0 0 333 300) UICenter=(176.5 160) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&9=UIView(UIBounds=(0 0 560 82) UICenter=(300 341) UISubviews=NSMutableArray(NSInlinedValue=T =
+&10=UIView(UIBounds=(0 0 540 32) UICenter=(280 26) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&11=UIView(UIBounds=(0 0 560 82) UICenter=(300 541) UISubviews=NSMutableArray(NSInlinedValue=T =
+&12=UIView(UIBounds=(0 0 540 32) UICenter=(280 26) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&13=NSLayoutConstraint(NSFirstItem=&9 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=300d NSShouldBeArchived=T NSConstant=300d)) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &13 &4 &7 &9 &11 &5 &8 &10 &12 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&14=[] UINibAccessibilityConfigurationsKey=&14 UINibTraitStorageListsKey=&14 UINibKeyValuePairsKey=&14 IBUINibLNEVersionKey=1)
+== file Nested.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Nested-C-view-NES-V" UIStoryboardIdentifier=@"Nested" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Outer-C-view-OUT-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 600 834) UICenter=(300 417) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 560 282) UICenter=(300 200) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"containerView" UISource=&3 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Outer.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" 
+&5=UIStoryboardEmbedSegueTemplate(UIDestinationViewControllerIdentifier=@"Inner" UIPerformOnViewLoad=T UIContainerView=nil)} UINibName=@"Outer-C-view-OUT-V" UIStoryboardIdentifier=@"Outer" UIStoryboardSegueTemplates=[&5] UIClassName=&6=@"UIViewController" UIOriginalClassName=&6)] UINibObjectsKey=[&1 &2 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&5 UIDestination=&4)] UINibVisibleWindowsKey=&7=[] UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+== file Root-C-view-ROO-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 480 640) UICenter=(240 320) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 440 88) UICenter=(240 103) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file Root.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Root-C-view-ROO-V" UIStoryboardIdentifier=@"Root" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Table-C-view-TAB-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UITableView(UIBounds=(0 0 600 834) UICenter=(300 417) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 600 44) UICenter=(300 64) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 560 20) UICenter=(300 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIView(UIBounds=(0 0 600 42) UICenter=(300 21) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UIView(UIBounds=(0 0 560 22) UICenter=(300 21) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=0 UIStyle=0 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=-1f UISectionHeaderHeight=28f UISectionFooterHeight=28f UIEstimatedRowHeight=-1f UIEstimatedSectionHeaderHeight=0f UIEstimatedSectionFooterHeight=0f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UITableHeaderView=&6 UITableFooterView=&4 UISeparatorInsetReference=0)] UINibObjectsKey=[&1 &2 &3 &4 &6 &5 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&8=[] UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== file Table.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Table-C-view-TAB-V" UIStoryboardIdentifier=@"Table" UIClassName=&5=@"UITableViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Empty-C-view-EMP-V.nib
+== same 17.0 - Empty.nib
+== same 17.0 - Freeform-C-view-FRE-V.nib
+== same 17.0 - Freeform.nib
+== same 17.0 - Info.plist
+== same 17.0 - Inner-C-view-INN-V.nib
+== same 17.0 - Inner.nib
+== same 17.0 - Masks-C-view-MAS-V.nib
+== same 17.0 - Masks.nib
+== file Moved-C-view-MOV-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 600 834) UICenter=(300 417) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIView(UIBounds=(0 0 560 282) UICenter=(300 200) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== same 17.0 - Moved.nib
+== same 17.0 - Navigation.nib
+== same 17.0 - Nested-C-view-NES-V.nib
+== same 17.0 - Nested.nib
+== same 17.0 - Outer-C-view-OUT-V.nib
+== same 17.0 - Outer.nib
+== same 17.0 - Root-C-view-ROO-V.nib
+== same 17.0 - Root.nib
+== same 17.0 - Table-C-view-TAB-V.nib
+== same 17.0 - Table.nib

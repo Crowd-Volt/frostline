@@ -1,0 +1,366 @@
+== made 17.0 - -
+== file First.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIPanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0) 
+&5=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&6=UIClassSwapper(UINavigationItem=
+&7=UINavigationItem(UITitle=&8=@"First" UIAttributedTitle=NSAttributedString(NSString=&8 NSAttributes={}) UIRightBarButtonItem=
+&9=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=@"Go") UICenterItemGroups=&10=[] UIRightBarButtonItems=[&9] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &5 @"UpstreamPlaceholder-2" &4 @"UpstreamPlaceholder-3" &9} UINibName=@"fst-vc-aaa-view-fst-vw-aaa" UIStoryboardIdentifier=&8 UIStoryboardSegueTemplates=[
+&11=UIStoryboardShowSegueTemplate(UIIdentifier=@"tapped" UIDestinationViewControllerIdentifier=@"Second" UIActionName=@"showViewController:sender:")] UITopLevelObjectsToKeepAliveFromStoryboard=[&5 &4] UIClassName=&12=@"UIViewController" UIOriginalClassName=&12)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &11 &9] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&6 UIDestination=NSMutableArray(NSInlinedValue=T =&4) runtimeCollectionClassName=&13=@"NSArray" addsContentToExistingCollection=F) 
+UIRuntimeOutletCollectionConnection(UILabel=@"others" UISource=&4 UIDestination=NSMutableArray(NSInlinedValue=T =&5) runtimeCollectionClassName=&13 addsContentToExistingCollection=F) 
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&6 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&4 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&11 UIDestination=&6) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&5 UIDestination=&11) 
+UIRuntimeEventConnection(UILabel=&14=@"same:" UISource=&9 UIDestination=&6) 
+UIRuntimeEventConnection(UILabel=&14 UISource=&4 UIDestination=&6)] UINibVisibleWindowsKey=&10 UINibAccessibilityConfigurationsKey=&10 UINibTraitStorageListsKey=&10 UINibKeyValuePairsKey=&10 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Navigation",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "First": "First",
+  "Kinds": "Kinds",
+  "Navigation": "Navigation",
+  "Second": "Second",
+  "Table": "Table"
+ }
+}
+== file Kinds.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T) 
+&5=UILongPressGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UILongPressGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTouchesRequired=2) UILongPressGestureRecognizer.numberOfTouchesRequired=2 UILongPressGestureRecognizer.minimumPressDuration=1.25f UILongPressGestureRecognizer.allowableMovement=25f) 
+&6=UILongPressGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UILongPressGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=0)) 
+&7=UIPanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.minimumNumberOfTouches=2 UIPanGestureRecognizer.maximumNumberOfTouches=4 UIPanGestureRecognizer.allowedScrollTypesMask=0) 
+&8=UIPanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0) 
+&9=UIPinchGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T) 
+&10=UIRotationGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T) 
+&11=UIScreenEdgePanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=11 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0 UIScreenEdgePanGestureRecognizer.edges=6) 
+&12=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.numberOfTouchesRequired=2 UISwipeGestureRecognizer.direction=8) 
+&13=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=4) 
+&14=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=2) 
+&15=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T) 
+&16=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&17=UIClassSwapper(UIGestureRecognizer.disabled=T UIGestureRecognizer.cancelsTouchesInView=F UIGestureRecognizer.delaysTouchesBegan=T UIGestureRecognizer.delaysTouchesEnded=F UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=F UITapGestureRecognizer._imp=
+UITapRecognizer() UIClassName=@"SampleTap" UIOriginalClassName=@"UITapGestureRecognizer") 
+&18=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.allowedPressTypes=[NSNumber(NS.intval=0) NSNumber(NS.intval=4) NSNumber(NS.intval=6)] UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=2 UITapRecognizer.numberOfTouchesRequired=3 UITapRecognizer.buttonMaskRequired=3)) 
+&19=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&20=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &17 @"UpstreamPlaceholder-10" &15 @"UpstreamPlaceholder-11" &14 @"UpstreamPlaceholder-12" &13 @"UpstreamPlaceholder-13" &12 @"UpstreamPlaceholder-14" &19 @"UpstreamPlaceholder-15" &18 @"UpstreamPlaceholder-2" &4 @"UpstreamPlaceholder-3" &6 @"UpstreamPlaceholder-4" &5 @"UpstreamPlaceholder-5" &8 @"UpstreamPlaceholder-6" &7 @"UpstreamPlaceholder-7" &9 @"UpstreamPlaceholder-8" &10 @"UpstreamPlaceholder-9" &11} UINibName=@"kin-vc-aaa-view-kin-vw-aaa" UIStoryboardIdentifier=@"Kinds" UITopLevelObjectsToKeepAliveFromStoryboard=[&19 &18 &17 &6 &5 &8 &7 &15 &14 &13 &12 &9 &10 &4 &11 &16] UIClassName=&21=@"UIViewController" UIOriginalClassName=&21)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &18 &19 &20] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"swipes" UISource=&20 UIDestination=NSMutableArray(NSInlinedValue=T =&14 =&15) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=F) 
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&20 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"press" UISource=&20 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&18 UIDestination=&20) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&20) 
+UIRuntimeEventConnection(UILabel=&22=@"press:" UISource=&17 UIDestination=&2) 
+UIRuntimeEventConnection(UILabel=&22 UISource=&18 UIDestination=&20) 
+UIRuntimeEventConnection(UILabel=&23=@"same:" UISource=&5 UIDestination=&20) 
+UIRuntimeEventConnection(UILabel=&23 UISource=&11 UIDestination=&20) 
+UIRuntimeEventConnection(UILabel=&23 UISource=&19 UIDestination=&20)] UINibVisibleWindowsKey=&24=[] UINibAccessibilityConfigurationsKey=&24 UINibTraitStorageListsKey=&24 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&17 UIValue=@"sample" UIKeyPath=@"name")] IBUINibLNEVersionKey=1)
+== file Navigation.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIClassSwapper(UIStoryboardIdentifier=@"Navigation" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&7=UIClassSwapper(UINavigationItem=
+&8=UINavigationItem(UITitle=&9=@"First" UIAttributedTitle=NSAttributedString(NSString=&9 NSAttributes={}) UIRightBarButtonItem=
+&10=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=@"Go") UICenterItemGroups=&11=[] UIRightBarButtonItems=[&10] UILargeTitleDisplayMode=0 UINavigationBar=
+&12=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 145) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UIViewContentHuggingPriority=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&8) UIDelegate=&6 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" 
+&13=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) @"UpstreamPlaceholder-2" 
+&14=UIPanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0) @"UpstreamPlaceholder-3" &10} UINibName=@"fst-vc-aaa-view-fst-vw-aaa" UIStoryboardIdentifier=&9 UIParentViewController=&6 UIStoryboardSegueTemplates=[
+&15=UIStoryboardShowSegueTemplate(UIIdentifier=@"tapped" UIDestinationViewControllerIdentifier=@"Second" UIActionName=@"showViewController:sender:")] UITopLevelObjectsToKeepAliveFromStoryboard=[&13 &14] UIClassName=&16=@"UIViewController" UIOriginalClassName=&16)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&7) UINavigationBar=&12 UIClassName=&17=@"UINavigationController" UIOriginalClassName=&17) &14 &13] UINibObjectsKey=[&1 &3 &4 &5 &6 &14 &13 &12 &7 &8 &15 &10] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&7 UIDestination=NSMutableArray(NSInlinedValue=T =&14) runtimeCollectionClassName=&18=@"NSArray" addsContentToExistingCollection=F) 
+UIRuntimeOutletCollectionConnection(UILabel=@"others" UISource=&14 UIDestination=NSMutableArray(NSInlinedValue=T =&13) runtimeCollectionClassName=&18 addsContentToExistingCollection=F) 
+UIRuntimeOutletConnection(UILabel=&19=@"storyboard" UISource=&6 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=&19 UISource=&7 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&3 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&14 UIDestination=&13) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&15 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&13 UIDestination=&15) 
+UIRuntimeEventConnection(UILabel=&20=@"same:" UISource=&10 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=&20 UISource=&14 UIDestination=&7)] UINibVisibleWindowsKey=&11 UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== file Second.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=2) 
+&5=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=4) 
+&6=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=8) 
+&7=UIClassSwapper(UITitle=&8=@"Second" UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &6 @"UpstreamPlaceholder-2" &4 @"UpstreamPlaceholder-3" &5} UINibName=@"sec-vc-aaa-view-sec-vw-aaa" UIStoryboardIdentifier=&8 UIStoryboardSegueTemplates=[
+&9=UIStoryboardPresentationSegueTemplate(UIDestinationViewControllerIdentifier=@"First")] UITopLevelObjectsToKeepAliveFromStoryboard=[&6 &5 &4] UIClassName=&10=@"UIViewController" UIOriginalClassName=&10)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &9] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&7 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&9 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&6 UIDestination=&9)] UINibVisibleWindowsKey=&11=[] UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== file Table.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UILongPressGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UILongPressGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=0) UILongPressGestureRecognizer.minimumPressDuration=3f) 
+&5=UILongPressGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UILongPressGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=0) UILongPressGestureRecognizer.minimumPressDuration=2f) 
+&6=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=2) 
+&7=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &6 @"UpstreamPlaceholder-2" &4 @"UpstreamPlaceholder-3" &5 @"UpstreamPlaceholder-4" 
+&8=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) @"UpstreamPlaceholder-5" 
+&9=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=2)) @"UpstreamPlaceholder-6" 
+&10=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=4)) @"UpstreamPlaceholder-7" 
+&11=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=3)) @"UpstreamPlaceholder-8" &7} UINibName=@"tab-vc-aaa-view-tab-vw-aaa" UIStoryboardIdentifier=@"Table" UITopLevelObjectsToKeepAliveFromStoryboard=[&6 &8 &5 &9 &11 &10 &4] UIClassName=&12=@"UITableViewController" UIOriginalClassName=&12) &10 &11 &9 &8] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &10 &11 &9 &8] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&7 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=&13=@"same:" UISource=&5 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=&13 UISource=&8 UIDestination=&7)] UINibVisibleWindowsKey=&14=[] UINibAccessibilityConfigurationsKey=&14 UINibTraitStorageListsKey=&14 UINibKeyValuePairsKey=&14 IBUINibLNEVersionKey=1)
+== file fst-vc-aaa-view-fst-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UIView(UIBounds=(0 0 200 200) UICenter=(120 220) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &7] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&7 UIDestination=NSMutableArray(NSInlinedValue=T =&3 =&4) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"button" UISource=&7 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&6)] UINibVisibleWindowsKey=&8=[] UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== file kin-vc-aaa-view-kin-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-4") 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-5") 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-6") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-7") 
+&10=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-8") 
+&11=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-9") 
+&12=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-10") 
+&13=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-11") 
+&14=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-12") 
+&15=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-13") 
+&16=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-14") 
+&17=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-15") 
+&18=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&19=UIView(UIBounds=(0 0 100 100) UICenter=(70 150) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&20=UIView(UIBounds=(0 0 100 100) UICenter=(190 150) UISubviews=NSMutableArray(NSInlinedValue=T =
+&21=UIView(UIBounds=(0 0 50 50) UICenter=(35 35) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&22=UIView(UIBounds=(0 0 100 100) UICenter=(70 270) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&23=UIView(UIBounds=(0 0 100 100) UICenter=(190 270) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&24=UIView(UIBounds=(0 0 100 100) UICenter=(310 270) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&25=UIView(UIBounds=(0 0 100 100) UICenter=(310 390) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&26=UILabel(UIBounds=(0 0 100 21) UICenter=(70 350.5) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Tap" UIFont=UIFont|NSFont(UIFontName=&27=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&27 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &18 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &19 &20 &22 &23 &24 &25 &26 &21] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=&28=@"gestureRecognizers" UISource=&26 UIDestination=NSMutableArray(NSInlinedValue=T =&3) runtimeCollectionClassName=&29=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&18 UIDestination=NSMutableArray(NSInlinedValue=T =&11) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&19 UIDestination=NSMutableArray(NSInlinedValue=T =&16 =&17) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&20 UIDestination=NSMutableArray(NSInlinedValue=T =&5 =&6) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&22 UIDestination=NSMutableArray(NSInlinedValue=T =&12 =&13 =&14 =&15) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&23 UIDestination=NSMutableArray(NSInlinedValue=T =&4) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&24 UIDestination=NSMutableArray(NSInlinedValue=T =&9) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&25 UIDestination=NSMutableArray(NSInlinedValue=T =&10) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&21 UIDestination=NSMutableArray(NSInlinedValue=T =&7 =&8) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&6 UIDestination=&20) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&19 UIDestination=&17) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&18) 
+UIRuntimeEventConnection(UILabel=@"same:" UISource=&7 UIDestination=&21)] UINibVisibleWindowsKey=&30=[] UINibAccessibilityConfigurationsKey=&30 UINibTraitStorageListsKey=&30 UINibKeyValuePairsKey=&30 IBUINibLNEVersionKey=1)
+== file sec-vc-aaa-view-sec-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UIView(UIBounds=(0 0 200 200) UICenter=(120 220) UISubviews=NSMutableArray(NSInlinedValue=T =
+&8=UIView(UIBounds=(0 0 50 50) UICenter=(25 25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&9=UIView(UIBounds=(0 0 50 50) UICenter=(125 25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &7 &8 &9] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=&10=@"gestureRecognizers" UISource=&7 UIDestination=NSMutableArray(NSInlinedValue=T =&3) runtimeCollectionClassName=&11=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&10 UISource=&8 UIDestination=NSMutableArray(NSInlinedValue=T =&5) runtimeCollectionClassName=&11 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&10 UISource=&9 UIDestination=NSMutableArray(NSInlinedValue=T =&4) runtimeCollectionClassName=&11 addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&6)] UINibVisibleWindowsKey=&12=[] UINibAccessibilityConfigurationsKey=&12 UINibTraitStorageListsKey=&12 UINibKeyValuePairsKey=&12 IBUINibLNEVersionKey=1)
+== file tab-vc-aaa-view-tab-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-4") 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-5") 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-6") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-7") 
+&10=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-8") 
+&11=UITableView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"tableBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=0 UIStyle=0 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=-1f UISectionHeaderHeight=-1f UISectionFooterHeight=-1f UIEstimatedRowHeight=-1f UIEstimatedSectionHeaderHeight=-1f UIEstimatedSectionFooterHeight=-1f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UISeparatorInsetReference=0) 
+&12=UITableViewDataSource(UITableSections=[
+&13=UITableViewSection(UITableSectionRows=[
+UITableViewRow(UITableRowCell=
+&14=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&15=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&15 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) UITableRowHeight=-1f) 
+UITableViewRow(UITableRowCell=
+&16=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 66) UISubviews=NSMutableArray(NSInlinedValue=T =
+&17=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&17 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) UITableRowHeight=-1f) 
+UITableViewRow(UITableRowCell=
+&18=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 110) UISubviews=NSMutableArray(NSInlinedValue=T =
+&19=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&20=UIView(UIBounds=(0 0 40 40) UICenter=(20 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&21=UIView(UIBounds=(0 0 40 40) UICenter=(70 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&19 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) UITableRowHeight=-1f)])])] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &8 &9 &10 &11 &12 &13 &14 &16 &18 &15 &17 &19 &20 &21] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=&22=@"gestureRecognizers" UISource=&11 UIDestination=NSMutableArray(NSInlinedValue=T =&3) runtimeCollectionClassName=&23=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&22 UISource=&18 UIDestination=NSMutableArray(NSInlinedValue=T =&4) runtimeCollectionClassName=&23 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&22 UISource=&15 UIDestination=NSMutableArray(NSInlinedValue=T =&6) runtimeCollectionClassName=&23 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&22 UISource=&17 UIDestination=NSMutableArray(NSInlinedValue=T =&5) runtimeCollectionClassName=&23 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&22 UISource=&19 UIDestination=NSMutableArray(NSInlinedValue=T =&7) runtimeCollectionClassName=&23 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&22 UISource=&21 UIDestination=NSMutableArray(NSInlinedValue=T =&8) runtimeCollectionClassName=&23 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&22 UISource=&20 UIDestination=NSMutableArray(NSInlinedValue=T =&9) runtimeCollectionClassName=&23 addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"staticDataSource" UISource=&1 UIDestination=&12) 
+UIRuntimeOutletConnection(UILabel=@"dataSource" UISource=&11 UIDestination=&10) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&11 UIDestination=&10) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&11)] UINibVisibleWindowsKey=&24=[] UINibAccessibilityConfigurationsKey=&24 UINibTraitStorageListsKey=&24 UINibKeyValuePairsKey=&24 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - First.nib
+== same 17.0 - Info.plist
+== same 17.0 - Kinds.nib
+== same 17.0 - Navigation.nib
+== same 17.0 - Second.nib
+== same 17.0 - Table.nib
+== same 17.0 - fst-vc-aaa-view-fst-vw-aaa.nib
+== same 17.0 - kin-vc-aaa-view-kin-vw-aaa.nib
+== same 17.0 - sec-vc-aaa-view-sec-vw-aaa.nib
+== same 17.0 - tab-vc-aaa-view-tab-vw-aaa.nib
+== made 17.0 Base.lproj SceneApp
+== file First.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIPanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0) 
+&5=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&6=UIClassSwapper(UINavigationItem=
+&7=UINavigationItem(UITitle=&8=NSLocalizableString(NS.bytes="First" NSKey=@"fst-ni-aaa.title" NSDev=&9=@"First") UIAttributedTitle=NSAttributedString(NSString=&8 NSAttributes={}) UIRightBarButtonItem=
+&10=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=NSLocalizableString(NS.bytes="Go" NSKey=@"fst-b1-aaa.title" NSDev=@"Go")) UICenterItemGroups=&11=[] UIRightBarButtonItems=[&10] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &5 @"UpstreamPlaceholder-2" &4 @"UpstreamPlaceholder-3" &10} UINibName=@"fst-vc-aaa-view-fst-vw-aaa" UIStoryboardIdentifier=&9 UIStoryboardSegueTemplates=[
+&12=UIStoryboardShowSegueTemplate(UIIdentifier=@"tapped" UIDestinationViewControllerIdentifier=@"Second" UIActionName=@"showViewController:sender:")] UITopLevelObjectsToKeepAliveFromStoryboard=[&5 &4] UIClassName=&13=@"UIViewController" UIOriginalClassName=&13)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &12 &10] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&6 UIDestination=NSMutableArray(NSInlinedValue=T =&4) runtimeCollectionClassName=&14=@"NSArray" addsContentToExistingCollection=F) 
+UIRuntimeOutletCollectionConnection(UILabel=@"others" UISource=&4 UIDestination=NSMutableArray(NSInlinedValue=T =&5) runtimeCollectionClassName=&14 addsContentToExistingCollection=F) 
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&6 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&4 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&12 UIDestination=&6) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&5 UIDestination=&12) 
+UIRuntimeEventConnection(UILabel=&15=@"same:" UISource=&10 UIDestination=&6) 
+UIRuntimeEventConnection(UILabel=&15 UISource=&4 UIDestination=&6)] UINibVisibleWindowsKey=&11 UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== same 17.0 - Info.plist
+== same 17.0 - Kinds.nib
+== file Navigation.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIClassSwapper(UIStoryboardIdentifier=@"Navigation" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&7=UIClassSwapper(UINavigationItem=
+&8=UINavigationItem(UITitle=&9=NSLocalizableString(NS.bytes="First" NSKey=@"fst-ni-aaa.title" NSDev=&10=@"First") UIAttributedTitle=NSAttributedString(NSString=&9 NSAttributes={}) UIRightBarButtonItem=
+&11=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=NSLocalizableString(NS.bytes="Go" NSKey=@"fst-b1-aaa.title" NSDev=@"Go")) UICenterItemGroups=&12=[] UIRightBarButtonItems=[&11] UILargeTitleDisplayMode=0 UINavigationBar=
+&13=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 145) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UIViewContentHuggingPriority=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&8) UIDelegate=&6 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" 
+&14=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) @"UpstreamPlaceholder-2" 
+&15=UIPanGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0) @"UpstreamPlaceholder-3" &11} UINibName=@"fst-vc-aaa-view-fst-vw-aaa" UIStoryboardIdentifier=&10 UIParentViewController=&6 UIStoryboardSegueTemplates=[
+&16=UIStoryboardShowSegueTemplate(UIIdentifier=@"tapped" UIDestinationViewControllerIdentifier=@"Second" UIActionName=@"showViewController:sender:")] UITopLevelObjectsToKeepAliveFromStoryboard=[&14 &15] UIClassName=&17=@"UIViewController" UIOriginalClassName=&17)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&7) UINavigationBar=&13 UIClassName=&18=@"UINavigationController" UIOriginalClassName=&18) &15 &14] UINibObjectsKey=[&1 &3 &4 &5 &6 &15 &14 &13 &7 &8 &16 &11] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&7 UIDestination=NSMutableArray(NSInlinedValue=T =&15) runtimeCollectionClassName=&19=@"NSArray" addsContentToExistingCollection=F) 
+UIRuntimeOutletCollectionConnection(UILabel=@"others" UISource=&15 UIDestination=NSMutableArray(NSInlinedValue=T =&14) runtimeCollectionClassName=&19 addsContentToExistingCollection=F) 
+UIRuntimeOutletConnection(UILabel=&20=@"storyboard" UISource=&6 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=&20 UISource=&7 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&3 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&15 UIDestination=&14) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&16 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&14 UIDestination=&16) 
+UIRuntimeEventConnection(UILabel=&21=@"same:" UISource=&11 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=&21 UISource=&15 UIDestination=&7)] UINibVisibleWindowsKey=&12 UINibAccessibilityConfigurationsKey=&12 UINibTraitStorageListsKey=&12 UINibKeyValuePairsKey=&12 IBUINibLNEVersionKey=1)
+== file Second.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=2) 
+&5=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=4) 
+&6=UISwipeGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=8) 
+&7=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Second" NSKey=@"sec-vc-aaa.title" NSDev=&8=@"Second") UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &6 @"UpstreamPlaceholder-2" &4 @"UpstreamPlaceholder-3" &5} UINibName=@"sec-vc-aaa-view-sec-vw-aaa" UIStoryboardIdentifier=&8 UIStoryboardSegueTemplates=[
+&9=UIStoryboardPresentationSegueTemplate(UIDestinationViewControllerIdentifier=@"First")] UITopLevelObjectsToKeepAliveFromStoryboard=[&6 &5 &4] UIClassName=&10=@"UIViewController" UIOriginalClassName=&10)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &9] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&7 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&9 UIDestination=&7) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&6 UIDestination=&9)] UINibVisibleWindowsKey=&11=[] UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== same 17.0 - Table.nib
+== same 17.0 - fst-vc-aaa-view-fst-vw-aaa.nib
+== file kin-vc-aaa-view-kin-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-4") 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-5") 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-6") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-7") 
+&10=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-8") 
+&11=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-9") 
+&12=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-10") 
+&13=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-11") 
+&14=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-12") 
+&15=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-13") 
+&16=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-14") 
+&17=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-15") 
+&18=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&19=UIView(UIBounds=(0 0 100 100) UICenter=(70 150) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&20=UIView(UIBounds=(0 0 100 100) UICenter=(190 150) UISubviews=NSMutableArray(NSInlinedValue=T =
+&21=UIView(UIBounds=(0 0 50 50) UICenter=(35 35) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&22=UIView(UIBounds=(0 0 100 100) UICenter=(70 270) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&23=UIView(UIBounds=(0 0 100 100) UICenter=(190 270) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&24=UIView(UIBounds=(0 0 100 100) UICenter=(310 270) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&25=UIView(UIBounds=(0 0 100 100) UICenter=(310 390) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&26=UILabel(UIBounds=(0 0 100 21) UICenter=(70 350.5) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Tap" NSKey=@"kin-lb-aaa.text" NSDev=@"Tap") UIFont=UIFont|NSFont(UIFontName=&27=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&27 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &18 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &19 &20 &22 &23 &24 &25 &26 &21] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=&28=@"gestureRecognizers" UISource=&26 UIDestination=NSMutableArray(NSInlinedValue=T =&3) runtimeCollectionClassName=&29=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&18 UIDestination=NSMutableArray(NSInlinedValue=T =&11) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&19 UIDestination=NSMutableArray(NSInlinedValue=T =&16 =&17) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&20 UIDestination=NSMutableArray(NSInlinedValue=T =&5 =&6) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&22 UIDestination=NSMutableArray(NSInlinedValue=T =&12 =&13 =&14 =&15) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&23 UIDestination=NSMutableArray(NSInlinedValue=T =&4) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&24 UIDestination=NSMutableArray(NSInlinedValue=T =&9) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&25 UIDestination=NSMutableArray(NSInlinedValue=T =&10) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&28 UISource=&21 UIDestination=NSMutableArray(NSInlinedValue=T =&7 =&8) runtimeCollectionClassName=&29 addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&6 UIDestination=&20) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&19 UIDestination=&17) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&18) 
+UIRuntimeEventConnection(UILabel=@"same:" UISource=&7 UIDestination=&21)] UINibVisibleWindowsKey=&30=[] UINibAccessibilityConfigurationsKey=&30 UINibTraitStorageListsKey=&30 UINibKeyValuePairsKey=&30 IBUINibLNEVersionKey=1)
+== same 17.0 - sec-vc-aaa-view-sec-vw-aaa.nib
+== same 17.0 - tab-vc-aaa-view-tab-vw-aaa.nib

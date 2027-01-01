@@ -1,0 +1,301 @@
+== made 17.0 - -
+== file Busy-C-view-BU-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 10) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=0 UIActivityIndicatorViewStyle=0 UIHidesWhenStopped=F UIColor=nil) =
+&6=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 55) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=100 UIActivityIndicatorViewStyle=1 UIHidesWhenStopped=F UIColor=nil UITintColor=&7=UIColor|NSColor(UISystemColorName=@"secondaryLabelColor" UIColorComponentCount=4 UIRed=0.23529412f UIRed-Double=0.2352941176d UIGreen=0.23529412f UIGreen-Double=0.2352941176d UIBlue=0.2627451f UIBlue-Double=0.262745098d UIAlpha=0.6f UIAlpha-Double=0.6d NSRGB="0.235 0.235 0.263 0.6" NSColorSpace=2)) =
+&8=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 100) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=101 UIActivityIndicatorViewStyle=0 UIHidesWhenStopped=F UIAnimating=T UIColor=nil UITintColor=&7) =
+&9=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 145) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=2 UIActivityIndicatorViewStyle=2 UIHidesWhenStopped=F UIColor=nil) =
+&10=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 190) UIDeepDrawRect=T UIOpaque=T UIHidden=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=1 UIActivityIndicatorViewStyle=1 UIColor=nil) =
+&11=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 235) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=0 UIActivityIndicatorViewStyle=0 UIAnimating=T UIColor=nil) =
+&12=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 280) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=100 UIActivityIndicatorViewStyle=1 UIHidesWhenStopped=F UIColor=nil UITintColor=&7) =
+&13=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 325) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=0 UIActivityIndicatorViewStyle=0 UIHidesWhenStopped=F UIColor=nil) =
+&14=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 370) UIDeepDrawRect=T UIOpaque=T UIHidden=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=0 UIActivityIndicatorViewStyle=0 UIHidesWhenStopped=F UIAnimating=T UIColor=nil) =
+&15=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 415) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=100 UIActivityIndicatorViewStyle=1 UIHidesWhenStopped=F UIColor=&16=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UITintColor=&16 UIDisableUpdateColorOnTraitCollectionChange=T) =
+&17=UIActivityIndicatorView(UIBounds=(0 0 20 20) UICenter=(20 460) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&16 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=100 UIActivityIndicatorViewStyle=1 UIHidesWhenStopped=F UIColor=nil UITintColor=&7)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &6 &8 &9 &10 &11 &12 &13 &14 &15 &17] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&18=[] UINibAccessibilityConfigurationsKey=&18 UINibTraitStorageListsKey=&18 UINibKeyValuePairsKey=&18 IBUINibLNEVersionKey=1)
+== file Busy.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Busy-C-view-BU-V" UIStoryboardIdentifier=@"Busy" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Switches",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "Busy": "Busy",
+  "Own": "Own",
+  "Pages": "Pages",
+  "Progress": "Progress",
+  "Sliders": "Sliders",
+  "Steppers": "Steppers",
+  "Switches": "Switches"
+ }
+}
+== file Own-C-view-OW-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UIControl(UIBounds=(0 0 118 40) UICenter=(69 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&8=UIControl(UIBounds=(0 0 118 40) UICenter=(69 65) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISelected=T UIDisabled=T UIToolTip=@"Own tip") =
+&9=UIClassSwapper(UIBounds=(0 0 118 40) UICenter=(69 110) UIBackgroundColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIClassName=@"_TtC8SceneApp4Dial" UIOriginalClassName=@"UIControl") =
+&10=UIControl(UIBounds=(0 0 118 40) UICenter=(69 155) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&11=UIButton(UIBounds=(0 0 100 35) UICenter=(60 217.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIToolTip=@"Button tip" UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"Go")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&12=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&12 NSSize=15d) UIButtonConfiguration=nil) =
+&13=UISwitch(UIBounds=(0 0 51 31) UICenter=(35.5 265.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &7 &8 &9 &10 &11 &13] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&6) 
+UIRuntimeEventConnection(UILabel=@"turned:" UISource=&9 UIDestination=&3 UIEventMask=64) 
+UIRuntimeEventConnection(UILabel=&14=@"perform:" UISource=&10 UIDestination=&4 UIEventMask=4096) 
+UIRuntimeEventConnection(UILabel=&14 UISource=&13 UIDestination=&5 UIEventMask=4096)] UINibVisibleWindowsKey=&15=[] UINibAccessibilityConfigurationsKey=&15 UINibTraitStorageListsKey=&15 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&13 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 250}, {51, 31}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== file Own.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4 @"UpstreamPlaceholder-2" 
+&5=UIStoryboardShowSegueTemplate(UIDestinationViewControllerIdentifier=@"Busy" UIActionName=&6=@"showViewController:sender:") @"UpstreamPlaceholder-3" 
+&7=UIStoryboardShowSegueTemplate(UIDestinationViewControllerIdentifier=@"Pages" UIActionName=&6)} UINibName=@"Own-C-view-OW-V" UIStoryboardIdentifier=@"Own" UIStoryboardSegueTemplates=[&5 &7] UIClassName=&8=@"UIViewController" UIOriginalClassName=&8)] UINibObjectsKey=[&1 &2 &3 &4 &5 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&9=@"viewController" UISource=&7 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&9 UISource=&5 UIDestination=&4)] UINibVisibleWindowsKey=&10=[] UINibAccessibilityConfigurationsKey=&10 UINibTraitStorageListsKey=&10 UINibKeyValuePairsKey=&10 IBUINibLNEVersionKey=1)
+== file Pages-C-view-PA-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 13) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UICurrentPage=0) =
+&7=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 58) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UINumberOfPages=3 UICurrentPage=0) =
+&8=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 103) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UINumberOfPages=3 UICurrentPage=2) =
+&9=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 148) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UINumberOfPages=3 UICurrentPage=2) =
+&10=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 193) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UINumberOfPages=300 UICurrentPage=200) =
+&11=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 238) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UICurrentPage=0 UIHideForSinglePage=T UIDefersCurrentPageDisplay=T) =
+&12=UIPageControl(UIBounds=(0 0 118 26) UICenter=(69 283) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UINumberOfPages=3 UICurrentPage=0 UICurrentPageIndicatorTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.5f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.5 0.5 0.75" NSColorSpace=2) UIPageIndicatorTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2))) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &7 &8 &9 &10 &11 &12] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"changed:" UISource=&12 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== file Pages.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"Pages-C-view-PA-V" UIStoryboardIdentifier=@"Pages" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Progress-C-view-PR-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIProgressView(UIBounds=(0 0 118 4) UICenter=(69 2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIProgressView(UIBounds=(0 0 118 4) UICenter=(69 47) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIProgress=0.5f) =
+&7=UIProgressView(UIBounds=(0 0 118 3) UICenter=(69 91.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIProgress=0.1f UIProgressViewStyle=1) =
+&8=UIProgressView(UIBounds=(0 0 118 4) UICenter=(69 137) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIProgress=1f) =
+&9=UIProgressView(UIBounds=(0 0 118 4) UICenter=(69 182) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&10=UIProgressView(UIBounds=(0 0 118 4) UICenter=(69 227) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIProgressProgressImage=
+UIImageNibPlaceholder(UIImageWidth=1f UIImageHeight=1f UIResourceName=@"low" UISystemSymbolResourceName=nil UISymbolImageConfiguration=nil UIResourceCatalogName=nil) UIProgressProgressTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UIProgressTrackImage=
+UIImageNibPlaceholder(UIImageWidth=1f UIImageHeight=1f UIResourceName=@"high" UISystemSymbolResourceName=nil UISymbolImageConfiguration=nil UIResourceCatalogName=nil) UIProgressTrackTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.5f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.5 0.5 0.75" NSColorSpace=2)) =
+&11=UIProgressView(UIBounds=(0 0 100 19) UICenter=(60 309.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIProgressViewStyle=1)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &6 &7 &8 &9 &10 &11] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&12=[] UINibAccessibilityConfigurationsKey=&12 UINibTraitStorageListsKey=&12 UINibKeyValuePairsKey=&12 IBUINibLNEVersionKey=1)
+== file Progress.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Progress-C-view-PR-V" UIStoryboardIdentifier=@"Progress" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Sliders-C-view-SL-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UISlider(UIBounds=(0 0 118 40) UICenter=(69 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBehavioralStyle=0) =
+&7=UISlider(UIBounds=(0 0 118 40) UICenter=(69 65) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIValue=0.5f UIBehavioralStyle=0) =
+&8=UISlider(UIBounds=(0 0 118 40) UICenter=(69 110) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIValue=0.1f UIMinValue=-1f UIMaxValue=1e+01f UIBehavioralStyle=0) =
+&9=UISlider(UIBounds=(0 0 118 40) UICenter=(69 155) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContinuous=F UIBehavioralStyle=0) =
+&10=UISlider(UIBounds=(0 0 118 40) UICenter=(69 200) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBehavioralStyle=1) =
+&11=UISlider(UIBounds=(0 0 118 40) UICenter=(69 245) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBehavioralStyle=2) =
+&12=UISlider(UIBounds=(0 0 118 40) UICenter=(69 290) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBehavioralStyle=0) =
+&13=UISlider(UIBounds=(0 0 118 40) UICenter=(69 335) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIBehavioralStyle=0) =
+&14=UISlider(UIBounds=(0 0 118 40) UICenter=(69 380) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIMinimumValueImage=
+UIImageNibPlaceholder(UIImageWidth=1f UIImageHeight=1f UIResourceName=@"low" UISystemSymbolResourceName=nil UISymbolImageConfiguration=nil UIResourceCatalogName=nil) UIMaximumValueImage=
+UIImageNibPlaceholder(UIImageWidth=1f UIImageHeight=1f UIResourceName=@"high" UISystemSymbolResourceName=nil UISymbolImageConfiguration=nil UIResourceCatalogName=nil) UIMinimumTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UIMaximumTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.5f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.5 0.5 0.75" NSColorSpace=2) UIThumbTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.75f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.75 0.5 0.75" NSColorSpace=2) UIBehavioralStyle=0) =
+&15=UISlider(UIBounds=(0 0 118 40) UICenter=(69 425) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBehavioralStyle=0) =
+&16=UISlider(UIBounds=(0 0 118 40) UICenter=(69 470) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBehavioralStyle=0)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"changed:" UISource=&16 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&17=[] UINibAccessibilityConfigurationsKey=&17 UINibTraitStorageListsKey=&17 UINibKeyValuePairsKey=&17 IBUINibLNEVersionKey=1)
+== file Sliders.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"Sliders-C-view-SL-V" UIStoryboardIdentifier=@"Sliders" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Steppers-C-view-ST-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIStepper(UIBounds=(0 0 94 32) UICenter=(57 16) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIMaximumValue=0d) =
+&7=UIStepper(UIBounds=(0 0 94 32) UICenter=(57 61) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&8=UIStepper(UIBounds=(0 0 94 32) UICenter=(57 106) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIValue=3d UIMinimumValue=-5d UIMaximumValue=7.5d UIStepValue=0.1d) =
+&9=UIStepper(UIBounds=(0 0 94 32) UICenter=(57 151) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIMaximumValue=0d UIContinuous=F UIAutorepeat=F UIWraps=T) =
+&10=UIStepper(UIBounds=(0 0 94 32) UICenter=(57 196) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &7 &8 &9 &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"changed:" UISource=&10 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&11=[] UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== file Steppers.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"Steppers-C-view-ST-V" UIStoryboardIdentifier=@"Steppers" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Switches-C-view-SW-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 15.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&7=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 60.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIHighlighted=T UISelected=T UISwitchEnabled=T) =
+&8=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 105.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T) =
+&9=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 150.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&10=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 195.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentVerticalAlignment=3 UIContentVerticalAlignment2=3 UIContentHorizontalAlignment=5 UISwitchEnabled=T) =
+&11=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 240.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIToolTip=@"A tip" UISwitchEnabled=T) =
+&12=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 285.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UISwitchEnabled=T) =
+&13=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 330.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchOn=T) =
+&14=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 375.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchTitle=@"A title") =
+&15=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 420.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchStyle=1) =
+&16=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 465.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchStyle=2) =
+&17=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 510.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchTitle=&18=@"") =
+&19=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 555.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&20=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.5f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.5 0.5 0.75" NSColorSpace=2) UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchOnTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UISwitchTintColor=&20 UISwitchThumbTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.75f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.75 0.5 0.75" NSColorSpace=2)) =
+&21=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 600.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&22=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 645.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&23=UIClassSwapper(UIBounds=(0 0 51 30.5) UICenter=(35.5 690.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchOn=T UIClassName=@"_TtC8SceneApp3Own" UIOriginalClassName=@"UISwitch")) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&18 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &19 &21 &22 &23] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"changed:" UISource=&23 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&24=[] UINibAccessibilityConfigurationsKey=&24 UINibTraitStorageListsKey=&24 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&10 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 180}, {51, 30.5}}") UIKeyPath=&25=@"frame") 
+UINibKeyValuePair(UIObject=&11 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 225}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&12 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 270}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&13 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 315}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&14 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 360}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&15 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 405}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&16 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 450}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&17 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 495}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&19 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 540}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&21 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 585}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&22 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 630}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&23 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 675}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&23 UIValue=NSNumber(NS.intval=1) UIKeyPath=@"isLoud") 
+UINibKeyValuePair(UIObject=&5 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 0}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&7 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 45}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&8 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 90}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&9 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 135}, {51, 30.5}}") UIKeyPath=&25)] IBUINibLNEVersionKey=1)
+== file Switches.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"Switches-C-view-SW-V" UIStoryboardIdentifier=@"Switches" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== made 17.0 Base.lproj SceneApp
+== same 17.0 - Busy-C-view-BU-V.nib
+== same 17.0 - Busy.nib
+== same 17.0 - Info.plist
+== file Own-C-view-OW-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UIControl(UIBounds=(0 0 118 40) UICenter=(69 20) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&8=UIControl(UIBounds=(0 0 118 40) UICenter=(69 65) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISelected=T UIDisabled=T UIToolTip=@"Own tip") =
+&9=UIClassSwapper(UIBounds=(0 0 118 40) UICenter=(69 110) UIBackgroundColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIClassName=@"_TtC8SceneApp4Dial" UIOriginalClassName=@"UIControl") =
+&10=UIControl(UIBounds=(0 0 118 40) UICenter=(69 155) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&11=UIButton(UIBounds=(0 0 100 35) UICenter=(60 217.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIToolTip=@"Button tip" UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Go" NSKey=@"OW-B.normalTitle" NSDev=@"Go"))) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&12=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&12 NSSize=15d) UIButtonConfiguration=nil) =
+&13=UISwitch(UIBounds=(0 0 51 31) UICenter=(35.5 265.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &7 &8 &9 &10 &11 &13] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&6) 
+UIRuntimeEventConnection(UILabel=@"turned:" UISource=&9 UIDestination=&3 UIEventMask=64) 
+UIRuntimeEventConnection(UILabel=&14=@"perform:" UISource=&10 UIDestination=&4 UIEventMask=4096) 
+UIRuntimeEventConnection(UILabel=&14 UISource=&13 UIDestination=&5 UIEventMask=4096)] UINibVisibleWindowsKey=&15=[] UINibAccessibilityConfigurationsKey=&15 UINibTraitStorageListsKey=&15 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&13 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 250}, {51, 31}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== same 17.0 - Own.nib
+== same 17.0 - Pages-C-view-PA-V.nib
+== same 17.0 - Pages.nib
+== same 17.0 - Progress-C-view-PR-V.nib
+== same 17.0 - Progress.nib
+== same 17.0 - Sliders-C-view-SL-V.nib
+== same 17.0 - Sliders.nib
+== same 17.0 - Steppers-C-view-ST-V.nib
+== same 17.0 - Steppers.nib
+== file Switches-C-view-SW-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 15.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&7=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 60.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIHighlighted=T UISelected=T UISwitchEnabled=T) =
+&8=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 105.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T) =
+&9=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 150.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&10=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 195.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentVerticalAlignment=3 UIContentVerticalAlignment2=3 UIContentHorizontalAlignment=5 UISwitchEnabled=T) =
+&11=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 240.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIToolTip=@"A tip" UISwitchEnabled=T) =
+&12=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 285.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UISwitchEnabled=T) =
+&13=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 330.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchOn=T) =
+&14=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 375.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchTitle=NSLocalizableString(NS.bytes="A title" NSKey=@"SW-8.title" NSDev=@"A title")) =
+&15=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 420.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchStyle=1) =
+&16=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 465.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchStyle=2) =
+&17=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 510.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchTitle=&18=@"") =
+&19=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 555.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&20=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.5f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.5 0.5 0.75" NSColorSpace=2) UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchOnTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2) UISwitchTintColor=&20 UISwitchThumbTintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.75f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.75 0.5 0.75" NSColorSpace=2)) =
+&21=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 600.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&22=UISwitch(UIBounds=(0 0 51 30.5) UICenter=(35.5 645.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) =
+&23=UIClassSwapper(UIBounds=(0 0 51 30.5) UICenter=(35.5 690.25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&6 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchOn=T UIClassName=@"_TtC8SceneApp3Own" UIOriginalClassName=@"UISwitch")) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&18 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &19 &21 &22 &23] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"changed:" UISource=&23 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&24=[] UINibAccessibilityConfigurationsKey=&24 UINibTraitStorageListsKey=&24 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&10 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 180}, {51, 30.5}}") UIKeyPath=&25=@"frame") 
+UINibKeyValuePair(UIObject=&11 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 225}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&12 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 270}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&13 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 315}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&14 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 360}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&15 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 405}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&16 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 450}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&17 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 495}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&19 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 540}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&21 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 585}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&22 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 630}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&23 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 675}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&23 UIValue=NSNumber(NS.intval=1) UIKeyPath=@"isLoud") 
+UINibKeyValuePair(UIObject=&5 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 0}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&7 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 45}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&8 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 90}, {51, 30.5}}") UIKeyPath=&25) 
+UINibKeyValuePair(UIObject=&9 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10, 135}, {51, 30.5}}") UIKeyPath=&25)] IBUINibLNEVersionKey=1)
+== same 17.0 - Switches.nib

@@ -1,0 +1,393 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="Switches-C">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="Switches-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Switches" id="Switches-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="SW-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <switch contentMode="scaleToFill" id="SW-0">
+                                <rect key="frame" x="10" y="0" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" highlighted="YES" selected="YES" id="SW-1">
+                                <rect key="frame" x="10" y="45" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" enabled="NO" id="SW-2">
+                                <rect key="frame" x="10" y="90" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" id="SW-3">
+                                <rect key="frame" x="10" y="135" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" contentHorizontalAlignment="trailing" contentVerticalAlignment="fill" id="SW-4">
+                                <rect key="frame" x="10" y="180" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" toolTip="A tip" id="SW-5">
+                                <rect key="frame" x="10" y="225" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" showsMenuAsPrimaryAction="YES" id="SW-6">
+                                <rect key="frame" x="10" y="270" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" on="YES" id="SW-7">
+                                <rect key="frame" x="10" y="315" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" on="NO" title="A title" id="SW-8">
+                                <rect key="frame" x="10" y="360" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" preferredStyle="checkbox" id="SW-9">
+                                <rect key="frame" x="10" y="405" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" preferredStyle="sliding" id="SW-10">
+                                <rect key="frame" x="10" y="450" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" preferredStyle="automatic" title="" id="SW-11">
+                                <rect key="frame" x="10" y="495" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" id="SW-12">
+                                <rect key="frame" x="10" y="540" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="onTintColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="tintColor" red="0.5" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="thumbTintColor" red="0.75" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" horizontalHuggingPriority="251" verticalHuggingPriority="251" id="SW-13">
+                                <rect key="frame" x="10" y="585" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="SW-14">
+                                <rect key="frame" x="10" y="630" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                            <switch contentMode="scaleToFill" customClass="Own" customModule="SceneApp" customModuleProvider="target" on="YES" id="SW-15">
+                                <rect key="frame" x="10" y="675" width="51" height="30.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <userDefinedRuntimeAttributes>
+                                    <userDefinedRuntimeAttribute type="boolean" keyPath="isLoud" value="YES"/>
+                                </userDefinedRuntimeAttributes>
+                                <connections>
+                                    <action selector="changed:" destination="Switches-C" eventType="valueChanged" id="SW-A"/>
+                                </connections>
+                            </switch>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Switches-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Sliders-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Sliders" id="Sliders-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="SL-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <slider contentMode="scaleToFill" id="SL-0">
+                                <rect key="frame" x="10" y="0" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" value="0.5" id="SL-1">
+                                <rect key="frame" x="10" y="45" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" minValue="-1" maxValue="10" value="0.1" id="SL-2">
+                                <rect key="frame" x="10" y="90" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" maxValue="1" minValue="0.0" continuous="NO" id="SL-3">
+                                <rect key="frame" x="10" y="135" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" preferredBehavioralStyle="pad" id="SL-4">
+                                <rect key="frame" x="10" y="180" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" preferredBehavioralStyle="mac" id="SL-5">
+                                <rect key="frame" x="10" y="225" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" preferredBehavioralStyle="automatic" id="SL-6">
+                                <rect key="frame" x="10" y="270" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" enabled="NO" id="SL-7">
+                                <rect key="frame" x="10" y="315" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" minimumValueImage="low" maximumValueImage="high" id="SL-8">
+                                <rect key="frame" x="10" y="360" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="minimumTrackTintColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="maximumTrackTintColor" red="0.5" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="thumbTintColor" red="0.75" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" horizontalHuggingPriority="250" verticalHuggingPriority="250" id="SL-9">
+                                <rect key="frame" x="10" y="405" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </slider>
+                            <slider contentMode="scaleToFill" id="SL-10">
+                                <rect key="frame" x="10" y="450" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <action selector="changed:" destination="Sliders-C" eventType="valueChanged" id="SL-A"/>
+                                </connections>
+                            </slider>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Sliders-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Steppers-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Steppers" id="Steppers-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="ST-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <stepper contentMode="scaleToFill" id="ST-0">
+                                <rect key="frame" x="10" y="0" width="94" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stepper>
+                            <stepper contentMode="scaleToFill" maximumValue="100" id="ST-1">
+                                <rect key="frame" x="10" y="45" width="94" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stepper>
+                            <stepper contentMode="scaleToFill" value="3" minimumValue="-5" maximumValue="7.5" stepValue="0.1" id="ST-2">
+                                <rect key="frame" x="10" y="90" width="94" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stepper>
+                            <stepper contentMode="scaleToFill" continuous="NO" autorepeat="NO" wraps="YES" id="ST-3">
+                                <rect key="frame" x="10" y="135" width="94" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stepper>
+                            <stepper contentMode="scaleToFill" maximumValue="100" id="ST-4">
+                                <rect key="frame" x="10" y="180" width="94" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="tintColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <connections>
+                                    <action selector="changed:" destination="Steppers-C" eventType="valueChanged" id="ST-A"/>
+                                </connections>
+                            </stepper>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Steppers-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Pages-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Pages" id="Pages-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="PA-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <pageControl contentMode="scaleToFill" id="PA-0">
+                                <rect key="frame" x="10" y="0" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl contentMode="scaleToFill" numberOfPages="3" id="PA-1">
+                                <rect key="frame" x="10" y="45" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl contentMode="scaleToFill" numberOfPages="3" currentPage="2" id="PA-2">
+                                <rect key="frame" x="10" y="90" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl contentMode="scaleToFill" numberOfPages="3" currentPage="9" id="PA-3">
+                                <rect key="frame" x="10" y="135" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl contentMode="scaleToFill" numberOfPages="300" currentPage="200" id="PA-4">
+                                <rect key="frame" x="10" y="180" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl contentMode="scaleToFill" hidesForSinglePage="YES" defersCurrentPageDisplay="YES" id="PA-5">
+                                <rect key="frame" x="10" y="225" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl contentMode="scaleToFill" numberOfPages="3" id="PA-6">
+                                <rect key="frame" x="10" y="270" width="118" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="pageIndicatorTintColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="currentPageIndicatorTintColor" red="0.5" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <connections>
+                                    <action selector="changed:" destination="Pages-C" eventType="valueChanged" id="PA-A"/>
+                                </connections>
+                            </pageControl>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Pages-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Progress-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Progress" id="Progress-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="PR-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <progressView contentMode="scaleToFill" id="PR-0">
+                                <rect key="frame" x="10" y="0" width="118" height="2.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </progressView>
+                            <progressView contentMode="scaleToFill" progress="0.5" id="PR-1">
+                                <rect key="frame" x="10" y="45" width="118" height="2.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </progressView>
+                            <progressView contentMode="scaleToFill" progress="0.1" progressViewStyle="bar" id="PR-2">
+                                <rect key="frame" x="10" y="90" width="118" height="2.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </progressView>
+                            <progressView contentMode="scaleToFill" progress="7" progressViewStyle="default" id="PR-3">
+                                <rect key="frame" x="10" y="135" width="118" height="2.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </progressView>
+                            <progressView contentMode="scaleToFill" progress="-1" id="PR-4">
+                                <rect key="frame" x="10" y="180" width="118" height="2.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </progressView>
+                            <progressView contentMode="scaleToFill" progressImage="low" trackImage="high" id="PR-5">
+                                <rect key="frame" x="10" y="225" width="118" height="2.5"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="progressTintColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="trackTintColor" red="0.5" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </progressView>
+                            <progressView contentMode="scaleToFill" progressViewStyle="bar" id="PR-6">
+                                <rect key="frame" x="10" y="300" width="100" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </progressView>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Progress-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Busy-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Busy" id="Busy-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="BU-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <activityIndicatorView contentMode="scaleToFill" id="AC-0">
+                                <rect key="frame" x="10" y="0" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="medium" id="AC-1">
+                                <rect key="frame" x="10" y="45" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="large" animating="YES" id="AC-2">
+                                <rect key="frame" x="10" y="90" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="gray" id="AC-3">
+                                <rect key="frame" x="10" y="135" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="white" hidesWhenStopped="YES" id="AC-4">
+                                <rect key="frame" x="10" y="180" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="whiteLarge" hidesWhenStopped="YES" animating="YES" id="AC-5">
+                                <rect key="frame" x="10" y="225" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="medium" animating="NO" hidesWhenStopped="NO" id="AC-6">
+                                <rect key="frame" x="10" y="270" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" hidden="YES" hidesWhenStopped="NO" id="AC-7">
+                                <rect key="frame" x="10" y="315" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" hidden="YES" animating="YES" id="AC-8">
+                                <rect key="frame" x="10" y="360" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="medium" id="AC-9">
+                                <rect key="frame" x="10" y="405" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="color" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </activityIndicatorView>
+                            <activityIndicatorView contentMode="scaleToFill" style="medium" id="AC-10">
+                                <rect key="frame" x="10" y="450" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="tintColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </activityIndicatorView>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Busy-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Own-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Own" id="Own-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="OW-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <control contentMode="scaleToFill" id="CO-0">
+                                <rect key="frame" x="10" y="0" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </control>
+                            <control contentMode="scaleToFill" enabled="NO" selected="YES" toolTip="Own tip" id="CO-1">
+                                <rect key="frame" x="10" y="45" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </control>
+                            <control contentMode="scaleToFill" customClass="Dial" customModule="SceneApp" customModuleProvider="target" id="CO-2">
+                                <rect key="frame" x="10" y="90" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <connections>
+                                    <action selector="turned:" destination="Own-C" eventType="touchUpInside" id="OW-A"/>
+                                </connections>
+                            </control>
+                            <control contentMode="scaleToFill" id="CO-3">
+                                <rect key="frame" x="10" y="135" width="118" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <segue destination="Busy-C" kind="show" id="OW-S"/>
+                                </connections>
+                            </control>
+                            <button contentMode="scaleToFill" buttonType="system" toolTip="Button tip" id="OW-B">
+                                <rect key="frame" x="10" y="200" width="100" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Go"/>
+                            </button>
+                            <switch contentMode="scaleToFill" id="OW-W">
+                                <rect key="frame" x="10" y="250" width="51" height="31"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <segue destination="Pages-C" kind="show" id="OW-T"/>
+                                </connections>
+                            </switch>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Own-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

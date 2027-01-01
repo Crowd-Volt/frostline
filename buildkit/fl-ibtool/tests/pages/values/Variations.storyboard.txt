@@ -1,0 +1,86 @@
+== made 17.0 - -
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "var",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "var": "var"
+ }
+}
+== file var-vc-view-var-vw.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UILabel(UIBounds=(0 0 100 20) UICenter=(70 110) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"l01" UIFont=&5=UIFont|NSFont(UIFontName=&6=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7=@"NSCTFontUIUsageAttribute" &8=@"CTFontRegularUsage" &9=@"NSFontSizeAttribute" NSNumber(NS.dblval=20d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=20d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=20d) UITextColor=&10=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIHighlightedColor=&11=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=0 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&12=UILabel(UIBounds=(0 0 100 20) UICenter=(70 150) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"l02" UIFont=&13=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=17d) UITextColor=&10 UIHighlightedColor=&11 UIShadowOffset=(0 -1) UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=0 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&14=UILabel(UIBounds=(0 0 100 20) UICenter=(70 190) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"l03" UIFont=&13 UITextColor=&10 UIHighlightedColor=&11 UIShadowOffset=(0 -1) UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=0 UIDisableUpdateTextColorOnTraitCollectionChange=T)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&15=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=&3 NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&16=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=100d NSShouldBeArchived=T NSConstant=100d) =
+&17=NSLayoutConstraint(NSFirstItem=&12 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=&4 NSSecondAttributeV2=5 NSSecondAttribute=5 NSShouldBeArchived=T) =
+&18=NSLayoutConstraint(NSFirstItem=&12 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&4 NSSecondAttributeV2=4 NSSecondAttribute=4 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&19=NSLayoutConstraint(NSFirstItem=&14 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=&12 NSSecondAttributeV2=5 NSSecondAttribute=5 NSShouldBeArchived=T) =
+&20=NSLayoutConstraint(NSFirstItem=&14 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&4 NSSecondAttributeV2=4 NSSecondAttribute=4 NSConstantV2=60d NSShouldBeArchived=T NSPriority=750 NSConstant=60d) =
+&21=NSLayoutConstraint(NSFirstItem=&14 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&12 NSSecondAttributeV2=4 NSSecondAttribute=4 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d)) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &15 &16 &17 &18 &19 &20 &21 &4 &12 &14] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&22=[] UINibAccessibilityConfigurationsKey=&22 UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&3 UITraitStorages=[
+_UIRelationshipTraitStorage(UIObject=&3 UIKeyPath=@"traitStorageSubviews" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5) UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&12))) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&4 NS.object.1=&12 NS.object.2=&14)) 
+_UIRelationshipTraitStorage(UIObject=&3 UIKeyPath=@"traitStorageConstraints" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5) UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&21 NS.object.1=&17 NS.object.2=&18 NS.object.3=&19)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceStyle=2) UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&20))) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&15 NS.object.1=&16 NS.object.2=&17 NS.object.3=&18 NS.object.4=&19 NS.object.5=&20 NS.object.6=&21)) 
+_UIAttributeTraitStorage(UIObject=&18 UIKeyPath=&23=@"encodedConstant" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=8d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+&24=UITraitCollection() UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=20d)))) 
+_UIAttributeTraitStorage(UIObject=&18 UIKeyPath=&23 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=8d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&24 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=20d)))) 
+_UIAttributeTraitStorage(UIObject=&4 UIKeyPath=@"font" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5 UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2 UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=2) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=30d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=30d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=30d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1 UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceStyle=2) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=28d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=28d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=28d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5 UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=27d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=27d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=27d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5 UITraitCollectionBuiltinTrait-_UITraitNameDisplayGamut=1) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=29d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=29d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=29d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=1) UIValue=&5) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=21d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=21d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=21d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameDisplayGamut=0) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=23d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=23d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=23d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameDisplayGamut=1) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=22d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=22d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=22d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceStyle=1) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=24d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=24d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=24d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceStyle=2) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=25d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=25d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=25d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom=5) UIValue=UIFont|NSFont(UIFontName=&6 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&7 &8 &9 NSNumber(NS.dblval=26d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=26d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=26d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&24 UIValue=&13)))] UIDescendants=NSSet(NS.object.0=&4 NS.object.1=&12 NS.object.2=&14 NS.object.3=&18))] UINibKeyValuePairsKey=&22 IBUINibLNEVersionKey=1)
+== file var.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"var-vc-view-var-vw" UIStoryboardIdentifier=@"var" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Info.plist
+== same 17.0 - var-vc-view-var-vw.nib
+== same 17.0 - var.nib

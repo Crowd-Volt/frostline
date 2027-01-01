@@ -1,0 +1,377 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="nav-vc-aaa">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="nav-sc-aaa">
+            <objects>
+                <navigationController storyboardIdentifier="Navigation" id="nav-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" id="nav-br-aaa">
+                        <rect key="frame" x="0" y="118" width="393" height="54"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <connections>
+                        <segue destination="fst-vc-aaa" kind="relationship" relationship="rootViewController" id="nav-r1-aaa"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="nav-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="fst-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="First" id="fst-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="fst-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" id="fst-v1-aaa">
+                                <rect key="frame" x="20" y="120" width="200" height="200"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="fst-t1-aaa" appends="YES" id="fst-t1-v1c"/>
+                                    <outletCollection property="gestureRecognizers" destination="fst-p1-aaa" appends="YES" id="fst-p1-v1c"/>
+                                    <outlet property="button" destination="fst-b1-aaa" id="fst-o1-aaa"/>
+                                </connections>
+                            </view>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="fst-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="First" id="fst-ni-aaa">
+                        <barButtonItem key="rightBarButtonItem" title="Go" id="fst-b1-aaa">
+                            <connections>
+                                <action selector="same:" destination="fst-vc-aaa" id="fst-a1-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                    </navigationItem>
+                    <connections>
+                        <outletCollection property="gestureRecognizers" destination="fst-p1-aaa" id="fst-c9-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fst-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <tapGestureRecognizer id="fst-t1-aaa">
+                    <connections>
+                        <segue destination="sec-vc-aaa" kind="show" identifier="tapped" id="fst-s1-aaa"/>
+                    </connections>
+                </tapGestureRecognizer>
+                <panGestureRecognizer minimumNumberOfTouches="1" id="fst-p1-aaa">
+                    <connections>
+                        <action selector="same:" destination="fst-vc-aaa" id="fst-a2-aaa"/>
+                        <outlet property="tap" destination="fst-t1-aaa" id="fst-o2-aaa"/>
+                        <outletCollection property="others" destination="fst-t1-aaa" id="fst-c8-aaa"/>
+                    </connections>
+                </panGestureRecognizer>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="sec-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Second" title="Second" id="sec-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="sec-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" id="sec-v1-aaa">
+                                <rect key="frame" x="20" y="120" width="200" height="200"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" id="sec-v2-aaa">
+                                        <rect key="frame" x="0" y="0" width="50" height="50"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                        <gestureRecognizers/>
+                                        <connections>
+                                            <outletCollection property="gestureRecognizers" destination="sec-s2-aaa" appends="YES" id="sec-s2-v2c"/>
+                                        </connections>
+                                    </view>
+                                    <view contentMode="scaleToFill" id="sec-v3-aaa">
+                                        <rect key="frame" x="100" y="0" width="50" height="50"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                        <gestureRecognizers/>
+                                        <connections>
+                                            <outletCollection property="gestureRecognizers" destination="sec-s3-aaa" appends="YES" id="sec-s3-v3c"/>
+                                        </connections>
+                                    </view>
+                                </subviews>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="sec-s1-aaa" appends="YES" id="sec-s1-v1c"/>
+                                </connections>
+                            </view>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="sec-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="sec-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <swipeGestureRecognizer direction="down" id="sec-s1-aaa">
+                    <connections>
+                        <segue destination="fst-vc-aaa" kind="presentation" id="sec-g1-aaa"/>
+                    </connections>
+                </swipeGestureRecognizer>
+                <swipeGestureRecognizer direction="up" id="sec-s2-aaa"/>
+                <swipeGestureRecognizer direction="left" id="sec-s3-aaa"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="kin-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Kinds" id="kin-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="kin-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" id="kin-v1-aaa">
+                                <rect key="frame" x="20" y="100" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-t1-aaa" appends="YES" id="kin-t1-v1c"/>
+                                    <outletCollection property="gestureRecognizers" destination="kin-t2-aaa" appends="YES" id="kin-t2-v1c"/>
+                                    <outlet property="tap" destination="kin-t2-aaa" id="kin-o1-aaa"/>
+                                </connections>
+                            </view>
+                            <view contentMode="scaleToFill" id="kin-v2-aaa">
+                                <rect key="frame" x="140" y="100" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" id="kin-v3-aaa">
+                                        <rect key="frame" x="10" y="10" width="50" height="50"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                        <gestureRecognizers/>
+                                        <connections>
+                                            <outletCollection property="gestureRecognizers" destination="kin-p1-aaa" appends="YES" id="kin-p1-v3c"/>
+                                            <outletCollection property="gestureRecognizers" destination="kin-p2-aaa" appends="YES" id="kin-p2-v3c"/>
+                                        </connections>
+                                    </view>
+                                </subviews>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-l1-aaa" appends="YES" id="kin-l1-v2c"/>
+                                    <outletCollection property="gestureRecognizers" destination="kin-l2-aaa" appends="YES" id="kin-l2-v2c"/>
+                                </connections>
+                            </view>
+                            <view contentMode="scaleToFill" id="kin-v4-aaa">
+                                <rect key="frame" x="20" y="220" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-s1-aaa" appends="YES" id="kin-s1-v4c"/>
+                                    <outletCollection property="gestureRecognizers" destination="kin-s2-aaa" appends="YES" id="kin-s2-v4c"/>
+                                    <outletCollection property="gestureRecognizers" destination="kin-s3-aaa" appends="YES" id="kin-s3-v4c"/>
+                                    <outletCollection property="gestureRecognizers" destination="kin-s4-aaa" appends="YES" id="kin-s4-v4c"/>
+                                </connections>
+                            </view>
+                            <view contentMode="scaleToFill" id="kin-v5-aaa">
+                                <rect key="frame" x="140" y="220" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-g1-aaa" appends="YES" id="kin-g1-v5c"/>
+                                </connections>
+                            </view>
+                            <view contentMode="scaleToFill" id="kin-v6-aaa">
+                                <rect key="frame" x="260" y="220" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-i1-aaa" appends="YES" id="kin-i1-v6c"/>
+                                </connections>
+                            </view>
+                            <view contentMode="scaleToFill" id="kin-v7-aaa">
+                                <rect key="frame" x="260" y="340" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-r1-aaa" appends="YES" id="kin-r1-v7c"/>
+                                </connections>
+                            </view>
+                            <label opaque="NO" userInteractionEnabled="YES" contentMode="left" text="Tap" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="kin-lb-aaa">
+                                <rect key="frame" x="20" y="340" width="100" height="21"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                                <gestureRecognizers/>
+                                <connections>
+                                    <outletCollection property="gestureRecognizers" destination="kin-t3-aaa" appends="YES" id="kin-c1-aaa"/>
+                                </connections>
+                            </label>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="kin-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <gestureRecognizers/>
+                        <connections>
+                            <outletCollection property="gestureRecognizers" destination="kin-e1-aaa" appends="YES" id="kin-e1-vwc"/>
+                        </connections>
+                    </view>
+                    <connections>
+                        <outlet property="press" destination="kin-l1-aaa" id="kin-o2-aaa"/>
+                        <outletCollection property="swipes" destination="kin-s2-aaa" id="kin-c2-aaa"/>
+                        <outletCollection property="swipes" destination="kin-s1-aaa" id="kin-c3-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="kin-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <tapGestureRecognizer id="kin-t1-aaa">
+                    <connections>
+                        <action selector="same:" destination="kin-vc-aaa" id="kin-a1-aaa"/>
+                    </connections>
+                </tapGestureRecognizer>
+                <tapGestureRecognizer numberOfTapsRequired="2" numberOfTouchesRequired="3" id="kin-t2-aaa">
+                    <eventButtonMask key="buttonMaskRequired" primary="YES" secondary="YES"/>
+                    <pressTypeMask key="allowedPressTypes" upArrow="YES" select="YES" playPause="YES"/>
+                    <connections>
+                        <action selector="press:" destination="kin-vc-aaa" id="kin-a2-aaa"/>
+                        <outlet property="delegate" destination="kin-vc-aaa" id="kin-o3-aaa"/>
+                    </connections>
+                </tapGestureRecognizer>
+                <tapGestureRecognizer enabled="NO" cancelsTouchesInView="NO" delaysTouchesBegan="YES" delaysTouchesEnded="NO" id="kin-t3-aaa" customClass="SampleTap">
+                    <userDefinedRuntimeAttributes>
+                        <userDefinedRuntimeAttribute type="string" keyPath="name" value="sample"/>
+                    </userDefinedRuntimeAttributes>
+                    <connections>
+                        <action selector="press:" destination="kin-fr-aaa" id="kin-a3-aaa"/>
+                    </connections>
+                </tapGestureRecognizer>
+                <pongPressGestureRecognizer allowableMovement="10" minimumPressDuration="0.5" id="kin-l1-aaa"/>
+                <pongPressGestureRecognizer allowableMovement="25" numberOfTapsRequired="1" numberOfTouchesRequired="2" minimumPressDuration="1.25" id="kin-l2-aaa">
+                    <connections>
+                        <action selector="same:" destination="kin-vc-aaa" id="kin-a4-aaa"/>
+                        <outlet property="delegate" destination="kin-v2-aaa" id="kin-o4-aaa"/>
+                    </connections>
+                </pongPressGestureRecognizer>
+                <panGestureRecognizer minimumNumberOfTouches="1" id="kin-p1-aaa">
+                    <connections>
+                        <action selector="same:" destination="kin-v3-aaa" id="kin-a5-aaa"/>
+                    </connections>
+                </panGestureRecognizer>
+                <panGestureRecognizer minimumNumberOfTouches="2" maximumNumberOfTouches="4" id="kin-p2-aaa"/>
+                <swipeGestureRecognizer direction="right" id="kin-s1-aaa"/>
+                <swipeGestureRecognizer direction="left" id="kin-s2-aaa"/>
+                <swipeGestureRecognizer direction="up" id="kin-s3-aaa"/>
+                <swipeGestureRecognizer numberOfTouchesRequired="2" direction="down" id="kin-s4-aaa"/>
+                <pinchGestureRecognizer id="kin-i1-aaa"/>
+                <rotationGestureRecognizer id="kin-r1-aaa"/>
+                <gestureRecognizer id="kin-g1-aaa"/>
+                <screenEdgePanGestureRecognizer minimumNumberOfTouches="1" id="kin-e1-aaa">
+                    <rectEdge key="edges" left="YES" bottom="YES"/>
+                    <connections>
+                        <action selector="same:" destination="kin-vc-aaa" id="kin-a6-aaa"/>
+                    </connections>
+                </screenEdgePanGestureRecognizer>
+                <tapGestureRecognizer id="kin-t4-aaa"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="tab-sc-aaa">
+            <objects>
+                <tableViewController storyboardIdentifier="Table" id="tab-vc-aaa" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="static" style="plain" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="-1" estimatedSectionHeaderHeight="-1" sectionFooterHeight="-1" estimatedSectionFooterHeight="-1" id="tab-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <sections>
+                            <tableViewSection id="tab-s1-aaa">
+                                <cells>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" id="tab-c1-aaa">
+                                        <rect key="frame" x="0" y="0" width="393" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="tab-c1-aaa" id="tab-w1-aaa">
+                                            <rect key="frame" x="0" y="0" width="393" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <gestureRecognizers/>
+                                            <connections>
+                                                <outletCollection property="gestureRecognizers" destination="tab-t1-aaa" appends="YES" id="tab-k3-aaa"/>
+                                            </connections>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" id="tab-c2-aaa">
+                                        <rect key="frame" x="0" y="44" width="393" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="tab-c2-aaa" id="tab-w2-aaa">
+                                            <rect key="frame" x="0" y="0" width="393" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <gestureRecognizers/>
+                                            <connections>
+                                                <outletCollection property="gestureRecognizers" destination="tab-l1-aaa" appends="YES" id="tab-k4-aaa"/>
+                                            </connections>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" id="tab-c3-aaa">
+                                        <rect key="frame" x="0" y="88" width="393" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="tab-c3-aaa" id="tab-w3-aaa">
+                                            <rect key="frame" x="0" y="0" width="393" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <view contentMode="scaleToFill" id="tab-v1-aaa">
+                                                    <rect key="frame" x="0" y="0" width="40" height="40"/>
+                                                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                    <gestureRecognizers/>
+                                                    <connections>
+                                                        <outletCollection property="gestureRecognizers" destination="tab-t3-aaa" appends="YES" id="tab-t3-v1c"/>
+                                                    </connections>
+                                                </view>
+                                                <view contentMode="scaleToFill" id="tab-v2-aaa">
+                                                    <rect key="frame" x="50" y="0" width="40" height="40"/>
+                                                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                    <gestureRecognizers/>
+                                                    <connections>
+                                                        <outletCollection property="gestureRecognizers" destination="tab-t4-aaa" appends="YES" id="tab-t4-v2c"/>
+                                                    </connections>
+                                                </view>
+                                            </subviews>
+                                            <gestureRecognizers/>
+                                            <connections>
+                                                <outletCollection property="gestureRecognizers" destination="tab-t2-aaa" appends="YES" id="tab-c6-aaa"/>
+                                            </connections>
+                                        </tableViewCellContentView>
+                                        <gestureRecognizers/>
+                                        <connections>
+                                            <outletCollection property="gestureRecognizers" destination="tab-l2-aaa" appends="YES" id="tab-c7-aaa"/>
+                                        </connections>
+                                    </tableViewCell>
+                                </cells>
+                            </tableViewSection>
+                        </sections>
+                        <gestureRecognizers/>
+                        <connections>
+                            <outlet property="dataSource" destination="tab-vc-aaa" id="tab-o1-aaa"/>
+                            <outlet property="delegate" destination="tab-vc-aaa" id="tab-o2-aaa"/>
+                            <outletCollection property="gestureRecognizers" destination="tab-w5-aaa" appends="YES" id="tab-c5-aaa"/>
+                        </connections>
+                    </tableView>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tab-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <swipeGestureRecognizer direction="left" id="tab-w5-aaa"/>
+                <tapGestureRecognizer id="tab-t1-aaa">
+                    <connections>
+                        <action selector="same:" destination="tab-vc-aaa" id="tab-a1-aaa"/>
+                    </connections>
+                </tapGestureRecognizer>
+                <pongPressGestureRecognizer minimumPressDuration="2" id="tab-l1-aaa">
+                    <connections>
+                        <action selector="same:" destination="tab-vc-aaa" id="tab-a2-aaa"/>
+                    </connections>
+                </pongPressGestureRecognizer>
+                <tapGestureRecognizer numberOfTapsRequired="2" id="tab-t2-aaa"/>
+                <tapGestureRecognizer numberOfTapsRequired="3" id="tab-t3-aaa"/>
+                <tapGestureRecognizer numberOfTapsRequired="4" id="tab-t4-aaa"/>
+                <pongPressGestureRecognizer minimumPressDuration="3" id="tab-l2-aaa"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

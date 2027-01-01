@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="C">
+  <scenes>
+    <scene sceneID="SC">
+      <objects>
+        <viewController id="C" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VC">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+              <label opaque="NO" userInteractionEnabled="NO" contentMode="left" usesAttributedText="YES" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="T-01">
+                <rect key="frame" x="0" y="90" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content="Plain"/>
+                </attributedString>
+              </label>
+              <label opaque="NO" userInteractionEnabled="NO" contentMode="left" usesAttributedText="YES" textAlignment="natural" lineBreakMode="wordWrap" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" numberOfLines="0" id="T-02">
+                <rect key="frame" x="0" y="140" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content="Red ">
+                    <attributes>
+                      <font key="NSFont" metaFont="system" size="17"/>
+                      <color key="NSColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                    </attributes>
+                  </fragment>
+                  <fragment content="bold ">
+                    <attributes>
+                      <font key="NSFont" metaFont="systemBold" size="20"/>
+                    </attributes>
+                  </fragment>
+                  <fragment content="é😀 red">
+                    <attributes>
+                      <font key="NSFont" metaFont="system" size="17"/>
+                      <color key="NSColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                    </attributes>
+                  </fragment>
+                </attributedString>
+              </label>
+              <label opaque="NO" userInteractionEnabled="NO" contentMode="left" usesAttributedText="YES" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="T-03">
+                <rect key="frame" x="0" y="190" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content="One "/>
+                  <fragment content="two">
+                    <attributes>
+                      <font key="NSFont" metaFont="systemBold" size="20"/>
+                      <integer key="NSUnderline" value="1"/>
+                      <url key="NSLink" string="https://a.b"/>
+                      <paragraphStyle key="NSParagraphStyle" alignment="center" lineSpacing="4" lineBreakMode="clipping" tighteningFactorForTruncation="0.0"/>
+                    </attributes>
+                  </fragment>
+                </attributedString>
+                <color key="shadowColor" systemColor="systemRedColor"/>
+                <size key="shadowOffset" width="1" height="2"/>
+                <lineBreakStrategy key="lineBreakStrategy" pushOut="YES"/>
+              </label>
+              <label opaque="NO" userInteractionEnabled="NO" contentMode="left" usesAttributedText="YES" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="YES" minimumFontSize="10" id="T-04">
+                <rect key="frame" x="0" y="240" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content="Shrinks">
+                    <attributes>
+                      <font key="NSFont" metaFont="systemBold" size="20"/>
+                      <real key="NSKern" value="2"/>
+                      <integer key="NSStrikethrough" value="2"/>
+                    </attributes>
+                  </fragment>
+                </attributedString>
+              </label>
+              <label opaque="NO" userInteractionEnabled="NO" contentMode="left" usesAttributedText="YES" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="T-05">
+                <rect key="frame" x="0" y="290" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content=""/>
+                </attributedString>
+                <size key="shadowOffset" width="0" height="0"/>
+              </label>
+              <textField opaque="NO" contentMode="scaleToFill" textAlignment="natural" minimumFontSize="17" usesAttributedText="YES" placeholder="Name" id="T-06">
+                <rect key="frame" x="0" y="340" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content="Field ">
+                    <attributes>
+                      <font key="NSFont" metaFont="system" size="17"/>
+                    </attributes>
+                  </fragment>
+                  <fragment content="text">
+                    <attributes>
+                      <color key="NSColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                      <paragraphStyle key="NSParagraphStyle" alignment="right"/>
+                    </attributes>
+                  </fragment>
+                </attributedString>
+                <textInputTraits key="textInputTraits"/>
+              </textField>
+              <textField opaque="NO" contentMode="scaleToFill" textAlignment="natural" minimumFontSize="17" allowsEditingTextAttributes="YES" id="T-07">
+                <rect key="frame" x="0" y="390" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <attributedString key="attributedText">
+                  <fragment content="Edit">
+                    <attributes>
+                      <font key="NSFont" metaFont="systemBold" size="20"/>
+                    </attributes>
+                  </fragment>
+                </attributedString>
+                <textInputTraits key="textInputTraits"/>
+              </textField>
+              <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="T-08">
+                <rect key="frame" x="0" y="440" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <state key="normal" title="Old">
+                  <attributedString key="attributedTitle">
+                    <fragment content="Buy ">
+                      <attributes>
+                        <integer key="NSUnderline" value="1"/>
+                        <real key="NSStrokeWidth" value="3"/>
+                        <real key="NSKern" value="2"/>
+                        <color key="NSBackgroundColor" systemColor="systemRedColor"/>
+                        <integer key="NSStrikethrough" value="1"/>
+                        <real key="NSBaselineOffset" value="2"/>
+                        <integer key="NSLigature" value="0"/>
+                        <color key="NSStrokeColor" systemColor="systemRedColor"/>
+                        <font key="NSFont" metaFont="system" size="17"/>
+                        <color key="NSColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <paragraphStyle key="NSParagraphStyle" alignment="right" lineSpacing="3" headIndent="1" tailIndent="2" firstLineHeadIndent="4" minimumLineHeight="5" maximumLineHeight="6" lineHeightMultiple="1.5" hyphenationFactor="0.5" paragraphSpacing="7" paragraphSpacingBefore="8" baseWritingDirection="rightToLeft" lineBreakMode="charWrapping"/>
+                      </attributes>
+                    </fragment>
+                    <fragment content="now">
+                      <attributes>
+                        <font key="NSFont" metaFont="systemBold" size="20"/>
+                        <paragraphStyle key="NSParagraphStyle" alignment="center" baseWritingDirection="leftToRight"/>
+                      </attributes>
+                    </fragment>
+                  </attributedString>
+                </state>
+                <state key="highlighted">
+                  <attributedString key="attributedTitle">
+                    <fragment content="Buying">
+                      <attributes>
+                        <color key="NSBackgroundColor" systemColor="systemRedColor"/>
+                      </attributes>
+                    </fragment>
+                  </attributedString>
+                </state>
+              </button>
+              <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="T-09">
+                <rect key="frame" x="0" y="490" width="60" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <buttonConfiguration key="configuration" style="filled" title="Old">
+                  <attributedString key="attributedTitle">
+                    <fragment content="Go">
+                      <attributes>
+                        <font key="NSFont" metaFont="systemBold" size="20"/>
+                      </attributes>
+                    </fragment>
+                    <fragment content=" far">
+                      <attributes>
+                        <real key="NSStrokeWidth" value="3"/>
+                        <color key="NSStrokeColor" systemColor="systemRedColor"/>
+                      </attributes>
+                    </fragment>
+                  </attributedString>
+                  <attributedString key="attributedSubtitle">
+                    <fragment content="Now">
+                      <attributes>
+                        <font key="NSFont" metaFont="system" size="17"/>
+                      </attributes>
+                    </fragment>
+                  </attributedString>
+                </buttonConfiguration>
+              </button>
+            </subviews>
+          </view>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRC" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+  </scenes>
+</document>

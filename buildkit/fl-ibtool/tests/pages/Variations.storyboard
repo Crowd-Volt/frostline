@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="var-vc">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="var-sc">
+            <objects>
+                <viewController storyboardIdentifier="var" id="var-vc" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="var-vw">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" contentMode="left" text="l01" translatesAutoresizingMaskIntoConstraints="NO" id="l01-00-var">
+                                <rect key="frame" x="20" y="100" width="100" height="20"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <variation key="widthClass=compact">
+                                    <fontDescription key="fontDescription" type="system" pointSize="20"/>
+                                </variation>
+                                <variation key="heightClass=compact">
+                                    <fontDescription key="fontDescription" type="system" pointSize="21"/>
+                                </variation>
+                                <variation key="displayGamut=P3">
+                                    <fontDescription key="fontDescription" type="system" pointSize="22"/>
+                                </variation>
+                                <variation key="displayGamut=sRGB">
+                                    <fontDescription key="fontDescription" type="system" pointSize="23"/>
+                                </variation>
+                                <variation key="userInterfaceStyle=light">
+                                    <fontDescription key="fontDescription" type="system" pointSize="24"/>
+                                </variation>
+                                <variation key="userInterfaceStyle=dark">
+                                    <fontDescription key="fontDescription" type="system" pointSize="25"/>
+                                </variation>
+                                <variation key="userInterfaceIdiom=mac">
+                                    <fontDescription key="fontDescription" type="system" pointSize="26"/>
+                                </variation>
+                                <variation key="widthClass=regular-userInterfaceIdiom=mac">
+                                    <fontDescription key="fontDescription" type="system" pointSize="27"/>
+                                </variation>
+                                <variation key="heightClass=compact-userInterfaceStyle=dark">
+                                    <fontDescription key="fontDescription" type="system" pointSize="28"/>
+                                </variation>
+                                <variation key="displayGamut=P3-userInterfaceIdiom=mac">
+                                    <fontDescription key="fontDescription" type="system" pointSize="29"/>
+                                </variation>
+                                <variation key="heightClass=regular-widthClass=regular-userInterfaceIdiom=mac">
+                                    <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                                </variation>
+                            </label>
+                            <label opaque="NO" contentMode="left" text="l02" translatesAutoresizingMaskIntoConstraints="NO" id="l02-00-var">
+                                <rect key="frame" x="20" y="140" width="100" height="20"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                            </label>
+                            <label opaque="NO" contentMode="left" text="l03" translatesAutoresizingMaskIntoConstraints="NO" id="l03-00-var">
+                                <rect key="frame" x="20" y="180" width="100" height="20"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                            </label>
+                        </subviews>
+                        <constraints>
+                            <constraint firstItem="l01-00-var" firstAttribute="leading" secondItem="var-vw" secondAttribute="leading" constant="20" id="c01-00-var"/>
+                            <constraint firstItem="l01-00-var" firstAttribute="top" secondItem="var-vw" secondAttribute="top" constant="100" id="c02-00-var"/>
+                            <constraint firstItem="l02-00-var" firstAttribute="leading" secondItem="l01-00-var" secondAttribute="leading" constant="0" id="c03-00-var"/>
+                            <constraint firstItem="l02-00-var" firstAttribute="top" secondItem="l01-00-var" secondAttribute="bottom" constant="20" id="c04-00-var">
+                                <variation key="userInterfaceIdiom=mac" constant="8"/>
+                            </constraint>
+                            <constraint firstItem="l03-00-var" firstAttribute="leading" secondItem="l02-00-var" secondAttribute="leading" constant="0" id="c05-00-var"/>
+                            <constraint firstItem="l03-00-var" firstAttribute="top" secondItem="l02-00-var" secondAttribute="bottom" constant="20" id="c06-00-var"/>
+                            <constraint firstItem="l03-00-var" firstAttribute="top" secondItem="l01-00-var" secondAttribute="bottom" constant="60" priority="750" id="c07-00-var"/>
+                        </constraints>
+                        <variation key="userInterfaceIdiom=mac">
+                            <mask key="subviews">
+                                <exclude reference="l02-00-var"/>
+                            </mask>
+                        </variation>
+                        <variation key="userInterfaceStyle=dark">
+                            <mask key="constraints">
+                                <exclude reference="c07-00-var"/>
+                            </mask>
+                        </variation>
+                    </view>
+                    <connections/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="var-fr" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

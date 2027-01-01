@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Bars-->
+        <scene sceneID="aaa-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Bars" id="aaa-vc-aaa" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="top" id="aaa-tg-aaa"/>
+                        <viewControllerLayoutGuide type="bottom" id="aaa-bg-aaa"/>
+                    </layoutGuides>
+                    <view key="view" contentMode="scaleToFill" id="aaa-ro-aaa">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="aaa-v1-aaa">
+                                <rect key="frame" x="0.0" y="67" width="393" height="100"/>
+                                <color key="backgroundColor" red="0.2" green="0.4" blue="0.6" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="100" id="aaa-c1-aaa"/>
+                                </constraints>
+                            </view>
+                            <textView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" editable="NO" text="The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. The guides of a controller say where its bars end. " translatesAutoresizingMaskIntoConstraints="NO" id="aaa-t1-aaa">
+                                <rect key="frame" x="0.0" y="167" width="393" height="642"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                                <textInputTraits key="textInputTraits"/>
+                            </textView>
+                        </subviews>
+                        <constraints>
+                            <constraint firstItem="aaa-v1-aaa" firstAttribute="top" secondItem="aaa-tg-aaa" secondAttribute="bottom" constant="8" id="aaa-c2-aaa"/>
+                            <constraint firstItem="aaa-v1-aaa" firstAttribute="leading" secondItem="aaa-ro-aaa" secondAttribute="leading" id="aaa-c3-aaa"/>
+                            <constraint firstItem="aaa-v1-aaa" firstAttribute="trailing" secondItem="aaa-ro-aaa" secondAttribute="trailing" id="aaa-c4-aaa"/>
+                            <constraint firstItem="aaa-t1-aaa" firstAttribute="top" secondItem="aaa-v1-aaa" secondAttribute="bottom" id="aaa-c5-aaa"/>
+                            <constraint firstItem="aaa-t1-aaa" firstAttribute="leading" secondItem="aaa-ro-aaa" secondAttribute="leading" id="aaa-c6-aaa"/>
+                            <constraint firstItem="aaa-t1-aaa" firstAttribute="trailing" secondItem="aaa-ro-aaa" secondAttribute="trailing" id="aaa-c7-aaa"/>
+                            <constraint firstItem="aaa-bg-aaa" firstAttribute="top" secondItem="aaa-t1-aaa" secondAttribute="bottom" constant="9" id="aaa-c8-aaa"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="aaa-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Undeclared-->
+        <scene sceneID="bbb-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Undeclared" id="bbb-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="bbb-ro-aaa">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="bbb-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Bottom-->
+        <scene sceneID="ccc-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Bottom" id="ccc-vc-aaa" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="bottom" id="ccc-bg-aaa"/>
+                    </layoutGuides>
+                    <scrollView key="view" contentMode="scaleToFill" id="ccc-ro-aaa">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    </scrollView>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="ccc-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Swapped-->
+        <scene sceneID="ddd-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Swapped" id="ddd-vc-aaa" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="bottom" id="ddd-bg-aaa"/>
+                        <viewControllerLayoutGuide type="top" id="ddd-tg-aaa"/>
+                    </layoutGuides>
+                    <view key="view" contentMode="scaleToFill" customClass="GuidedView" id="ddd-ro-aaa">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="ddd-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Table-->
+        <scene sceneID="eee-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Table" id="eee-vc-aaa" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="top" id="eee-tg-aaa"/>
+                        <viewControllerLayoutGuide type="bottom" id="eee-bg-aaa"/>
+                    </layoutGuides>
+                    <tableView key="view" contentMode="scaleToFill" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="44" sectionHeaderHeight="28" sectionFooterHeight="28" id="eee-ro-aaa">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    </tableView>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="eee-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--SafeArea-->
+        <scene sceneID="fff-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="SafeArea" id="fff-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="fff-ro-aaa">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="fff-sa-aaa"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fff-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

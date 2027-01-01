@@ -1,0 +1,181 @@
+== made 17.0 - -
+== file Atlas.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"atl-vc-aaa-view-atl-m1-aaa" UIStoryboardIdentifier=@"Atlas" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Drawing.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"dra-vc-aaa-view-dra-vw-aaa" UIStoryboardIdentifier=@"Drawing" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Web",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "Atlas": "Atlas",
+  "Drawing": "Drawing",
+  "Maps": "Maps",
+  "Named": "Named",
+  "OldWeb": "OldWeb",
+  "Web": "Web"
+ }
+}
+== file Maps.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"map-vc-aaa-view-map-vw-aaa" UIStoryboardIdentifier=@"Maps" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Named.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"nam-vc-aaa-view-nam-vw-aaa" UIStoryboardIdentifier=@"Named" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file OldWeb.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"old-vc-aaa-view-old-vw-aaa" UIStoryboardIdentifier=@"OldWeb" UIAutoresizesArchivedViewToFullSize=F UIStoryboardSegueTemplates=[
+&5=UIStoryboardShowSegueTemplate(UIIdentifier=@"New" UIDestinationViewControllerIdentifier=@"Web" UIActionName=@"showViewController:sender:")] UIClassName=&6=@"UIViewController" UIOriginalClassName=&6)] UINibObjectsKey=[&1 &2 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=@"viewController" UISource=&5 UIDestination=&4)] UINibVisibleWindowsKey=&7=[] UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+== file Web.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"web-vc-aaa-view-web-vw-aaa" UIStoryboardIdentifier=@"Web" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file atl-vc-aaa-view-atl-m1-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=MKMapView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewLayoutMargins=(0 0 0 0) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=1 MKZoomEnabled=T MKScrollEnabled=T MKShowsUserLocation=F MKPitchEnabled=T MKRotateEnabled=T MKShowsBuildings=T MKShowsTraffic=T MKShowsCompass=T MKShowsScaleKey=F MKShowsPointsOfInterest=T MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKImageryMapConfiguration(MKMapConfigurationElevationStyle=0 MKMapConfigurationShowsTraffic=F MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil) MKPitchButtonVisibility=1 MKShowsUserTrackingButton=F) 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1")] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=@"map" UISource=&4 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&2 UIDestination=&1)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&1 UIAccessibilityLabel=@"An atlas")] UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file dra-vc-aaa-view-dra-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=SCNView(UIBounds=(0 0 170 90) UICenter=(105 105) UIBackgroundColor=&5=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil loops=F playing=T autoenablesDefaultLighting=T jitteringEnabled=T temporalAntialiasingEnabled=F allowsCameraControl=T backgroundColor=&5 ibSceneName=nil ibWantsMultisampling=T ibPreferredRenderingAPI=0) =
+&6=SCNView(UIBounds=(0 0 170 90) UICenter=(285 105) UIBackgroundColor=&7=UIColor|NSColor(UISystemColorName=@"whiteColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil loops=T playing=F autoenablesDefaultLighting=F jitteringEnabled=F temporalAntialiasingEnabled=F allowsCameraControl=F backgroundColor=nil ibSceneName=nil ibWantsMultisampling=F ibPreferredRenderingAPI=0) =
+&8=SKView(UIBounds=(0 0 170 90) UICenter=(105 205) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil _version=1 _frame=(20 160 170 90) _info=NSMutableDictionary(NSInlinedValue=T) _scene=nil _preferredFramesPerSecond=30 _paused=T _asynchronous=F _allowsTransparency=T _ignoresSiblingOrder=T _shouldCullNonVisibleNodes=F) =
+&9=SKView(UIBounds=(0 0 170 90) UICenter=(285 205) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil _version=1 _frame=(200 160 170 90) _info=NSMutableDictionary(NSInlinedValue=T) _scene=nil _preferredFramesPerSecond=60 _paused=F _asynchronous=T _allowsTransparency=F _ignoresSiblingOrder=F _shouldCullNonVisibleNodes=T) =
+&10=MTKView(UIBounds=(0 0 170 90) UICenter=(105 305) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MTKViewNumberColorPixelFormatsCoderKey=1 MTKViewColorPixelFormatArrayCoderKey=")\u0002\u0000\u0000\u0000\u0000\u0000\u0000" MTKViewDrawableAttachmentIndexCoderKey=0 MTKViewColorPixelFormatCoderKey=553 MTKViewDepthStencilPixelFormatCoderKey=260 MTKViewSampleCountCoderKey=4 MTKViewClearColorCoderKey=NSData(NS.bytes=x000000000000f03f000000c08799dd3f000000c0f018c33f000000000000e83f) MTKViewClearDepthCoderKey=0.5f MTKViewClearStencilCoderKey=3 MTKViewPreferredFramesPerSecondCoderKey=30 MTKViewEnableSetNeedsDisplayCoderKey=T MTKViewPausedCoderKey=T MTKViewFramebufferOnlyCoderKey=T MTKViewPresentsWithTransactionCoderKey=F MTKViewAutoResizeDrawableCoderKey=F) =
+&11=MTKView(UIBounds=(0 0 170 90) UICenter=(285 305) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MTKViewNumberColorPixelFormatsCoderKey=1 MTKViewColorPixelFormatArrayCoderKey="P\u0000\u0000\u0000\u0000\u0000\u0000\u0000" MTKViewDrawableAttachmentIndexCoderKey=0 MTKViewColorPixelFormatCoderKey=80 MTKViewDepthStencilPixelFormatCoderKey=0 MTKViewSampleCountCoderKey=1 MTKViewClearColorCoderKey=NSData(NS.bytes=x000000809999d93f000000809999d93f000000809999d93f000000000000f03f) MTKViewClearDepthCoderKey=1f MTKViewClearStencilCoderKey=4294967295 MTKViewPreferredFramesPerSecondCoderKey=60 MTKViewEnableSetNeedsDisplayCoderKey=F MTKViewPausedCoderKey=F MTKViewFramebufferOnlyCoderKey=T MTKViewPresentsWithTransactionCoderKey=F MTKViewAutoResizeDrawableCoderKey=T) =
+&12=GLKView(UIBounds=(0 0 170 90) UICenter=(105 405) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil GLKViewDrawableColorFormatCoderKey=2 GLKViewDrawableDepthFormatCoderKey=2 GLKViewDrawableStencilFormatCoderKey=1 GLKViewDrawableMultisampleCoderKey=1 GLKViewEnableSetNeedsDisplayCoderKey=F) =
+&13=GLKView(UIBounds=(0 0 170 90) UICenter=(285 405) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil GLKViewDrawableColorFormatCoderKey=0 GLKViewDrawableDepthFormatCoderKey=0 GLKViewDrawableStencilFormatCoderKey=0 GLKViewDrawableMultisampleCoderKey=0 GLKViewEnableSetNeedsDisplayCoderKey=T) =
+&14=ARSCNView(UIBounds=(0 0 170 90) UICenter=(105 505) UIBackgroundColor=&7 UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil loops=T playing=F autoenablesDefaultLighting=T jitteringEnabled=F temporalAntialiasingEnabled=F allowsCameraControl=F backgroundColor=nil ibSceneName=nil ibWantsMultisampling=F ibPreferredRenderingAPI=0) =
+&15=ARSKView(UIBounds=(0 0 170 90) UICenter=(285 505) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil _version=1 _frame=(200 460 170 90) _info=NSMutableDictionary(NSInlinedValue=T) _scene=nil _preferredFramesPerSecond=60 _paused=F _asynchronous=T _allowsTransparency=F _ignoresSiblingOrder=F _shouldCullNonVisibleNodes=T)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &6 &8 &9 &10 &11 &12 &13 &14 &15] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&16=[] UINibAccessibilityConfigurationsKey=&16 UINibTraitStorageListsKey=&16 UINibKeyValuePairsKey=&16 IBUINibLNEVersionKey=1)
+== file map-vc-aaa-view-map-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=MKMapView(UIBounds=(0 0 170 90) UICenter=(105 105) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewLayoutMargins=(0 0 0 0) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=0 MKZoomEnabled=T MKScrollEnabled=T MKShowsUserLocation=F MKPitchEnabled=T MKRotateEnabled=T MKShowsBuildings=T MKShowsTraffic=F MKShowsCompass=T MKShowsScaleKey=F MKShowsPointsOfInterest=T MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKStandardMapConfiguration(MKMapConfigurationElevationStyle=0 MKMapConfigurationShowsTraffic=F MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil MKStandardMapConfigurationEmphasisStyle=0) MKPitchButtonVisibility=1 MKShowsUserTrackingButton=F) =
+&5=MKMapView(UIBounds=(0 0 170 90) UICenter=(285 105) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewLayoutMargins=(0 0 0 0) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=4 MKZoomEnabled=T MKScrollEnabled=T MKShowsUserLocation=F MKPitchEnabled=T MKRotateEnabled=T MKShowsBuildings=T MKShowsTraffic=T MKShowsCompass=T MKShowsScaleKey=F MKShowsPointsOfInterest=T MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKHybridMapConfiguration(MKMapConfigurationElevationStyle=1 MKMapConfigurationShowsTraffic=T MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil) MKPitchButtonVisibility=1 MKShowsUserTrackingButton=F) =
+&6=MKMapView(UIBounds=(0 0 170 90) UICenter=(105 205) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewLayoutMargins=(0 0 0 0) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=5 MKZoomEnabled=T MKScrollEnabled=T MKShowsUserLocation=F MKPitchEnabled=T MKRotateEnabled=T MKShowsBuildings=T MKShowsTraffic=F MKShowsCompass=T MKShowsScaleKey=F MKShowsPointsOfInterest=T MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKStandardMapConfiguration(MKMapConfigurationElevationStyle=0 MKMapConfigurationShowsTraffic=F MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil MKStandardMapConfigurationEmphasisStyle=1) MKPitchButtonVisibility=1 MKShowsUserTrackingButton=F) =
+&7=MKMapView(UIBounds=(0 0 170 90) UICenter=(285 205) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewLayoutMargins=(0 0 0 0) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=5 MKZoomEnabled=F MKScrollEnabled=F MKShowsUserLocation=F MKPitchEnabled=F MKRotateEnabled=F MKShowsBuildings=T MKShowsTraffic=T MKShowsCompass=F MKShowsScaleKey=T MKShowsPointsOfInterest=F MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKStandardMapConfiguration(MKMapConfigurationElevationStyle=1 MKMapConfigurationShowsTraffic=T MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil MKStandardMapConfigurationEmphasisStyle=1) MKPitchButtonVisibility=2 MKShowsUserTrackingButton=T) =
+&8=MKMapView(UIBounds=(0 0 170 90) UICenter=(105 305) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewLayoutMargins=(0 0 0 0) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=3 MKZoomEnabled=T MKScrollEnabled=T MKShowsUserLocation=F MKPitchEnabled=T MKRotateEnabled=T MKShowsBuildings=T MKShowsTraffic=F MKShowsCompass=T MKShowsScaleKey=F MKShowsPointsOfInterest=T MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKImageryMapConfiguration(MKMapConfigurationElevationStyle=1 MKMapConfigurationShowsTraffic=F MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil) MKPitchButtonVisibility=0 MKShowsUserTrackingButton=F) =
+&9=MKMapView(UIBounds=(0 0 170 90) UICenter=(285 305) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewLayoutMargins=(1 2 3 4) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil MKDelegate=nil MKMapType=2 MKZoomEnabled=T MKScrollEnabled=T MKShowsUserLocation=F MKPitchEnabled=T MKRotateEnabled=T MKShowsBuildings=T MKShowsTraffic=T MKShowsCompass=T MKShowsScaleKey=F MKShowsPointsOfInterest=T MKPointOfInterestFilter=nil MKPreferredConfiguration=
+MKHybridMapConfiguration(MKMapConfigurationElevationStyle=0 MKMapConfigurationShowsTraffic=T MKMapConfigurationShowsHiking=F MKMapConfigurationShowsTopographicFeatures=F MKMapConfigurationPointOfInterestFilter=nil) MKPitchButtonVisibility=1 MKShowsUserTrackingButton=F)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &5 &6 &7 &8 &9] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&10=[] UINibAccessibilityConfigurationsKey=&10 UINibTraitStorageListsKey=&10 UINibKeyValuePairsKey=&10 IBUINibLNEVersionKey=1)
+== file nam-vc-aaa-view-nam-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=SCNView(UIBounds=(0 0 170 90) UICenter=(105 105) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"whiteColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil loops=T playing=F autoenablesDefaultLighting=F jitteringEnabled=F temporalAntialiasingEnabled=F allowsCameraControl=F backgroundColor=nil ibSceneName=@"Game.scn" ibWantsMultisampling=F ibPreferredRenderingAPI=0) =
+&5=SKView(UIBounds=(0 0 170 90) UICenter=(105 205) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil _version=1 _frame=(20 160 170 90) _info=NSMutableDictionary(NSInlinedValue=T =@"_ib_SceneName" =@"Game") _scene=nil _preferredFramesPerSecond=60 _paused=F _asynchronous=T _allowsTransparency=F _ignoresSiblingOrder=F _shouldCullNonVisibleNodes=T)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file old-vc-aaa-view-old-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIWebView(UIBounds=(0 0 350 150) UICenter=(195 155) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDelegate=nil UIDataDetectorTypes=1) =
+&6=UIWebView(UIBounds=(0 0 350 150) UICenter=(195 325) UIBackgroundColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDelegate=nil UIScalesPageToFit=T UIDataDetectorTypes=14) =
+&7=UIWebView(UIBounds=(0 0 350 150) UICenter=(195 495) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDelegate=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &6 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&5 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&8=[] UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== file web-vc-aaa-view-web-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=WKWebView(UIBounds=(0 0 350 150) UICenter=(195 155) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil configuration=
+WKWebViewConfiguration(processPool=
+WKProcessPool() preferences=
+WKPreferences(minimumFontSize=0d javaScriptCanOpenWindowsAutomatically=F javaScriptEnabled=T textInteractionEnabled=T shouldPrintBackgrounds=F) userContentController=
+WKUserContentController() websiteDataStore=
+WKWebsiteDataStore(isDefaultDataStore=T) suppressesIncrementalRendering=F applicationNameForUserAgent=&6=@"" allowsAirPlayForMediaPlayback=T drawsBackground=T dataDetectorTypes=127 allowsInlineMediaPlayback=F allowsInlineMediaPlaybackAfterFullscreen=F mediaTypesRequiringUserActionForPlayback=F selectionGranularity=0 allowsPictureInPictureMediaPlayback=T ignoresViewportScaleLimits=F dragLiftDelay=0 textInteractionGesturesEnabled=T longPressActionsEnabled=T systemPreviewEnabled=F shouldDecidePolicyBeforeLoadingQuickLookPreview=T scrollToTextFragmentMarkingEnabled=T multiRepresentationHEICInsertionEnabled=F scrollToTextFragmentIndicatorEnabled=T) allowsBackForwardNavigationGestures=F customUserAgent=&6 allowsLinkPreview=T findInteractionEnabled=F) =
+&7=WKWebView(UIBounds=(0 0 350 150) UICenter=(195 325) UIBackgroundColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil configuration=
+WKWebViewConfiguration(processPool=
+WKProcessPool() preferences=
+WKPreferences(minimumFontSize=14d javaScriptCanOpenWindowsAutomatically=T javaScriptEnabled=F textInteractionEnabled=T shouldPrintBackgrounds=F) userContentController=
+WKUserContentController() websiteDataStore=
+WKWebsiteDataStore(isDefaultDataStore=T) suppressesIncrementalRendering=T applicationNameForUserAgent=@"Sample" allowsAirPlayForMediaPlayback=F drawsBackground=T dataDetectorTypes=37 allowsInlineMediaPlayback=T allowsInlineMediaPlaybackAfterFullscreen=F mediaTypesRequiringUserActionForPlayback=T selectionGranularity=1 allowsPictureInPictureMediaPlayback=F ignoresViewportScaleLimits=T dragLiftDelay=0 textInteractionGesturesEnabled=T longPressActionsEnabled=T systemPreviewEnabled=F shouldDecidePolicyBeforeLoadingQuickLookPreview=T scrollToTextFragmentMarkingEnabled=T multiRepresentationHEICInsertionEnabled=F scrollToTextFragmentIndicatorEnabled=T) allowsBackForwardNavigationGestures=T customUserAgent=@"Agent" allowsLinkPreview=F findInteractionEnabled=T)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&6 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"navigationDelegate" UISource=&5 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&8=[] UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Atlas.nib
+== same 17.0 - Drawing.nib
+== same 17.0 - Info.plist
+== same 17.0 - Maps.nib
+== same 17.0 - Named.nib
+== same 17.0 - OldWeb.nib
+== same 17.0 - Web.nib
+== same 17.0 - atl-vc-aaa-view-atl-m1-aaa.nib
+== same 17.0 - dra-vc-aaa-view-dra-vw-aaa.nib
+== same 17.0 - map-vc-aaa-view-map-vw-aaa.nib
+== same 17.0 - nam-vc-aaa-view-nam-vw-aaa.nib
+== same 17.0 - old-vc-aaa-view-old-vw-aaa.nib
+== same 17.0 - web-vc-aaa-view-web-vw-aaa.nib
+== made 17.0 Base.lproj SceneApp
+== same 17.0 - Atlas.nib
+== same 17.0 - Drawing.nib
+== same 17.0 - Info.plist
+== same 17.0 - Maps.nib
+== same 17.0 - Named.nib
+== same 17.0 - OldWeb.nib
+== same 17.0 - Web.nib
+== same 17.0 - atl-vc-aaa-view-atl-m1-aaa.nib
+== same 17.0 - dra-vc-aaa-view-dra-vw-aaa.nib
+== same 17.0 - map-vc-aaa-view-map-vw-aaa.nib
+== same 17.0 - nam-vc-aaa-view-nam-vw-aaa.nib
+== same 17.0 - old-vc-aaa-view-old-vw-aaa.nib
+== same 17.0 - web-vc-aaa-view-web-vw-aaa.nib

@@ -1,0 +1,28 @@
+== made 17.0 - -
+== file FLD-VC-view-FLD-VC-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UITextField(UIBounds=(0 0 353 34) UICenter=(196.5 107) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=1 UIFont=&5=UIFont|NSFont(UIFontName=&6=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=14d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=14d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=14d) UIPlaceholder=@"Name" UITextAlignment=4 UITextColor=&7=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIBorderStyle=3 UIAdjustsFontSizeToFit=T UIMinimumFontSize=17f UIClearButtonMode=1 UIClearButtonOffset=(3 1) UIAutocapitalizationType=1 UIAutocorrectionType=1 UISpellCheckingType=1 UIReturnKeyType=4 UITextContentType=@"name" UIDisableTextColorUpdateOnTraitCollectionChange=T UIRoundedRectBackgroundCornerRadius=0d) =
+&8=UITextField(UIBounds=(0 0 353 34) UICenter=(196.5 157) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=1 UIFont=&5 UITextAlignment=1 UIText=@"you@example.com" UITextColor=&7 UIBorderStyle=1 UIClearsOnBeginEditing=T UIClearButtonOffset=(3 1) UIKeyboardAppearance=1 UIKeyboardType=7 UIReturnKeyType=9 UIEnablesReturnKeyAutomatically=T UIDisableTextColorUpdateOnTraitCollectionChange=T) =
+&9=UITextField(UIBounds=(0 0 353 34) UICenter=(196.5 207) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentVerticalAlignment=1 UIContentVerticalAlignment2=1 UIContentHorizontalAlignment=5 UIFont=&5 UIPlaceholder=@"Password" UITextAlignment=2 UITextColor=&7 UIBorderStyle=2 UIAdjustsFontSizeToFit=T UIMinimumFontSize=9f UIClearButtonOffset=(3 1) UIAutocorrectionType=1 UIReturnKeyType=1 UISecureTextEntry=T UITextContentType=@"password" UITextSmartInsertDeleteType=1 UITextSmartQuotesType=2 UITextSmartDashesType=1 UITextInlinePredictionType=1 UIDisableTextColorUpdateOnTraitCollectionChange=T) =
+&10=UITextField(UIBounds=(0 0 353 34) UICenter=(196.5 257) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIContentVerticalAlignment=2 UIContentVerticalAlignment2=2 UIFont=&5 UITextAlignment=0 UIText=@"Plain" UITextColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0f UIBlue=0f UIAlpha=1f NSRGB="1 0 0" NSColorSpace=2) UIAdjustsFontSizeToFit=T UIClearButtonMode=3 UIClearButtonOffset=(3 1) UIAutocorrectionType=1 UIKeyboardAppearance=1 UIKeyboardType=8 UISecureTextEntry=T UITextInlinePredictionType=1 UIDisableTextColorUpdateOnTraitCollectionChange=T)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &8 &9 &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&11=[] UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "UIViewController-FLD-VC",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "UIViewController-FLD-VC": "UIViewController-FLD-VC"
+ }
+}
+== file UIViewController-FLD-VC.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"FLD-VC-view-FLD-VC-V" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)

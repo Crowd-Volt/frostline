@@ -1,0 +1,41 @@
+== made 17.0 - -
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Old",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "Old": "Old"
+ }
+}
+== file Old-C-view-VE-V.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIButton(UIBounds=(0 0 120 35) UICenter=(70 17.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&5=NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"System")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&6=UIFont|NSFont(UIFontName=&7=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&8=@"NSCTFontUIUsageAttribute" &9=@"CTFontRegularUsage" &10=@"NSFontSizeAttribute" NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&7 NSSize=15d) UIButtonConfiguration=nil) =
+&11=UIButton(UIBounds=(0 0 120 35) UICenter=(70 62.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&5 =
+UIButtonContent(UITitle=@"Custom")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIFont=&12=UIFont|NSFont(UIFontName=&7 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&8 &9 &10 NSNumber(NS.dblval=18d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=18d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&7 NSSize=18d) UIButtonConfiguration=nil) =
+&13=UIButton(UIBounds=(0 0 120 35) UICenter=(70 107.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&5 =
+UIButtonContent(UITitle=@"Rounded") =NSNumber(NS.intval=1) =
+UIButtonContent(UITitle=@"Pressed" UITitleColor=&14=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.25f UIGreen=0.5f UIBlue=0.75f UIAlpha=1f NSRGB="0.25 0.5 0.75" NSColorSpace=2))) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&6 UIButtonConfiguration=nil) =
+&15=UIButton(UIBounds=(0 0 120 35) UICenter=(70 152.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&6 UIButtonConfiguration=nil) =
+&16=UIButton(UIBounds=(0 0 120 35) UICenter=(70 197.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&5 =
+UIButtonContent(UITitle=@"Sized" UIShadowColor=&14)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&7 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&8 &9 &10 NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&7 NSSize=17d) UIButtonConfiguration=nil) =
+&17=UIButton(UIBounds=(0 0 120 35) UICenter=(70 242.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&5 =
+UIButtonContent(UITitle=@"No type")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIFont=&12 UIButtonConfiguration=nil) =
+&18=UITextField(UIBounds=(0 0 200 34) UICenter=(110 317) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UITextAlignment=0 UIAdjustsFontSizeToFit=T UIAllowsEditingTextAttributes=T UIMinimumFontSize=17f UIClearButtonOffset=(3 1) UIDisableTextColorUpdateOnTraitCollectionChange=T) =
+&19=UITextField(UIBounds=(0 0 200 34) UICenter=(110 367) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UITextAlignment=0 UIAttributedText=NSAttributedString(NSString=@"Kept" NSAttributes={@"NSShadow" NSShadow(NSShadowVert=1d NSShadowColor=nil)}) UIText=
+NSMutableString(NS.bytes="Kept") UIAdjustsFontSizeToFit=T UIAllowsEditingTextAttributes=T UIMinimumFontSize=17f UIClearButtonOffset=(3 1) UIDisableTextColorUpdateOnTraitCollectionChange=F) =
+&20=UISwitch(UIBounds=(0 0 51 31) UICenter=(36 415.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &11 &13 &15 &16 &17 &18 &19 &20] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&21=[] UINibAccessibilityConfigurationsKey=&21 UINibTraitStorageListsKey=&21 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&20 UIValue=NSValue(NS.special=3 NS.rectval=@"{{10.5, 400}, {51, 31}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== file Old.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"Old-C-view-VE-V" UIStoryboardIdentifier=@"Old" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)

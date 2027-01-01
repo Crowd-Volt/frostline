@@ -1,0 +1,287 @@
+== made 17.0 - -
+== file Dates.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"dat-vc-aaa-view-dat-vw-aaa" UIStoryboardIdentifier=@"Dates" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Segments",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "Dates": "Dates",
+  "Pickers": "Pickers",
+  "Plain": "Plain",
+  "Refresh": "Refresh",
+  "Segments": "Segments"
+ }
+}
+== file Pickers.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"pic-vc-aaa-view-pic-vw-aaa" UIStoryboardIdentifier=@"Pickers" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Plain.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"pla-vc-aaa-view-pla-tv-aaa" UIStoryboardIdentifier=@"Plain" UIClassName=&5=@"UITableViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Refresh.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"ref-vc-aaa-view-ref-tv-aaa" UIStoryboardIdentifier=@"Refresh" UIClassName=&5=@"UITableViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Segments.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"seg-vc-aaa-view-seg-vw-aaa" UIStoryboardIdentifier=@"Segments" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file dat-vc-aaa-view-dat-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIDatePicker(UIBounds=(0 0 320 120) UICenter=(180 120) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=5 UIPickerStyle=2 UIDatePickerMode=1 UIMinimumDate=NSDate(NS.time=-31536000d) UIMaximumDate=NSDate(NS.time=820454400.5d) UIMinuteInterval=0) =
+&6=UIDatePicker(UIBounds=(0 0 320 120) UICenter=(180 250) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDate=&7=NSDate(NS.time=757382400d) UIDatePickerUseCurrentDateDuringDecoding=F) =
+&8=UIDatePicker(UIBounds=(0 0 320 216) UICenter=(180 428) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPickerStyle=1 UIDatePickerMode=0 UILocale=&9=NSLocale(NS.identifier=@"nl_NL") UIDate=NSDate(NS.time=757384200d) UIMinuteInterval=15 UIDatePickerUseCurrentDateDuringDecoding=F) =
+&10=UIDatePicker(UIBounds=(0 0 320 216) UICenter=(180 558) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPickerStyle=1 UIDatePickerMode=3 UICountDownDuration=3e+02f UIMinuteInterval=5 UIDatePickerUseCurrentDateDuringDecoding=F) =
+&11=UIDatePicker(UIBounds=(0 0 320 120) UICenter=(180 640) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIPickerStyle=3 UIDate=NSDate(NS.time=700000000.25d) UIMinuteInterval=0 UIDatePickerUseCurrentDateDuringDecoding=F) =
+&12=UIDatePicker(UIBounds=(0 0 320 120) UICenter=(180 770) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=5 UIToolTip=@"The day" UIPickerStyle=2 UILocale=&9 UIDate=&7 UIDatePickerUseCurrentDateDuringDecoding=F)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &6 &8 &10 &11 &12] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"pick:" UISource=&5 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== file pic-vc-aaa-view-pic-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIPickerView(UIBounds=(0 0 350 160) UICenter=(195 140) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIAllowSelectingCells=T) =
+&6=UIPickerView(UIBounds=(0 0 350 100) UICenter=(195 280) UIBackgroundColor=&7=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{251, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIAllowSelectingCells=T) =
+&8=UIColorWell(UIBounds=(0 0 44 44) UICenter=(42 372) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIColorWellColor=nil UIColorWellSupportsAlpha=T UIColorWellTitle=nil) =
+&9=UIColorWell(UIBounds=(0 0 44 44) UICenter=(102 372) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIColorWellColor=&7 UIColorWellSupportsAlpha=F UIColorWellTitle=@"Pick one") =
+&10=UIColorWell(UIBounds=(0 0 44 44) UICenter=(162 372) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIColorWellColor=UIColor|NSColor(UISystemColorName=@"systemTealColor" UIColorComponentCount=4 UIRed=0f UIGreen=0.7647059f UIGreen-Double=0.7647058824d UIBlue=0.8156863f UIBlue-Double=0.8156862745d UIAlpha=1f NSRGB="0 0.765 0.816" NSColorSpace=2) UIColorWellSupportsAlpha=T UIColorWellTitle=@"Twolines") =
+&11=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(60 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=0 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&12=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(150 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=1 UIPasteControlConfigurationCornerStyle=-2 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&13=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(240 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=2 UIPasteControlConfigurationCornerStyle=4 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&14=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(330 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=-1 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&15=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(60 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=0 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&16=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(150 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=1 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&17=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(240 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=2 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&18=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(330 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=3 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&19=UIScrollView(UIBounds=(0 0 350 100) UICenter=(195 570) UISubviews=NSMutableArray(NSInlinedValue=T =
+&20=UIRefreshControl(UIBounds=(0 0 1000 1000) UICenter=(500 500) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIRefreshControlStyle=2)) UIDeepDrawRect=T UIOpaque=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIScrollViewContentInsetAdjustmentBehavior=0)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &6 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &18 &19 &20] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"dataSource" UISource=&5 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&5 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"colour:" UISource=&8 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&21=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&5 UIAccessibilityHint=@"Turn it" UIAccessibilityLabel=@"Rows")] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&4 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&9 UIKeyPath=@"selectedColor" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=UIColor|NSColor(UIColorComponentCount=4 UIRed=0f UIGreen=0.5f UIBlue=1f UIAlpha=1f NSRGB="0 0.5 1" NSColorSpace=2)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection() UIValue=&7)))] UIDescendants=NSSet(NS.object.0=&9))] UINibKeyValuePairsKey=&21 IBUINibLNEVersionKey=1)
+== file pla-vc-aaa-view-pla-tv-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UITableView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 393 60) UICenter=(196.5 192) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIDatePicker(UIBounds=(0 0 320 216) UICenter=(160 108) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPickerStyle=1 UIDate=NSDate(NS.time=757382400d) UIDatePickerUseCurrentDateDuringDecoding=F)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIRefreshControl=
+&7=UIRefreshControl(UIBounds=(0 0 1000 1000) UICenter=(500 500) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIRefreshControlStyle=2 UIAttributedTitle=NSAttributedString(NSString=@"Pull more" NSAttributes=NSMutableArray(NSInlinedValue=T ={&8=@"NSColor" UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) &9=@"NSParagraphStyle" &10=NSParagraphStyle(NSAlignment=2 NSTabStops=nil)} ={&8 UIColor|NSColor(UIColorComponentCount=4 UIRed=0f UIGreen=0.5f UIBlue=1f UIAlpha=1f NSRGB="0 0.5 1" NSColorSpace=2) &9 &10}) NSAttributeInfo=NSMutableData(NS.bytes="\u0004\u0000\u0005\u0001"))) UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=0 UIStyle=0 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=-1f UISectionHeaderHeight=-1f UISectionFooterHeight=-1f UIEstimatedRowHeight=-1f UIEstimatedSectionHeaderHeight=-1f UIEstimatedSectionFooterHeight=-1f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UITableHeaderView=&6 UITableFooterView=&5 UISeparatorInsetReference=0)] UINibObjectsKey=[&1 &2 &3 &4 &7 &5 &6] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"parts" UISource=&3 UIDestination=NSMutableArray(NSInlinedValue=T =&6 =&5 =&7) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=F) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&11=[] UINibAccessibilityConfigurationsKey=&11 UINibTraitStorageListsKey=&11 UINibKeyValuePairsKey=&11 IBUINibLNEVersionKey=1)
+== file ref-vc-aaa-view-ref-tv-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UITableView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 393 60) UICenter=(196.5 97) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIView(UIBounds=(0 0 393 50) UICenter=(196.5 25) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemGroupedBackgroundColor" UIColorComponentCount=4 UIRed=0.9490196f UIRed-Double=0.9490196078d UIGreen=0.9490196f UIGreen-Double=0.9490196078d UIBlue=0.96862745f UIBlue-Double=0.968627451d UIAlpha=1f NSRGB="0.949 0.949 0.969" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIRefreshControl=
+&7=UIRefreshControl(UIBounds=(0 0 1000 1000) UICenter=(500 500) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIRefreshControlStyle=2 UITintColor=&8=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIAttributedTitle=NSAttributedString(NSString=@"Pull" NSAttributes={@"NSColor" &8})) UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=1 UIStyle=1 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=-1f UISectionHeaderHeight=-1f UISectionFooterHeight=-1f UIEstimatedRowHeight=-1f UIEstimatedSectionHeaderHeight=-1f UIEstimatedSectionFooterHeight=-1f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UITableHeaderView=&6 UITableFooterView=&5 UISeparatorInsetReference=0)] UINibObjectsKey=[&1 &2 &3 &4 &7 &5 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"footer" UISource=&3 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"refresher" UISource=&3 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"refresh:" UISource=&7 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&9=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&7 UIAccessibilityLabel=@"Refresh")] UINibTraitStorageListsKey=&9 UINibKeyValuePairsKey=&9 IBUINibLNEVersionKey=1)
+== file seg-vc-aaa-view-seg-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 96) UISubviews=NSMutableArray(NSInlinedValue=T =
+&6=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=&7=@"Second" UISegmentStyle=5 UISegmentPosition=3) =
+&8=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=&9=@"First" UISegmentStyle=5)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentVerticalAlignment=1 UIContentVerticalAlignment2=1 UIContentHorizontalAlignment=1 UIPointerInteractionEnabled=T UIToolTip=@"The first" UISegments=NSMutableArray(NSInlinedValue=T =&8 =&6) UISelectedSegmentIndex=0) =
+&11=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 146) UISubviews=NSMutableArray(NSInlinedValue=T =
+&12=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"A" UISegmentStyle=5) =
+&13=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"B" UISegmentStyle=5 UISegmentPosition=3) =
+&14=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"D" UISegmentStyle=5 UISegmentPosition=1) =
+&15=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"C" UISegmentStyle=5 UISegmentPosition=1)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&12 =&13 =&15 =&14) UISelectedSegmentIndex=2) =
+&16=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 196) UISubviews=NSMutableArray(NSInlinedValue=T =
+&17=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"Only" UISegmentStyle=5)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UIMomentary=T UISegments=NSMutableArray(NSInlinedValue=T =&17) UISelectedSegmentIndex=-1 UISpringLoaded=T) =
+&18=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 246) UISubviews=NSMutableArray(NSInlinedValue=T =
+&19=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=
+UIImageNibPlaceholder(UIImageWidth=0f UIImageHeight=0f UIResourceName=&20=@"star" UISystemSymbolResourceName=&20 UISymbolImageConfiguration=
+UIImageSymbolConfiguration(UISymbolScale=3) UIResourceCatalogName=nil) UISegmentStyle=5) =
+&21=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"Off" UISegmentStyle=5 UISegmentPosition=1) =
+&22=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"Moved" UISegmentWidth=60.5f UISegmentContentOffset=(3 -4) UISegmentStyle=5 UISegmentPosition=1) =
+&23=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"Wide" UISegmentWidth=1.2e+02f UISegmentStyle=5 UISegmentPosition=3)) UIBackgroundColor=&24=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UISegmentedControlTintColor=&25=UIColor|NSColor(UIColorComponentCount=4 UIRed=0f UIGreen=0.5f UIBlue=1f UIAlpha=1f NSRGB="0 0.5 1" NSColorSpace=2) UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&19 =&23 =&21 =&22) UIUseProportionalWidthSegments=T UISelectedSegmentIndex=1 UISegmentedControlSelectedSegmentTintColor=&24) =
+&26=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 296) UISubviews=NSMutableArray(NSInlinedValue=T =
+&27=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=&9 UISegmentStyle=5) =
+&28=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=&7 UISegmentStyle=5 UISegmentPosition=3)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIAlpha=0.5f UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&27 =&28) UISelectedSegmentIndex=-1) =
+&29=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 346) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{251, 751}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T) UISelectedSegmentIndex=-1) =
+&30=UIClassSwapper(UIBounds=(0 0 350 32) UICenter=(195 396) UISubviews=NSMutableArray(NSInlinedValue=T =
+&31=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=&7 UISegmentStyle=5 UISegmentPosition=3) =
+&32=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=&9 UISegmentStyle=5)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&32 =&31) UISelectedSegmentIndex=0 UISegmentedControlSelectedSegmentTintColor=&24 UIClassName=@"SampleSegments" UIOriginalClassName=@"UISegmentedControl")) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &11 &16 &18 &26 &29 &30] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"pages" UISource=&3 UIDestination=&30) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"pick:" UISource=&5 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&33=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&30 UIAccessibilityLabel=@"Pages")] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&4 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&30 UIKeyPath=@"hidden" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1) UIValue=NSNumber(NS.intval=1)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+&34=UITraitCollection() UIValue=NSNumber(NS.intval=0)))) 
+_UIAttributeTraitStorage(UIObject=&30 UIKeyPath=@"selectedSegmentTintColor" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1) UIValue=&25) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&34 UIValue=&24)))] UIDescendants=NSSet(NS.object.0=&30))] UINibKeyValuePairsKey=&33 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Dates.nib
+== same 17.0 - Info.plist
+== same 17.0 - Pickers.nib
+== same 17.0 - Plain.nib
+== same 17.0 - Refresh.nib
+== same 17.0 - Segments.nib
+== same 17.0 - dat-vc-aaa-view-dat-vw-aaa.nib
+== same 17.0 - pic-vc-aaa-view-pic-vw-aaa.nib
+== same 17.0 - pla-vc-aaa-view-pla-tv-aaa.nib
+== same 17.0 - ref-vc-aaa-view-ref-tv-aaa.nib
+== same 17.0 - seg-vc-aaa-view-seg-vw-aaa.nib
+== made 17.0 Base.lproj SceneApp
+== same 17.0 - Dates.nib
+== same 17.0 - Info.plist
+== same 17.0 - Pickers.nib
+== same 17.0 - Plain.nib
+== same 17.0 - Refresh.nib
+== same 17.0 - Segments.nib
+== same 17.0 - dat-vc-aaa-view-dat-vw-aaa.nib
+== file pic-vc-aaa-view-pic-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIPickerView(UIBounds=(0 0 350 160) UICenter=(195 140) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIAllowSelectingCells=T) =
+&6=UIPickerView(UIBounds=(0 0 350 100) UICenter=(195 280) UIBackgroundColor=&7=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{251, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIAllowSelectingCells=T) =
+&8=UIColorWell(UIBounds=(0 0 44 44) UICenter=(42 372) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIColorWellColor=nil UIColorWellSupportsAlpha=T UIColorWellTitle=nil) =
+&9=UIColorWell(UIBounds=(0 0 44 44) UICenter=(102 372) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIColorWellColor=&7 UIColorWellSupportsAlpha=F UIColorWellTitle=@"Pick one") =
+&10=UIColorWell(UIBounds=(0 0 44 44) UICenter=(162 372) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIColorWellColor=UIColor|NSColor(UISystemColorName=@"systemTealColor" UIColorComponentCount=4 UIRed=0f UIGreen=0.7647059f UIGreen-Double=0.7647058824d UIBlue=0.8156863f UIBlue-Double=0.8156862745d UIAlpha=1f NSRGB="0 0.765 0.816" NSColorSpace=2) UIColorWellSupportsAlpha=T UIColorWellTitle=@"Twolines") =
+&11=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(60 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=0 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&12=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(150 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=1 UIPasteControlConfigurationCornerStyle=-2 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&13=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(240 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=2 UIPasteControlConfigurationCornerStyle=4 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&14=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(330 430) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=-1 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&15=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(60 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=0 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&16=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(150 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=1 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&17=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(240 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=2 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&18=UIPasteControl(UIBounds=(0 0 80 40) UICenter=(330 480) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPasteControlConfiguration=
+_UIImmutablePasteControlConfiguration(UIPasteControlConfigurationDisplayMode=0 UIPasteControlConfigurationCornerStyle=3 UIPasteControlConfigurationBaseBackgroundColor=nil UIPasteControlConfigurationBaseForegroundColor=nil UIPasteControlConfigurationImagePlacement=2 UIPasteControlConfigurationCornerRadius=0f) UIPasteControlTarget=nil) =
+&19=UIScrollView(UIBounds=(0 0 350 100) UICenter=(195 570) UISubviews=NSMutableArray(NSInlinedValue=T =
+&20=UIRefreshControl(UIBounds=(0 0 1000 1000) UICenter=(500 500) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIRefreshControlStyle=2)) UIDeepDrawRect=T UIOpaque=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIScrollViewContentInsetAdjustmentBehavior=0)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &6 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &18 &19 &20] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"dataSource" UISource=&5 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&5 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"colour:" UISource=&8 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&21=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&5 UIAccessibilityHint=NSLocalizableString(NS.bytes="Turn it" NSKey=@"pic-p1-aaa.accessibilityHint" NSDev=@"Turn it") UIAccessibilityLabel=NSLocalizableString(NS.bytes="Rows" NSKey=@"pic-p1-aaa.accessibilityLabel" NSDev=@"Rows"))] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&4 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&9 UIKeyPath=@"selectedColor" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=UIColor|NSColor(UIColorComponentCount=4 UIRed=0f UIGreen=0.5f UIBlue=1f UIAlpha=1f NSRGB="0 0.5 1" NSColorSpace=2)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection() UIValue=&7)))] UIDescendants=NSSet(NS.object.0=&9))] UINibKeyValuePairsKey=&21 IBUINibLNEVersionKey=1)
+== same 17.0 - pla-vc-aaa-view-pla-tv-aaa.nib
+== same 17.0 - ref-vc-aaa-view-ref-tv-aaa.nib
+== file seg-vc-aaa-view-seg-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 96) UISubviews=NSMutableArray(NSInlinedValue=T =
+&6=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Second" NSKey=@"seg-s0-aaa.segmentTitles[1]" NSDev=&7=@"Second") UISegmentStyle=5 UISegmentPosition=3) =
+&8=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="First" NSKey=@"seg-s0-aaa.segmentTitles[0]" NSDev=&9=@"First") UISegmentStyle=5)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentVerticalAlignment=1 UIContentVerticalAlignment2=1 UIContentHorizontalAlignment=1 UIPointerInteractionEnabled=T UIToolTip=@"The first" UISegments=NSMutableArray(NSInlinedValue=T =&8 =&6) UISelectedSegmentIndex=0) =
+&11=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 146) UISubviews=NSMutableArray(NSInlinedValue=T =
+&12=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="A" NSKey=@"seg-s1-aaa.segmentTitles[0]" NSDev=@"A") UISegmentStyle=5) =
+&13=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="B" NSKey=@"seg-s1-aaa.segmentTitles[1]" NSDev=@"B") UISegmentStyle=5 UISegmentPosition=3) =
+&14=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="D" NSKey=@"seg-s1-aaa.segmentTitles[3]" NSDev=@"D") UISegmentStyle=5 UISegmentPosition=1) =
+&15=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="C" NSKey=@"seg-s1-aaa.segmentTitles[2]" NSDev=@"C") UISegmentStyle=5 UISegmentPosition=1)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&12 =&13 =&15 =&14) UISelectedSegmentIndex=2) =
+&16=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 196) UISubviews=NSMutableArray(NSInlinedValue=T =
+&17=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Only" NSKey=@"seg-s2-aaa.segmentTitles[0]" NSDev=@"Only") UISegmentStyle=5)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UIMomentary=T UISegments=NSMutableArray(NSInlinedValue=T =&17) UISelectedSegmentIndex=-1 UISpringLoaded=T) =
+&18=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 246) UISubviews=NSMutableArray(NSInlinedValue=T =
+&19=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=
+UIImageNibPlaceholder(UIImageWidth=0f UIImageHeight=0f UIResourceName=&20=@"star" UISystemSymbolResourceName=&20 UISymbolImageConfiguration=
+UIImageSymbolConfiguration(UISymbolScale=3) UIResourceCatalogName=nil) UISegmentStyle=5) =
+&21=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Off" NSKey=@"seg-s3-aaa.segmentTitles[2]" NSDev=@"Off") UISegmentStyle=5 UISegmentPosition=1) =
+&22=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Moved" NSKey=@"seg-s3-aaa.segmentTitles[3]" NSDev=@"Moved") UISegmentWidth=60.5f UISegmentContentOffset=(3 -4) UISegmentStyle=5 UISegmentPosition=1) =
+&23=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Wide" NSKey=@"seg-s3-aaa.segmentTitles[1]" NSDev=@"Wide") UISegmentWidth=1.2e+02f UISegmentStyle=5 UISegmentPosition=3)) UIBackgroundColor=&24=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.25f UIBlue=0.5f UIAlpha=1f NSRGB="1 0.25 0.5" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UISegmentedControlTintColor=&25=UIColor|NSColor(UIColorComponentCount=4 UIRed=0f UIGreen=0.5f UIBlue=1f UIAlpha=1f NSRGB="0 0.5 1" NSColorSpace=2) UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&19 =&23 =&21 =&22) UIUseProportionalWidthSegments=T UISelectedSegmentIndex=1 UISegmentedControlSelectedSegmentTintColor=&24) =
+&26=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 296) UISubviews=NSMutableArray(NSInlinedValue=T =
+&27=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="First" NSKey=@"seg-s4-aaa.segmentTitles[0]" NSDev=&9) UISegmentStyle=5) =
+&28=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Second" NSKey=@"seg-s4-aaa.segmentTitles[1]" NSDev=&7) UISegmentStyle=5 UISegmentPosition=3)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIAlpha=0.5f UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDisabled=T UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&27 =&28) UISelectedSegmentIndex=-1) =
+&29=UISegmentedControl(UIBounds=(0 0 350 32) UICenter=(195 346) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=@"{251, 751}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T) UISelectedSegmentIndex=-1) =
+&30=UIClassSwapper(UIBounds=(0 0 350 32) UICenter=(195 396) UISubviews=NSMutableArray(NSInlinedValue=T =
+&31=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="Second" NSKey=@"seg-s6-aaa.segmentTitles[1]" NSDev=&7) UISegmentStyle=5 UISegmentPosition=3) =
+&32=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="First" NSKey=@"seg-s6-aaa.segmentTitles[0]" NSDev=&9) UISegmentStyle=5)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&10 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&32 =&31) UISelectedSegmentIndex=0 UISegmentedControlSelectedSegmentTintColor=&24 UIClassName=@"SampleSegments" UIOriginalClassName=@"UISegmentedControl")) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &11 &16 &18 &26 &29 &30] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"pages" UISource=&3 UIDestination=&30) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"pick:" UISource=&5 UIDestination=&3 UIEventMask=4096)] UINibVisibleWindowsKey=&33=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&30 UIAccessibilityLabel=@"Pages")] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&4 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&30 UIKeyPath=@"hidden" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1) UIValue=NSNumber(NS.intval=1)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+&34=UITraitCollection() UIValue=NSNumber(NS.intval=0)))) 
+_UIAttributeTraitStorage(UIObject=&30 UIKeyPath=@"selectedSegmentTintColor" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1) UIValue=&25) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&34 UIValue=&24)))] UIDescendants=NSSet(NS.object.0=&30))] UINibKeyValuePairsKey=&33 IBUINibLNEVersionKey=1)

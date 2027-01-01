@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="SampleOwner">
+            <connections>
+                <outlet property="panel" destination="car-v0-aaa" id="own-o0-aaa"/>
+                <outlet property="badge" destination="bad-l0-aaa" id="own-o1-aaa"/>
+                <outlet property="helper" destination="hel-h0-aaa" id="own-o2-aaa"/>
+            </connections>
+        </placeholder>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <view contentMode="scaleToFill" id="car-v0-aaa">
+            <rect key="frame" x="0" y="0" width="320" height="480"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+                <textField opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="center" borderStyle="roundedRect" placeholder="Message" textAlignment="natural" minimumFontSize="17" translatesAutoresizingMaskIntoConstraints="NO" id="car-f0-aaa">
+                    <rect key="frame" x="20" y="20" width="200" height="34"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                    <textInputTraits key="textInputTraits"/>
+                </textField>
+                <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="car-b0-aaa">
+                    <rect key="frame" x="20" y="80" width="80" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <state key="normal" title="Go"/>
+                    <connections>
+                        <action selector="go:" destination="hel-h0-aaa" eventType="touchUpInside" id="car-a0-aaa"/>
+                        <action selector="same:" destination="-1" eventType="touchUpInside" id="car-a1-aaa"/>
+                    </connections>
+                </button>
+            </subviews>
+            <viewLayoutGuide key="safeArea" id="car-g0-aaa"/>
+            <viewLayoutGuide key="keyboard" id="car-g1-aaa"/>
+            <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+            <constraints>
+                <constraint firstItem="car-f0-aaa" firstAttribute="top" secondItem="car-g0-aaa" secondAttribute="top" constant="20" id="car-c0-aaa"/>
+                <constraint firstItem="car-f0-aaa" firstAttribute="leading" secondItem="car-g0-aaa" secondAttribute="leading" constant="20" id="car-c1-aaa"/>
+                <constraint firstItem="car-f0-aaa" firstAttribute="width" constant="200" id="car-c2-aaa"/>
+                <constraint firstItem="car-f0-aaa" firstAttribute="bottom" secondItem="car-g1-aaa" secondAttribute="top" constant="-10" relation="lessThanOrEqual" id="car-c3-aaa"/>
+            </constraints>
+            <connections>
+                <outletCollection property="gestureRecognizers" destination="tap-t0-aaa" appends="YES" id="car-o0-aaa"/>
+                <outlet property="badge" destination="bad-l0-aaa" id="car-o1-aaa"/>
+            </connections>
+        </view>
+        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Badge" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="bad-l0-aaa">
+            <rect key="frame" x="0" y="0" width="80" height="21"/>
+            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+            <nil key="textColor"/>
+            <nil key="highlightedColor"/>
+            <variation key="widthClass=regular">
+                <fontDescription key="fontDescription" type="system" pointSize="30"/>
+            </variation>
+        </label>
+        <tableViewCell contentMode="scaleToFill" selectionStyle="default" indentationWidth="10" reuseIdentifier="Row" id="cel-t0-aaa">
+            <rect key="frame" x="0" y="0" width="320" height="44"/>
+            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+            <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cel-t0-aaa" id="cel-cv-aaa">
+                <rect key="frame" x="0" y="0" width="320" height="44"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Row" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="cel-l0-aaa">
+                        <rect key="frame" x="20" y="11" width="200" height="21"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                        <nil key="textColor"/>
+                        <nil key="highlightedColor"/>
+                    </label>
+                </subviews>
+            </tableViewCellContentView>
+        </tableViewCell>
+        <tapGestureRecognizer id="tap-t0-aaa">
+            <connections>
+                <action selector="go:" destination="hel-h0-aaa" id="tap-a0-aaa"/>
+            </connections>
+        </tapGestureRecognizer>
+        <customObject customClass="SampleHelper" id="hel-h0-aaa">
+            <connections>
+                <outlet property="panel" destination="car-v0-aaa" id="hel-o0-aaa"/>
+            </connections>
+        </customObject>
+        <barButtonItem systemItem="add" id="bar-i0-aaa"/>
+        <barButtonItem id="xib-i0-aaa">
+            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Button" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="xib-l0-aaa">
+                <rect key="frame" x="0" y="0" width="80" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                <nil key="textColor"/>
+                <nil key="highlightedColor"/>
+                <accessibility key="accessibilityConfiguration" label="Spoken Button"/>
+                <variation key="widthClass=regular">
+                    <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                </variation>
+            </label>
+        </barButtonItem>
+        <navigationItem title="Xib" id="xin-n0-aaa">
+            <barButtonItem key="leftBarButtonItem" id="xinl-i0-aaa">
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Xib left" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="xinl-l0-aaa">
+                    <rect key="frame" x="0" y="0" width="80" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                    <nil key="textColor"/>
+                    <nil key="highlightedColor"/>
+                    <accessibility key="accessibilityConfiguration" label="Spoken Xib left"/>
+                    <variation key="widthClass=regular">
+                        <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                    </variation>
+                </label>
+            </barButtonItem>
+            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Xib title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="titleView" id="xin-t0-aaa">
+                <rect key="frame" x="0" y="0" width="80" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                <nil key="textColor"/>
+                <nil key="highlightedColor"/>
+                <accessibility key="accessibilityConfiguration" label="Spoken Xib title"/>
+                <variation key="widthClass=regular">
+                    <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                </variation>
+            </label>
+            <barButtonItem key="rightBarButtonItem" id="xinr-i0-aaa">
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Xib right" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="xinr-l0-aaa">
+                    <rect key="frame" x="0" y="0" width="80" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                    <nil key="textColor"/>
+                    <nil key="highlightedColor"/>
+                    <accessibility key="accessibilityConfiguration" label="Spoken Xib right"/>
+                    <variation key="widthClass=regular">
+                        <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                    </variation>
+                </label>
+            </barButtonItem>
+        </navigationItem>
+    </objects>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

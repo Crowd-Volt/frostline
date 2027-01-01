@@ -1,0 +1,110 @@
+== made 17.0 - -
+== file SizeClasses.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIView(UIBounds=(0 0 320 200) UICenter=(160 100) UISubviews=NSMutableArray(NSInlinedValue=T =
+&3=UILabel(UIBounds=(0 0 288 21) UICenter=(144 10.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewContentHuggingPriority=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Text" UIFont=UIFont|NSFont(UIFontName=&4=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&4 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&5=NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=
+&6=UILayoutGuide(UILayoutGuideOwningView=&2 UILayoutGuideIdentifier=@"UIViewSafeAreaLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=T UILayoutGuideAllowsNegativeDimensions=T UILayoutGuideSystemConstraints=[
+NSLayoutConstraint(NSFirstItem=&6 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&2 NSSecondAttributeV2=3 NSSecondAttribute=3 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-top") 
+NSLayoutConstraint(NSFirstItem=&6 NSFirstAttributeV2=1 NSFirstAttribute=1 NSSecondItem=&2 NSSecondAttributeV2=1 NSSecondAttribute=1 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-left") 
+NSLayoutConstraint(NSFirstItem=&2 NSFirstAttributeV2=4 NSFirstAttribute=4 NSSecondItem=&6 NSSecondAttributeV2=4 NSSecondAttribute=4 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-bottom") 
+NSLayoutConstraint(NSFirstItem=&2 NSFirstAttributeV2=2 NSFirstAttribute=2 NSSecondItem=&6 NSSecondAttributeV2=2 NSSecondAttribute=2 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-right")]) NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=16d NSShouldBeArchived=T NSConstant=16d) =
+&7=NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&6 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=16d NSShouldBeArchived=T NSConstant=16d)) UIViewLayoutGuides=NSMutableArray(NSInlinedValue=T =&6) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder")] UINibObjectsKey=[&1 &2 &8 
+&9=UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) 
+&10=NSLayoutConstraint(NSFirstItem=
+&11=UIView(UIBounds=(0 0 100 40) UICenter=(50 60) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemTealColor" UIColorComponentCount=4 UIRed=0f UIGreen=0.7647059f UIGreen-Double=0.7647058824d UIBlue=0.8156863f UIBlue-Double=0.8156862745d UIAlpha=1f NSRGB="0 0.765 0.816" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=&3 NSSecondAttributeV2=5 NSSecondAttribute=5 NSShouldBeArchived=T) 
+&12=NSLayoutConstraint(NSFirstItem=&11 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=4 NSSecondAttribute=4 NSConstantV2=8d NSShouldBeArchived=T NSConstant=8d) &5 &7 &3 &11 
+&13=NSLayoutConstraint(NSFirstItem=&11 NSFirstAttributeV2=7 NSFirstAttribute=7 NSConstantV2=100d NSShouldBeArchived=T NSConstant=100d) 
+&14=NSLayoutConstraint(NSFirstItem=&11 NSFirstAttributeV2=8 NSFirstAttribute=8 NSConstantV2=40d NSShouldBeArchived=T NSConstant=40d)] UINibConnectionsKey=&15=[] UINibVisibleWindowsKey=&15 UINibAccessibilityConfigurationsKey=&15 UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&2 UITraitStorages=[
+_UIRelationshipTraitStorage(UIObject=&2 UIKeyPath=@"traitStorageSubviews" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+&16=UITraitCollection() UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&11)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIAddedObjects=NSSet(NS.object.0=&11) UIRemovedObjects=NSSet())) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&3 NS.object.1=&11)) 
+_UIRelationshipTraitStorage(UIObject=&2 UIKeyPath=&17=@"traitStorageConstraints" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=&16 UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&12 NS.object.1=&10)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIAddedObjects=NSSet(NS.object.0=&12 NS.object.1=&10) UIRemovedObjects=NSSet())) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&10 NS.object.1=&12 NS.object.2=&5 NS.object.3=&7)) 
+_UIAttributeTraitStorage(UIObject=&12 UIKeyPath=&18=@"encodedConstant" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=32d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&16 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=8d)))) 
+_UIRelationshipTraitStorage(UIObject=&11 UIKeyPath=&17 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=&16 UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&13 NS.object.1=&14)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIAddedObjects=NSSet(NS.object.0=&13 NS.object.1=&14) UIRemovedObjects=NSSet())) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&13 NS.object.1=&14)) 
+_UIAttributeTraitStorage(UIObject=&14 UIKeyPath=&18 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=2) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=60d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&16 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=40d))))] UIDescendants=NSSet(NS.object.0=&11 NS.object.1=&3 NS.object.2=&9 NS.object.3=&12 NS.object.4=&14))] UINibKeyValuePairsKey=&15 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== file SizeClasses.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIView(UIBounds=(0 0 320 200) UICenter=(160 100) UISubviews=NSMutableArray(NSInlinedValue=T =
+&3=UILabel(UIBounds=(0 0 288 21) UICenter=(144 10.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewContentHuggingPriority=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Text" UIFont=UIFont|NSFont(UIFontName=&4=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&4 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) =
+&5=UIView(UIBounds=(0 0 100 40) UICenter=(50 60) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemTealColor" UIColorComponentCount=4 UIRed=0f UIGreen=0.7647059f UIGreen-Double=0.7647058824d UIBlue=0.8156863f UIBlue-Double=0.8156862745d UIAlpha=1f NSRGB="0 0.765 0.816" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&6=NSLayoutConstraint(NSFirstItem=&5 NSFirstAttributeV2=7 NSFirstAttribute=7 NSConstantV2=100d NSShouldBeArchived=T NSConstant=100d) =
+&7=NSLayoutConstraint(NSFirstItem=&5 NSFirstAttributeV2=8 NSFirstAttribute=8 NSConstantV2=60d NSShouldBeArchived=T NSConstant=60d)) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&8=NSLayoutConstraint(NSFirstItem=&5 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=&3 NSSecondAttributeV2=5 NSSecondAttribute=5 NSShouldBeArchived=T) =
+&9=NSLayoutConstraint(NSFirstItem=&5 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=4 NSSecondAttribute=4 NSConstantV2=32d NSShouldBeArchived=T NSConstant=32d) =
+&10=NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=
+&11=UILayoutGuide(UILayoutGuideOwningView=&2 UILayoutGuideIdentifier=@"UIViewSafeAreaLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=T UILayoutGuideAllowsNegativeDimensions=T UILayoutGuideSystemConstraints=[
+NSLayoutConstraint(NSFirstItem=&11 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&2 NSSecondAttributeV2=3 NSSecondAttribute=3 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-top") 
+NSLayoutConstraint(NSFirstItem=&11 NSFirstAttributeV2=1 NSFirstAttribute=1 NSSecondItem=&2 NSSecondAttributeV2=1 NSSecondAttribute=1 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-left") 
+NSLayoutConstraint(NSFirstItem=&2 NSFirstAttributeV2=4 NSFirstAttribute=4 NSSecondItem=&11 NSSecondAttributeV2=4 NSSecondAttribute=4 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-bottom") 
+NSLayoutConstraint(NSFirstItem=&2 NSFirstAttributeV2=2 NSFirstAttribute=2 NSSecondItem=&11 NSSecondAttributeV2=2 NSSecondAttribute=2 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-right")]) NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=16d NSShouldBeArchived=T NSConstant=16d) =
+&12=NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&11 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=16d NSShouldBeArchived=T NSConstant=16d)) UIViewLayoutGuides=NSMutableArray(NSInlinedValue=T =&11) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) 
+&13=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder")] UINibObjectsKey=[&1 &2 &13 
+&14=UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &8 &9 &10 &12 &3 &5 &6 &7] UINibConnectionsKey=&15=[] UINibVisibleWindowsKey=&15 UINibAccessibilityConfigurationsKey=&15 UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&2 UITraitStorages=[
+_UIRelationshipTraitStorage(UIObject=&2 UIKeyPath=@"traitStorageSubviews" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+&16=UITraitCollection() UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&5)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIAddedObjects=NSSet(NS.object.0=&5) UIRemovedObjects=NSSet())) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&3 NS.object.1=&5)) 
+_UIRelationshipTraitStorage(UIObject=&2 UIKeyPath=&17=@"traitStorageConstraints" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=&16 UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&8 NS.object.1=&9)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIAddedObjects=NSSet(NS.object.0=&8 NS.object.1=&9) UIRemovedObjects=NSSet())) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&8 NS.object.1=&9 NS.object.2=&10 NS.object.3=&12)) 
+_UIAttributeTraitStorage(UIObject=&9 UIKeyPath=&18=@"encodedConstant" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=32d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&16 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=8d)))) 
+_UIAttributeTraitStorage(UIObject=&9 UIKeyPath=&18 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=32d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&16 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=8d)))) 
+_UIRelationshipTraitStorage(UIObject=&5 UIKeyPath=&17 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIRelationshipTraitStorageRecord(UITraitCollection=&16 UIAddedObjects=NSSet() UIRemovedObjects=NSSet(NS.object.0=&6 NS.object.1=&7)) =
+_UIRelationshipTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIAddedObjects=NSSet(NS.object.0=&6 NS.object.1=&7) UIRemovedObjects=NSSet())) UIRelationshipCandidates=
+NSOrderedSet(NS.object.0=&6 NS.object.1=&7)) 
+_UIAttributeTraitStorage(UIObject=&7 UIKeyPath=&18 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=2) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=60d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&16 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=40d)))) 
+_UIAttributeTraitStorage(UIObject=&7 UIKeyPath=&18 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=2) UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=60d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&16 UIValue=
+_NSLayoutConstraintConstant(UISymbolicConstant=nil UINumericConstant=40d))))] UIDescendants=NSSet(NS.object.0=&5 NS.object.1=&3 NS.object.2=&14 NS.object.3=&9 NS.object.4=&7))] UINibKeyValuePairsKey=&15 IBUINibLNEVersionKey=1)

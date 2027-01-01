@@ -1,0 +1,90 @@
+== made 17.0 - -
+== file C-view-VC.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIButton(UIBounds=(0 0 200 30) UICenter=(100 115) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&6=NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"Actions" UITitleColor=&7=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowColor=&7)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&8=UIFont|NSFont(UIFontName=&9=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&9 NSSize=17d) UIButtonMenu=
+&10=UIMenu(title=@"Document" accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-1" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&11=UICommand(title=@"Copy" accessibilityIdentifier=nil preferredDisplayMode=0 discoverabilityTitle=@"Copies the text" action=@"copyText:" propertyList=@"copy") =
+&12=UICommand(title=@"Share" accessibilityIdentifier=nil preferredDisplayMode=0 action=@"share:" propertyList=@"share") =
+&13=UIMenu(title=@"Size" accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-2" options=32 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&14=UICommand(title=@"Small" accessibilityIdentifier=nil preferredDisplayMode=0 action=&15=@"" propertyList=@"small" states=1) =
+&16=UICommand(title=@"Large" accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"large" states=2)) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) =
+&17=UIMenu(title=&15 accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-3" options=3 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&18=UICommand(title=@"Delete" accessibilityIdentifier=nil preferredDisplayMode=0 action=@"erase:" propertyList=@"delete" attributes=NSNumber(NS.intval=2)) =
+&19=UICommand(title=@"Locked" accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"locked" attributes=NSNumber(NS.intval=1)) =
+&20=UICommand(title=@"Secret" accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"secret" attributes=NSNumber(NS.intval=4))) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807))) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonConfiguration=nil) =
+&21=UIButton(UIBounds=(0 0 200 30) UICenter=(100 175) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&6 =
+UIButtonContent(UITitle=@"Sort" UITitleColor=&7 UIShadowColor=&7)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&8 UIButtonMenu=
+&22=UIMenu(title=&15 accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-4" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&23=UICommand(title=@"Name" accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"name" states=1) =
+&24=UICommand(title=@"Date" accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"date")) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonChangesSelectionAsPrimaryAction=T UIButtonConfiguration=nil) =
+&25=UIButton(UIBounds=(0 0 200 30) UICenter=(100 235) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&6 =
+UIButtonContent(UITitle=@"Hold" UITitleColor=&7 UIShadowColor=&7)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&8 UIButtonMenu=
+&26=UIMenu(title=@"Nothing yet" accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-5" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonConfiguration=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&15 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &21 &25 &10 &22 &26 &11 &12 &13 &17 &23 &24 &14 &16 &18 &19 &20] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"command" UISource=&3 UIDestination=&12) 
+UIRuntimeOutletConnection(UILabel=@"menu" UISource=&3 UIDestination=&10) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&27=[] UINibAccessibilityConfigurationsKey=&27 UINibTraitStorageListsKey=&27 UINibKeyValuePairsKey=&27 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "UIViewController-C",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "UIViewController-C": "UIViewController-C"
+ }
+}
+== file UIViewController-C.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"C-view-VC" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== made 17.0 Base.lproj SceneApp
+== file C-view-VC.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIButton(UIBounds=(0 0 200 30) UICenter=(100 115) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&6=NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Actions" NSKey=@"B-1.normalTitle" NSDev=@"Actions") UITitleColor=&7=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowColor=&7)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&8=UIFont|NSFont(UIFontName=&9=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&9 NSSize=17d) UIButtonMenu=
+&10=UIMenu(title=NSLocalizableString(NS.bytes="Document" NSKey=@"M-1.title" NSDev=@"Document") accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-1" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&11=UICommand(title=NSLocalizableString(NS.bytes="Copy" NSKey=@"copy.title" NSDev=@"Copy") accessibilityIdentifier=nil preferredDisplayMode=0 discoverabilityTitle=NSLocalizableString(NS.bytes="Copies the text" NSKey=@"copy.discoverabilityTitle" NSDev=@"Copies the text") action=@"copyText:" propertyList=@"copy") =
+&12=UICommand(title=NSLocalizableString(NS.bytes="Share" NSKey=@"share.title" NSDev=@"Share") accessibilityIdentifier=nil preferredDisplayMode=0 action=@"share:" propertyList=@"share") =
+&13=UIMenu(title=NSLocalizableString(NS.bytes="Size" NSKey=@"M-2.title" NSDev=@"Size") accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-2" options=32 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&14=UICommand(title=NSLocalizableString(NS.bytes="Small" NSKey=@"small.title" NSDev=@"Small") accessibilityIdentifier=nil preferredDisplayMode=0 action=&15=@"" propertyList=@"small" states=1) =
+&16=UICommand(title=NSLocalizableString(NS.bytes="Large" NSKey=@"large.title" NSDev=@"Large") accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"large" states=2)) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) =
+&17=UIMenu(title=&15 accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-3" options=3 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&18=UICommand(title=NSLocalizableString(NS.bytes="Delete" NSKey=@"delete.title" NSDev=@"Delete") accessibilityIdentifier=nil preferredDisplayMode=0 action=@"erase:" propertyList=@"delete" attributes=NSNumber(NS.intval=2)) =
+&19=UICommand(title=NSLocalizableString(NS.bytes="Locked" NSKey=@"locked.title" NSDev=@"Locked") accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"locked" attributes=NSNumber(NS.intval=1)) =
+&20=UICommand(title=NSLocalizableString(NS.bytes="Secret" NSKey=@"secret.title" NSDev=@"Secret") accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"secret" attributes=NSNumber(NS.intval=4))) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807))) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonConfiguration=nil) =
+&21=UIButton(UIBounds=(0 0 200 30) UICenter=(100 175) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContextMenuIsPrimary=T UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&6 =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Sort" NSKey=@"B-2.normalTitle" NSDev=@"Sort") UITitleColor=&7 UIShadowColor=&7)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&8 UIButtonMenu=
+&22=UIMenu(title=&15 accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-4" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T =
+&23=UICommand(title=NSLocalizableString(NS.bytes="Name" NSKey=@"name.title" NSDev=@"Name") accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"name" states=1) =
+&24=UICommand(title=NSLocalizableString(NS.bytes="Date" NSKey=@"date.title" NSDev=@"Date") accessibilityIdentifier=nil preferredDisplayMode=0 action=&15 propertyList=@"date")) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonChangesSelectionAsPrimaryAction=T UIButtonConfiguration=nil) =
+&25=UIButton(UIBounds=(0 0 200 30) UICenter=(100 235) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&6 =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Hold" NSKey=@"B-3.normalTitle" NSDev=@"Hold") UITitleColor=&7 UIShadowColor=&7)) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&8 UIButtonMenu=
+&26=UIMenu(title=NSLocalizableString(NS.bytes="Nothing yet" NSKey=@"M-5.title" NSDev=@"Nothing yet") accessibilityIdentifier=nil preferredDisplayMode=0 identifier=@"M-5" options=0 preferredElementSize=-1 resolvedElementSize=-1 children=NSMutableArray(NSInlinedValue=T) displayPreferences=
+UIMenuDisplayPreferences(maximumNumberOfTitleLines=9223372036854775807)) UIButtonConfiguration=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&15 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &21 &25 &10 &22 &26 &11 &12 &13 &17 &23 &24 &14 &16 &18 &19 &20] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"command" UISource=&3 UIDestination=&12) 
+UIRuntimeOutletConnection(UILabel=@"menu" UISource=&3 UIDestination=&10) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&27=[] UINibAccessibilityConfigurationsKey=&27 UINibTraitStorageListsKey=&27 UINibKeyValuePairsKey=&27 IBUINibLNEVersionKey=1)
+== same 17.0 - Info.plist
+== same 17.0 - UIViewController-C.nib

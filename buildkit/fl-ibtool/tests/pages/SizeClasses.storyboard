@@ -1,0 +1,564 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="landscape" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Settings-->
+        <scene sceneID="set-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Settings" id="set-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="set-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="852" height="393"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" text="Colours" id="set-lb-one">
+                                <rect key="frame" x="20" y="60" width="200" height="30"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <color key="textColor" systemColor="systemBlueColor"/>
+                                <nil key="highlightedColor"/>
+                                <variation key="heightClass=compact">
+                                    <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                                    <color key="textColor" systemColor="systemRedColor"/>
+                                </variation>
+                                <variation key="heightClass=regular-widthClass=regular">
+                                    <fontDescription key="fontDescription" type="system" weight="bold" pointSize="28"/>
+                                    <color key="shadowColor" systemColor="systemGrayColor"/>
+                                </variation>
+                            </label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" text="Plain" id="set-lb-two">
+                                <rect key="frame" x="20" y="100" width="200" height="30"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <variation key="widthClass=regular" hidden="YES">
+                                    <color key="textColor" systemColor="systemRedColor"/>
+                                </variation>
+                                <variation key="widthClass=compact" hidden="NO"/>
+                            </label>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="set-bt-one">
+                                <rect key="frame" x="20" y="140" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="15"/>
+                                <state key="normal" title="Plain"/>
+                                <variation key="heightClass=compact">
+                                    <fontDescription key="fontDescription" type="system" pointSize="10"/>
+                                    <color key="backgroundColor" systemColor="systemYellowColor"/>
+                                </variation>
+                            </button>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="set-bt-two">
+                                <rect key="frame" x="150" y="140" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Button"/>
+                                <buttonConfiguration key="configuration" style="filled" title="Filled"/>
+                                <variation key="heightClass=compact">
+                                    <fontDescription key="fontDescription" type="system" pointSize="10"/>
+                                    <color key="tintColor" systemColor="systemRedColor"/>
+                                </variation>
+                            </button>
+                            <stackView opaque="NO" contentMode="scaleToFill" fixedFrame="YES" axis="vertical" spacing="4" translatesAutoresizingMaskIntoConstraints="NO" id="set-st-one">
+                                <rect key="frame" x="20" y="190" width="200" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" id="set-st-bx1">
+                                        <rect key="frame" x="0" y="0" width="40" height="40"/>
+                                        <color key="backgroundColor" systemColor="systemTealColor"/>
+                                    </view>
+                                    <view contentMode="scaleToFill" id="set-st-bx2">
+                                        <rect key="frame" x="0" y="0" width="40" height="40"/>
+                                        <color key="backgroundColor" systemColor="systemPinkColor"/>
+                                        <variation key="widthClass=regular" hidden="YES"/>
+                                    </view>
+                                </subviews>
+                                <variation key="heightClass=compact" axis="horizontal" alignment="center" distribution="fillEqually" spacing="16"/>
+                                <variation key="widthClass=regular-heightClass=regular" baselineRelativeArrangement="YES" spacingType="standard"/>
+                            </stackView>
+                            <view contentMode="scaleToFill" id="set-mg-one">
+                                <rect key="frame" x="20" y="300" width="200" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                                <edgeInsets key="layoutMargins" top="1" left="2" bottom="3" right="4"/>
+                                <variation key="widthClass=compact" preservesSuperviewLayoutMargins="YES">
+                                    <edgeInsets key="layoutMargins" top="8" left="20" bottom="8" right="20"/>
+                                </variation>
+                                <variation key="heightClass=compact" layoutMarginsFollowReadableWidth="YES" insetsLayoutMarginsFromSafeArea="NO">
+                                    <directionalEdgeInsets key="directionalLayoutMargins" top="5" leading="6" bottom="7" trailing="8"/>
+                                </variation>
+                            </view>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="star" catalog="system" id="set-im-one">
+                                <rect key="frame" x="240" y="60" width="40" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <variation key="heightClass=compact" image="heart" catalog="system" highlightedImage="picture"/>
+                            </imageView>
+                            <textField opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="center" text="Field" borderStyle="roundedRect" textAlignment="natural" minimumFontSize="17" id="set-tf-one">
+                                <rect key="frame" x="20" y="350" width="200" height="34"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                                <textInputTraits key="textInputTraits"/>
+                                <variation key="heightClass=compact">
+                                    <fontDescription key="fontDescription" type="system" pointSize="20"/>
+                                    <color key="textColor" systemColor="systemRedColor"/>
+                                </variation>
+                            </textField>
+                            <textView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" textAlignment="natural" id="set-tv-one">
+                                <rect key="frame" x="20" y="390" width="200" height="60"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                                <string key="text">Text</string>
+                                <color key="textColor" systemColor="labelColor"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                                <textInputTraits key="textInputTraits"/>
+                                <variation key="heightClass=compact">
+                                    <color key="backgroundColor" systemColor="systemYellowColor"/>
+                                    <fontDescription key="fontDescription" type="system" pointSize="20"/>
+                                </variation>
+                            </textView>
+                            <switch opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" on="YES" id="set-sw-one">
+                                <rect key="frame" x="20" y="460" width="51" height="31"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <variation key="heightClass=compact">
+                                    <color key="onTintColor" systemColor="systemRedColor"/>
+                                    <color key="thumbTintColor" systemColor="systemYellowColor"/>
+                                </variation>
+                            </switch>
+                            <slider opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" value="0.5" minValue="0.0" maxValue="1" id="set-sl-one">
+                                <rect key="frame" x="98" y="460" width="150" height="31"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="minimumTrackTintColor" systemColor="systemGreenColor"/>
+                                <variation key="heightClass=compact">
+                                    <color key="minimumTrackTintColor" systemColor="systemRedColor"/>
+                                    <color key="maximumTrackTintColor" systemColor="systemYellowColor"/>
+                                    <color key="thumbTintColor" systemColor="systemBlueColor"/>
+                                </variation>
+                            </slider>
+                            <progressView opaque="NO" contentMode="scaleToFill" verticalHuggingPriority="750" progress="0.5" id="set-pr-one">
+                                <rect key="frame" x="20" y="500" width="150" height="4"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <variation key="heightClass=compact">
+                                    <color key="progressTintColor" systemColor="systemRedColor"/>
+                                    <color key="trackTintColor" systemColor="systemYellowColor"/>
+                                </variation>
+                            </progressView>
+                            <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" animating="YES" style="medium" id="set-ac-one">
+                                <rect key="frame" x="200" y="495" width="20" height="20"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <variation key="heightClass=compact">
+                                    <color key="color" systemColor="systemRedColor"/>
+                                </variation>
+                            </activityIndicatorView>
+                            <pageControl opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" numberOfPages="3" id="set-pg-one">
+                                <rect key="frame" x="20" y="515" width="120" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <variation key="heightClass=compact">
+                                    <color key="pageIndicatorTintColor" systemColor="systemRedColor"/>
+                                    <color key="currentPageIndicatorTintColor" systemColor="systemYellowColor"/>
+                                </variation>
+                            </pageControl>
+                            <tableView clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="grouped" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="18" sectionFooterHeight="18" id="set-tb-one">
+                                <rect key="frame" x="20" y="550" width="200" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <variation key="heightClass=compact">
+                                    <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                                    <color key="separatorColor" systemColor="systemRedColor"/>
+                                    <color key="sectionIndexColor" systemColor="systemBlueColor"/>
+                                </variation>
+                            </tableView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="set-sg-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <variation key="heightClass=compact">
+                            <color key="backgroundColor" systemColor="systemGray6Color"/>
+                        </variation>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="set-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Layout-->
+        <scene sceneID="lay-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Layout" id="lay-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="lay-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="852" height="393"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="lay-pc-aaa">
+                                <rect key="frame" x="0" y="0" width="852" height="120"/>
+                                <color key="backgroundColor" systemColor="systemTealColor"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="200" id="lay-pc-c01">
+                                        <variation key="heightClass=compact" constant="120"/>
+                                        <variation key="widthClass=regular-heightClass=regular" constant="400"/>
+                                    </constraint>
+                                    <constraint firstAttribute="width" constant="160" id="lay-pc-c02"/>
+                                </constraints>
+                                <variation key="default">
+                                    <mask key="constraints">
+                                        <exclude reference="lay-pc-c02"/>
+                                    </mask>
+                                </variation>
+                                <variation key="heightClass=compact">
+                                    <mask key="constraints">
+                                        <include reference="lay-pc-c02"/>
+                                    </mask>
+                                </variation>
+                            </view>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" text="Text" translatesAutoresizingMaskIntoConstraints="NO" id="lay-tx-aaa">
+                                <rect key="frame" x="0" y="0" width="852" height="21"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="lay-sd-aaa">
+                                <rect key="frame" x="0" y="0" width="0" height="0"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="lay-sd-dot">
+                                        <rect key="frame" x="0" y="0" width="20" height="20"/>
+                                        <color key="backgroundColor" systemColor="systemRedColor"/>
+                                        <constraints>
+                                            <constraint firstAttribute="width" constant="20" id="lay-sd-c03"/>
+                                            <constraint firstAttribute="height" constant="20" id="lay-sd-c04"/>
+                                        </constraints>
+                                    </view>
+                                </subviews>
+                                <color key="backgroundColor" systemColor="systemOrangeColor"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="200" id="lay-sd-c01">
+                                        <variation key="heightClass=regular-widthClass=regular" constant="320"/>
+                                    </constraint>
+                                    <constraint firstItem="lay-sd-dot" firstAttribute="top" secondItem="lay-sd-aaa" secondAttribute="top" constant="10" id="lay-sd-c02"/>
+                                    <constraint firstItem="lay-sd-dot" firstAttribute="leading" secondItem="lay-sd-aaa" secondAttribute="leading" constant="10" id="lay-sd-c05"/>
+                                </constraints>
+                            </view>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" text="Only in a small height" translatesAutoresizingMaskIntoConstraints="NO" id="lay-nt-aaa">
+                                <rect key="frame" x="0" y="0" width="200" height="21"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="lay-sg-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="lay-pc-aaa" firstAttribute="top" secondItem="lay-sg-aaa" secondAttribute="top" constant="0" id="lay-c01-aaa"/>
+                            <constraint firstItem="lay-pc-aaa" firstAttribute="leading" secondItem="lay-sg-aaa" secondAttribute="leading" constant="16" id="lay-c02-aaa">
+                                <variation key="widthClass=regular" constant="48"/>
+                            </constraint>
+                            <constraint firstItem="lay-sg-aaa" firstAttribute="trailing" secondItem="lay-pc-aaa" secondAttribute="trailing" constant="16" id="lay-c03-aaa"/>
+                            <constraint firstItem="lay-tx-aaa" firstAttribute="top" secondItem="lay-pc-aaa" secondAttribute="bottom" constant="8" symbolic="YES" id="lay-c04-aaa">
+                                <variation key="widthClass=regular" constant="24"/>
+                            </constraint>
+                            <constraint firstItem="lay-tx-aaa" firstAttribute="leading" secondItem="lay-pc-aaa" secondAttribute="leading" id="lay-c05-aaa"/>
+                            <constraint firstItem="lay-tx-aaa" firstAttribute="leading" secondItem="lay-pc-aaa" secondAttribute="trailing" constant="30" id="lay-c06-aaa"/>
+                            <constraint firstItem="lay-tx-aaa" firstAttribute="top" secondItem="lay-pc-aaa" secondAttribute="top" id="lay-c07-aaa"/>
+                            <constraint firstItem="lay-sg-aaa" firstAttribute="trailing" secondItem="lay-sd-aaa" secondAttribute="trailing" id="lay-c08-aaa"/>
+                            <constraint firstItem="lay-sd-aaa" firstAttribute="top" secondItem="lay-tx-aaa" secondAttribute="bottom" constant="20" id="lay-c09-aaa"/>
+                            <constraint firstItem="lay-sg-aaa" firstAttribute="bottom" secondItem="lay-sd-aaa" secondAttribute="bottom" constant="20" id="lay-c10-aaa"/>
+                            <constraint firstItem="lay-nt-aaa" firstAttribute="top" secondItem="lay-tx-aaa" secondAttribute="bottom" constant="8" id="lay-c11-aaa"/>
+                            <constraint firstItem="lay-nt-aaa" firstAttribute="leading" secondItem="lay-tx-aaa" secondAttribute="leading" id="lay-c12-aaa"/>
+                        </constraints>
+                        <variation key="default">
+                            <mask key="subviews">
+                                <exclude reference="lay-sd-aaa"/>
+                                <exclude reference="lay-nt-aaa"/>
+                            </mask>
+                            <mask key="constraints">
+                                <exclude reference="lay-c06-aaa"/>
+                                <exclude reference="lay-c07-aaa"/>
+                            </mask>
+                        </variation>
+                        <variation key="heightClass=compact">
+                            <mask key="subviews">
+                                <include reference="lay-nt-aaa"/>
+                            </mask>
+                            <mask key="constraints">
+                                <exclude reference="lay-c03-aaa"/>
+                                <exclude reference="lay-c04-aaa"/>
+                                <exclude reference="lay-c05-aaa"/>
+                                <include reference="lay-c06-aaa"/>
+                                <include reference="lay-c07-aaa"/>
+                            </mask>
+                        </variation>
+                        <variation key="heightClass=regular-widthClass=regular">
+                            <mask key="subviews">
+                                <include reference="lay-sd-aaa"/>
+                            </mask>
+                        </variation>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="lay-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Cells-->
+        <scene sceneID="cel-sc-aaa">
+            <objects>
+                <tableViewController storyboardIdentifier="Cells" id="cel-vc-aaa" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="static" style="plain" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="28" sectionFooterHeight="28" id="cel-tb-aaa">
+                        <rect key="frame" x="0" y="0" width="852" height="393"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <sections>
+                            <tableViewSection id="cel-se-aaa">
+                                <cells>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="Cell" id="cel-ce-aaa">
+                                        <rect key="frame" x="0" y="28" width="852" height="60"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="cel-ce-aaa" id="cel-cv-aaa">
+                                            <rect key="frame" x="0" y="0" width="852" height="60"/>
+                                            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                                            <subviews>
+                                                <stackView opaque="NO" contentMode="scaleToFill" spacing="8" translatesAutoresizingMaskIntoConstraints="NO" id="cel-st-aaa">
+                                                    <rect key="frame" x="20" y="0" width="200" height="60"/>
+                                                    <subviews>
+                                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="cel-bx-one">
+                                                            <rect key="frame" x="0" y="0" width="40" height="60"/>
+                                                            <color key="backgroundColor" systemColor="systemTealColor"/>
+                                                            <constraints>
+                                                                <constraint firstAttribute="width" constant="40" id="cel-bx-c01">
+                                                                    <variation key="heightClass=compact" constant="80"/>
+                                                                </constraint>
+                                                            </constraints>
+                                                        </view>
+                                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="cel-bx-two">
+                                                            <rect key="frame" x="48" y="0" width="40" height="60"/>
+                                                            <color key="backgroundColor" systemColor="systemPinkColor"/>
+                                                            <constraints>
+                                                                <constraint firstAttribute="width" constant="40" id="cel-bx-c02"/>
+                                                            </constraints>
+                                                        </view>
+                                                    </subviews>
+                                                    <variation key="default">
+                                                        <mask key="subviews">
+                                                            <exclude reference="cel-bx-two"/>
+                                                        </mask>
+                                                    </variation>
+                                                    <variation key="widthClass=regular" spacing="20">
+                                                        <mask key="subviews">
+                                                            <include reference="cel-bx-two"/>
+                                                        </mask>
+                                                    </variation>
+                                                </stackView>
+                                            </subviews>
+                                            <constraints>
+                                                <constraint firstItem="cel-st-aaa" firstAttribute="top" secondItem="cel-cv-aaa" secondAttribute="top" id="cel-c01-aaa"/>
+                                                <constraint firstItem="cel-st-aaa" firstAttribute="leading" secondItem="cel-cv-aaa" secondAttribute="leading" constant="20" id="cel-c02-aaa"/>
+                                                <constraint firstAttribute="bottom" secondItem="cel-st-aaa" secondAttribute="bottom" id="cel-c03-aaa"/>
+                                            </constraints>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                </cells>
+                            </tableViewSection>
+                        </sections>
+                        <connections>
+                            <outlet property="dataSource" destination="cel-vc-aaa" id="cel-ds-aaa"/>
+                            <outlet property="delegate" destination="cel-vc-aaa" id="cel-dl-aaa"/>
+                        </connections>
+                    </tableView>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cel-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Nested-->
+        <scene sceneID="nst-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Nested" id="nst-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="nst-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="852" height="393"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-bx-aaa">
+                                <rect key="frame" x="0" y="0" width="300" height="300"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-v0-aaa">
+                                        <rect key="frame" x="10" y="10" width="80" height="60"/>
+                                        <subviews>
+                                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-v1-aaa">
+                                                <rect key="frame" x="10" y="10" width="60" height="30"/>
+                                                <subviews>
+                                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-v2-aaa">
+                                                        <rect key="frame" x="10" y="10" width="60" height="30"/>
+                                                        <subviews>
+                                                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-v3-aaa">
+                                                                <rect key="frame" x="10" y="10" width="60" height="30"/>
+                                                                <subviews>
+                                                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-v4-aaa">
+                                                                        <rect key="frame" x="10" y="10" width="60" height="30"/>
+                                                                        <color key="backgroundColor" systemColor="systemOrangeColor"/>
+                                                                        <variation key="heightClass=compact" hidden="YES"/>
+                                                                    </view>
+                                                                </subviews>
+                                                                <color key="backgroundColor" systemColor="systemTealColor"/>
+                                                                <constraints>
+                                                                    <constraint firstItem="nst-v4-aaa" firstAttribute="top" secondItem="nst-v3-aaa" secondAttribute="top" constant="10" id="nst-c34-a">
+                                                                        <variation key="heightClass=compact" constant="4"/>
+                                                                    </constraint>
+                                                                </constraints>
+                                                                <variation key="heightClass=compact" hidden="YES"/>
+                                                            </view>
+                                                        </subviews>
+                                                        <color key="backgroundColor" systemColor="systemOrangeColor"/>
+                                                        <constraints>
+                                                            <constraint firstItem="nst-v3-aaa" firstAttribute="top" secondItem="nst-v2-aaa" secondAttribute="top" constant="10" id="nst-c23-a">
+                                                                <variation key="heightClass=compact" constant="4"/>
+                                                            </constraint>
+                                                            <constraint firstItem="nst-v4-aaa" firstAttribute="leading" secondItem="nst-v2-aaa" secondAttribute="leading" constant="20" id="nst-c24-a">
+                                                                <variation key="heightClass=compact" constant="8"/>
+                                                            </constraint>
+                                                        </constraints>
+                                                        <variation key="widthClass=regular" hidden="YES"/>
+                                                    </view>
+                                                </subviews>
+                                                <color key="backgroundColor" systemColor="systemTealColor"/>
+                                                <constraints>
+                                                    <constraint firstItem="nst-v2-aaa" firstAttribute="top" secondItem="nst-v1-aaa" secondAttribute="top" constant="10" id="nst-c12-a">
+                                                        <variation key="heightClass=compact" constant="4"/>
+                                                    </constraint>
+                                                    <constraint firstItem="nst-v3-aaa" firstAttribute="leading" secondItem="nst-v1-aaa" secondAttribute="leading" constant="20" id="nst-c13-a">
+                                                        <variation key="heightClass=compact" constant="8"/>
+                                                    </constraint>
+                                                </constraints>
+                                                <variation key="heightClass=compact" hidden="YES"/>
+                                            </view>
+                                        </subviews>
+                                        <color key="backgroundColor" systemColor="systemOrangeColor"/>
+                                        <constraints>
+                                            <constraint firstItem="nst-v1-aaa" firstAttribute="top" secondItem="nst-v0-aaa" secondAttribute="top" constant="10" id="nst-c01-a">
+                                                <variation key="heightClass=compact" constant="4"/>
+                                            </constraint>
+                                            <constraint firstItem="nst-v2-aaa" firstAttribute="leading" secondItem="nst-v0-aaa" secondAttribute="leading" constant="20" id="nst-c02-a">
+                                                <variation key="heightClass=compact" constant="8"/>
+                                            </constraint>
+                                        </constraints>
+                                        <variation key="heightClass=compact" hidden="YES"/>
+                                    </view>
+                                    <view contentMode="scaleToFill" id="nst-lt-aaa">
+                                        <rect key="frame" x="20" y="200" width="100" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMinY="YES"/>
+                                        <color key="backgroundColor" systemColor="systemRedColor"/>
+                                    </view>
+                                    <view contentMode="scaleToFill" id="nst-sy-aaa">
+                                        <rect key="frame" x="140" y="200" width="100" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMinY="YES"/>
+                                        <color key="backgroundColor" systemColor="systemGreenColor"/>
+                                    </view>
+                                </subviews>
+                                <color key="backgroundColor" systemColor="systemGray6Color"/>
+                                <constraints>
+                                    <constraint firstItem="nst-v0-aaa" firstAttribute="top" secondItem="nst-bx-aaa" secondAttribute="top" constant="10" id="nst-c-bx0"/>
+                                    <constraint firstItem="nst-v0-aaa" firstAttribute="leading" secondItem="nst-bx-aaa" secondAttribute="leading" constant="10" id="nst-c-bx1"/>
+                                </constraints>
+                                <variation key="default">
+                                    <mask key="subviews">
+                                        <exclude reference="nst-lt-aaa"/>
+                                    </mask>
+                                </variation>
+                                <variation key="heightClass=compact">
+                                    <mask key="subviews">
+                                        <include reference="nst-lt-aaa"/>
+                                    </mask>
+                                </variation>
+                            </view>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-ho-aaa">
+                                <rect key="frame" x="400" y="100" width="200" height="100"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="nst-gu-aaa">
+                                        <rect key="frame" x="0" y="0" width="40" height="40"/>
+                                        <color key="backgroundColor" systemColor="systemPinkColor"/>
+                                        <constraints>
+                                            <constraint firstAttribute="width" constant="40" id="nst-c-gu1"/>
+                                            <constraint firstAttribute="height" constant="40" id="nst-c-gu2"/>
+                                        </constraints>
+                                    </view>
+                                </subviews>
+                                <color key="backgroundColor" systemColor="systemYellowColor"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="200" id="nst-c-ho1"/>
+                                    <constraint firstAttribute="height" constant="100" id="nst-c-ho2"/>
+                                    <constraint firstItem="nst-gu-aaa" firstAttribute="leading" secondItem="nst-ho-aaa" secondAttribute="leading" constant="5" id="nst-c-ho3"/>
+                                </constraints>
+                                <variation key="default">
+                                    <mask key="subviews">
+                                        <exclude reference="nst-gu-aaa"/>
+                                    </mask>
+                                </variation>
+                                <variation key="heightClass=compact-widthClass=regular">
+                                    <mask key="subviews">
+                                        <include reference="nst-gu-aaa"/>
+                                    </mask>
+                                </variation>
+                            </view>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="nst-sg-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="nst-bx-aaa" firstAttribute="top" secondItem="nst-vw-aaa" secondAttribute="top" id="nst-c01-aaa"/>
+                            <constraint firstItem="nst-bx-aaa" firstAttribute="leading" secondItem="nst-vw-aaa" secondAttribute="leading" id="nst-c02-aaa"/>
+                            <constraint firstItem="nst-bx-aaa" firstAttribute="width" constant="360" id="nst-c03-aaa"/>
+                            <constraint firstItem="nst-bx-aaa" firstAttribute="height" constant="320" id="nst-c04-aaa"/>
+                            <constraint firstItem="nst-ho-aaa" firstAttribute="top" secondItem="nst-vw-aaa" secondAttribute="top" constant="100" id="nst-c05-aaa"/>
+                            <constraint firstItem="nst-ho-aaa" firstAttribute="leading" secondItem="nst-vw-aaa" secondAttribute="leading" constant="400" id="nst-c06-aaa"/>
+                            <constraint firstItem="nst-gu-aaa" firstAttribute="top" secondItem="nst-bx-aaa" secondAttribute="top" constant="110" id="nst-c07-aaa"/>
+                            <constraint firstItem="nst-v2-aaa" firstAttribute="width" constant="70" id="nst-c08-aaa">
+                                <variation key="heightClass=compact" constant="50"/>
+                            </constraint>
+                        </constraints>
+                        <variation key="default">
+                            <mask key="subviews">
+                                <exclude reference="nst-ho-aaa"/>
+                            </mask>
+                        </variation>
+                        <variation key="widthClass=regular">
+                            <mask key="subviews">
+                                <include reference="nst-ho-aaa"/>
+                            </mask>
+                        </variation>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="nst-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="heart" catalog="system" width="128" height="109"/>
+        <image name="star" catalog="system" width="128" height="116"/>
+        <image name="picture" width="20" height="20"/>
+        <systemColor name="labelColor">
+            <color white="0.0" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemBlueColor">
+            <color red="0.0" green="0.47843137254901963" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGrayColor">
+            <color red="0.55686274509803924" green="0.55686274509803924" blue="0.57647058823529407" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGray6Color">
+            <color red="0.94901960784313721" green="0.94901960784313721" blue="0.96862745098039216" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGreenColor">
+            <color red="0.20392156862745098" green="0.7803921568627451" blue="0.34901960784313724" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemOrangeColor">
+            <color red="1" green="0.58431372549019611" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemPinkColor">
+            <color red="1" green="0.17647058823529413" blue="0.33333333333333331" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemRedColor">
+            <color red="1" green="0.23137254901960785" blue="0.18823529411764706" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemTealColor">
+            <color red="0.18823529411764706" green="0.69019607843137254" blue="0.7803921568627451" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemYellowColor">
+            <color red="1" green="0.80000000000000004" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>

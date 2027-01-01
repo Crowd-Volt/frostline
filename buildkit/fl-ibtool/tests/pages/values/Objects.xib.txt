@@ -1,0 +1,231 @@
+== made 17.0 - -
+== file Objects.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 320 480) UICenter=(160 240) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UITextField(UIBounds=(0 0 200 34) UICenter=(120 37) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=1 UIFont=UIFont|NSFont(UIFontName=&5=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6=@"NSCTFontUIUsageAttribute" &7=@"CTFontRegularUsage" &8=@"NSFontSizeAttribute" NSNumber(NS.dblval=14d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=14d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=14d) UIPlaceholder=@"Message" UITextAlignment=4 UITextColor=&9=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIBorderStyle=3 UIAdjustsFontSizeToFit=T UIMinimumFontSize=17f UIClearButtonOffset=(3 1) UIDisableTextColorUpdateOnTraitCollectionChange=T UIRoundedRectBackgroundCornerRadius=0d) =
+&10=UIButton(UIBounds=(0 0 80 30) UICenter=(60 95) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"Go")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=15d) UIButtonConfiguration=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&11=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=7 NSFirstAttribute=7 NSConstantV2=200d NSShouldBeArchived=T NSConstant=200d) =
+&12=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=
+&13=UILayoutGuide(UILayoutGuideOwningView=&3 UILayoutGuideIdentifier=@"UIViewSafeAreaLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=T UILayoutGuideAllowsNegativeDimensions=T UILayoutGuideSystemConstraints=[
+NSLayoutConstraint(NSFirstItem=&13 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=3 NSSecondAttribute=3 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-top") 
+NSLayoutConstraint(NSFirstItem=&13 NSFirstAttributeV2=1 NSFirstAttribute=1 NSSecondItem=&3 NSSecondAttributeV2=1 NSSecondAttribute=1 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-left") 
+NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=4 NSFirstAttribute=4 NSSecondItem=&13 NSSecondAttributeV2=4 NSSecondAttribute=4 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-bottom") 
+NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=2 NSFirstAttribute=2 NSSecondItem=&13 NSSecondAttributeV2=2 NSSecondAttribute=2 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-right")]) NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&14=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=4 NSFirstAttribute=4 NSRelation=-1 NSSecondItem=
+UILayoutGuide(UILayoutGuideOwningView=&3 UILayoutGuideIdentifier=@"UIViewKeyboardLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F UILayoutGuideSystemConstraints=nil) NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=-10d NSShouldBeArchived=T NSConstant=-10d) =
+&15=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&13 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d)) UIViewLayoutGuides=NSMutableArray(NSInlinedValue=T =&13) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) 
+&16=UILabel(UIBounds=(0 0 80 21) UICenter=(40 10.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Badge" UIFont=&18=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=17d) UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) 
+&19=UITableViewCell(UIBounds=(0 0 320 44) UICenter=(160 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&20=UITableViewCellContentView|UIView(UIBounds=(0 0 320 44) UICenter=(160 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&21=UILabel(UIBounds=(0 0 200 21) UICenter=(120 21.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=&22=@"Row" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 312 1) UICenter=(164 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIReuseIdentifier=&22 UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&20 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) 
+&23=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&24=UIClassSwapper(UIClassName=@"SampleHelper" UIOriginalClassName=@"UICustomObject") 
+&25=UIBarButtonItem(UIEnabled=T UIIsSystemItem=T UISystemItem=4 UIStyle=1) 
+&26=UIBarButtonItem(UICustomView=
+&27=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Button" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) 
+&28=UINavigationItem(UITitle=&29=@"Xib" UIAttributedTitle=NSAttributedString(NSString=&29 NSAttributes={}) UILeftBarButtonItem=
+&30=UIBarButtonItem(UICustomView=
+&31=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Xib left" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) UIRightBarButtonItem=
+&32=UIBarButtonItem(UICustomView=
+&33=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Xib right" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) UILeftBarButtonItems=[&30] UITitleView=
+&34=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Xib title" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UICenterItemGroups=&35=[] UIRightBarButtonItems=[&32] UILargeTitleDisplayMode=0)] UINibObjectsKey=[&1 &2 &3 &16 &19 &23 &24 &25 &26 &28 
+UIKeyboardLayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&36=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F UIKeyboardLayoutGuideFollowsUndocked=F) 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&36 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &11 &12 &14 &15 &4 &10 &20 &21 &27 &34 &30 &32 &31 &33] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&3 UIDestination=NSMutableArray(NSInlinedValue=T =&23) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=&37=@"badge" UISource=&1 UIDestination=&16) 
+UIRuntimeOutletConnection(UILabel=&37 UISource=&3 UIDestination=&16) 
+UIRuntimeOutletConnection(UILabel=@"helper" UISource=&1 UIDestination=&24) 
+UIRuntimeOutletConnection(UILabel=&38=@"panel" UISource=&1 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&24 UIDestination=&3) 
+UIRuntimeEventConnection(UILabel=&39=@"go:" UISource=&23 UIDestination=&24) 
+UIRuntimeEventConnection(UILabel=&39 UISource=&10 UIDestination=&24 UIEventMask=64) 
+UIRuntimeEventConnection(UILabel=@"same:" UISource=&10 UIDestination=&1 UIEventMask=64)] UINibVisibleWindowsKey=&35 UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&27 UIAccessibilityLabel=@"Spoken Button") 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&31 UIAccessibilityLabel=@"Spoken Xib left") 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&34 UIAccessibilityLabel=@"Spoken Xib title") 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&33 UIAccessibilityLabel=@"Spoken Xib right")] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&16 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&16 UIKeyPath=&40=@"font" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=30d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=30d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=30d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+&42=UITraitCollection() UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&27 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&27 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&34 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&34 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&31 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&31 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&33 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&33 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet())] UINibKeyValuePairsKey=&35 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== file Objects.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UITextField(UIBounds=(0 0 200 34) UICenter=(120 37) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=1 UIFont=UIFont|NSFont(UIFontName=&5=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6=@"NSCTFontUIUsageAttribute" &7=@"CTFontRegularUsage" &8=@"NSFontSizeAttribute" NSNumber(NS.dblval=14d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=14d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=14d) UIPlaceholder=@"Message" UITextAlignment=4 UITextColor=&9=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIBorderStyle=3 UIAdjustsFontSizeToFit=T UIMinimumFontSize=17f UIClearButtonOffset=(3 1) UIDisableTextColorUpdateOnTraitCollectionChange=T UIRoundedRectBackgroundCornerRadius=0d) =
+&10=UIButton(UIBounds=(0 0 80 30) UICenter=(60 95) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"Go")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=15d) UIButtonConfiguration=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&11=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=7 NSFirstAttribute=7 NSConstantV2=200d NSShouldBeArchived=T NSConstant=200d) =
+&12=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=
+&13=UILayoutGuide(UILayoutGuideOwningView=&3 UILayoutGuideIdentifier=@"UIViewSafeAreaLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=T UILayoutGuideAllowsNegativeDimensions=T UILayoutGuideSystemConstraints=[
+NSLayoutConstraint(NSFirstItem=&13 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=3 NSSecondAttribute=3 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-top") 
+NSLayoutConstraint(NSFirstItem=&13 NSFirstAttributeV2=1 NSFirstAttribute=1 NSSecondItem=&3 NSSecondAttributeV2=1 NSSecondAttribute=1 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-left") 
+NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=4 NSFirstAttribute=4 NSSecondItem=&13 NSSecondAttributeV2=4 NSSecondAttribute=4 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-bottom") 
+NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=2 NSFirstAttribute=2 NSSecondItem=&13 NSSecondAttributeV2=2 NSSecondAttribute=2 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-right")]) NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&14=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=4 NSFirstAttribute=4 NSRelation=-1 NSSecondItem=
+UILayoutGuide(UILayoutGuideOwningView=&3 UILayoutGuideIdentifier=@"UIViewKeyboardLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F UILayoutGuideSystemConstraints=nil) NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=-10d NSShouldBeArchived=T NSConstant=-10d) =
+&15=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&13 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d)) UIViewLayoutGuides=NSMutableArray(NSInlinedValue=T =&13) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) 
+&16=UILabel(UIBounds=(0 0 80 21) UICenter=(40 10.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Badge" UIFont=&18=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=17d) UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) 
+&19=UITableViewCell(UIBounds=(0 0 320 44) UICenter=(160 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&20=UITableViewCellContentView|UIView(UIBounds=(0 0 320 44) UICenter=(160 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&21=UILabel(UIBounds=(0 0 200 21) UICenter=(120 21.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=&22=@"Row" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 312 1) UICenter=(164 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIReuseIdentifier=&22 UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&20 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) 
+&23=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&24=UIClassSwapper(UIClassName=@"SampleHelper" UIOriginalClassName=@"UICustomObject") 
+&25=UIBarButtonItem(UIEnabled=T UIIsSystemItem=T UISystemItem=4 UIStyle=1) 
+&26=UIBarButtonItem(UICustomView=
+&27=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Button" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) 
+&28=UINavigationItem(UITitle=&29=@"Xib" UIAttributedTitle=NSAttributedString(NSString=&29 NSAttributes={}) UILeftBarButtonItem=
+&30=UIBarButtonItem(UICustomView=
+&31=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Xib left" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) UIRightBarButtonItem=
+&32=UIBarButtonItem(UICustomView=
+&33=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Xib right" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) UILeftBarButtonItems=[&30] UITitleView=
+&34=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Xib title" UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UICenterItemGroups=&35=[] UIRightBarButtonItems=[&32] UILargeTitleDisplayMode=0)] UINibObjectsKey=[&1 &2 &3 &16 &19 &23 &24 &25 &26 &28 
+UIKeyboardLayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&36=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F UIKeyboardLayoutGuideFollowsUndocked=F) 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&36 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &11 &12 &14 &15 &4 &10 &20 &21 &27 &34 &30 &32 &31 &33] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&3 UIDestination=NSMutableArray(NSInlinedValue=T =&23) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=&37=@"badge" UISource=&1 UIDestination=&16) 
+UIRuntimeOutletConnection(UILabel=&37 UISource=&3 UIDestination=&16) 
+UIRuntimeOutletConnection(UILabel=@"helper" UISource=&1 UIDestination=&24) 
+UIRuntimeOutletConnection(UILabel=&38=@"panel" UISource=&1 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&24 UIDestination=&3) 
+UIRuntimeEventConnection(UILabel=&39=@"go:" UISource=&23 UIDestination=&24) 
+UIRuntimeEventConnection(UILabel=&39 UISource=&10 UIDestination=&24 UIEventMask=64) 
+UIRuntimeEventConnection(UILabel=@"same:" UISource=&10 UIDestination=&1 UIEventMask=64)] UINibVisibleWindowsKey=&35 UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&27 UIAccessibilityLabel=@"Spoken Button") 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&31 UIAccessibilityLabel=@"Spoken Xib left") 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&34 UIAccessibilityLabel=@"Spoken Xib title") 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&33 UIAccessibilityLabel=@"Spoken Xib right")] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&16 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&16 UIKeyPath=&40=@"font" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=30d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=30d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=30d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+&42=UITraitCollection() UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&27 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&27 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&34 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&34 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&31 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&31 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&33 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&33 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet())] UINibKeyValuePairsKey=&35 IBUINibLNEVersionKey=1)
+== made 17.0 Base.lproj SceneApp
+== file Objects.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 320 480) UICenter=(160 240) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UITextField(UIBounds=(0 0 200 34) UICenter=(120 37) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIContentHorizontalAlignment=1 UIFont=UIFont|NSFont(UIFontName=&5=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6=@"NSCTFontUIUsageAttribute" &7=@"CTFontRegularUsage" &8=@"NSFontSizeAttribute" NSNumber(NS.dblval=14d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=14d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=14d) UIPlaceholder=NSLocalizableString(NS.bytes="Message" NSKey=@"car-f0-aaa.placeholder" NSDev=@"Message") UITextAlignment=4 UITextColor=&9=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIBorderStyle=3 UIAdjustsFontSizeToFit=T UIMinimumFontSize=17f UIClearButtonOffset=(3 1) UIDisableTextColorUpdateOnTraitCollectionChange=T UIRoundedRectBackgroundCornerRadius=0d) =
+&10=UIButton(UIBounds=(0 0 80 30) UICenter=(60 95) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Go" NSKey=@"car-b0-aaa.normalTitle" NSDev=@"Go"))) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=15d) UIButtonConfiguration=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&11=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=7 NSFirstAttribute=7 NSConstantV2=200d NSShouldBeArchived=T NSConstant=200d) =
+&12=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=
+&13=UILayoutGuide(UILayoutGuideOwningView=&3 UILayoutGuideIdentifier=@"UIViewSafeAreaLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=T UILayoutGuideAllowsNegativeDimensions=T UILayoutGuideSystemConstraints=[
+NSLayoutConstraint(NSFirstItem=&13 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&3 NSSecondAttributeV2=3 NSSecondAttribute=3 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-top") 
+NSLayoutConstraint(NSFirstItem=&13 NSFirstAttributeV2=1 NSFirstAttribute=1 NSSecondItem=&3 NSSecondAttributeV2=1 NSSecondAttribute=1 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-left") 
+NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=4 NSFirstAttribute=4 NSSecondItem=&13 NSSecondAttributeV2=4 NSSecondAttribute=4 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-bottom") 
+NSLayoutConstraint(NSFirstItem=&3 NSFirstAttributeV2=2 NSFirstAttribute=2 NSSecondItem=&13 NSSecondAttributeV2=2 NSSecondAttribute=2 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-right")]) NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&14=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=4 NSFirstAttribute=4 NSRelation=-1 NSSecondItem=
+UILayoutGuide(UILayoutGuideOwningView=&3 UILayoutGuideIdentifier=@"UIViewKeyboardLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F UILayoutGuideSystemConstraints=nil) NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=-10d NSShouldBeArchived=T NSConstant=-10d) =
+&15=NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&13 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d)) UIViewLayoutGuides=NSMutableArray(NSInlinedValue=T =&13) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) 
+&16=UILabel(UIBounds=(0 0 80 21) UICenter=(40 10.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17=@"{251, 251}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Badge" NSKey=@"bad-l0-aaa.text" NSDev=@"Badge") UIFont=&18=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=17d) UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) 
+&19=UITableViewCell(UIBounds=(0 0 320 44) UICenter=(160 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&20=UITableViewCellContentView|UIView(UIBounds=(0 0 320 44) UICenter=(160 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&21=UILabel(UIBounds=(0 0 200 21) UICenter=(120 21.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Row" NSKey=@"cel-l0-aaa.text" NSDev=&22=@"Row") UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 312 1) UICenter=(164 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIReuseIdentifier=&22 UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&20 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) 
+&23=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&24=UIClassSwapper(UIClassName=@"SampleHelper" UIOriginalClassName=@"UICustomObject") 
+&25=UIBarButtonItem(UIEnabled=T UIIsSystemItem=T UISystemItem=4 UIStyle=1) 
+&26=UIBarButtonItem(UICustomView=
+&27=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Button" NSKey=@"xib-l0-aaa.text" NSDev=@"Button") UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) 
+&28=UINavigationItem(UITitle=&29=NSLocalizableString(NS.bytes="Xib" NSKey=@"xin-n0-aaa.title" NSDev=@"Xib") UIAttributedTitle=NSAttributedString(NSString=&29 NSAttributes={}) UILeftBarButtonItem=
+&30=UIBarButtonItem(UICustomView=
+&31=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Xib left" NSKey=@"xinl-l0-aaa.text" NSDev=@"Xib left") UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) UIRightBarButtonItem=
+&32=UIBarButtonItem(UICustomView=
+&33=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Xib right" NSKey=@"xinr-l0-aaa.text" NSDev=@"Xib right") UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UIEnabled=T UIStyle=1) UILeftBarButtonItems=[&30] UITitleView=
+&34=UILabel(UIBounds=(0 0 80 30) UICenter=(40 15) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewContentHuggingPriority=&17 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=NSLocalizableString(NS.bytes="Xib title" NSKey=@"xin-t0-aaa.text" NSDev=@"Xib title") UIFont=&18 UITextColor=&9 UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) UICenterItemGroups=&35=[] UIRightBarButtonItems=[&32] UILargeTitleDisplayMode=0)] UINibObjectsKey=[&1 &2 &3 &16 &19 &23 &24 &25 &26 &28 
+UIKeyboardLayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&36=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F UIKeyboardLayoutGuideFollowsUndocked=F) 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&36 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &11 &12 &14 &15 &4 &10 &20 &21 &27 &34 &30 &32 &31 &33] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&3 UIDestination=NSMutableArray(NSInlinedValue=T =&23) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=&37=@"badge" UISource=&1 UIDestination=&16) 
+UIRuntimeOutletConnection(UILabel=&37 UISource=&3 UIDestination=&16) 
+UIRuntimeOutletConnection(UILabel=@"helper" UISource=&1 UIDestination=&24) 
+UIRuntimeOutletConnection(UILabel=&38=@"panel" UISource=&1 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&24 UIDestination=&3) 
+UIRuntimeEventConnection(UILabel=&39=@"go:" UISource=&23 UIDestination=&24) 
+UIRuntimeEventConnection(UILabel=&39 UISource=&10 UIDestination=&24 UIEventMask=64) 
+UIRuntimeEventConnection(UILabel=@"same:" UISource=&10 UIDestination=&1 UIEventMask=64)] UINibVisibleWindowsKey=&35 UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&27 UIAccessibilityLabel=NSLocalizableString(NS.bytes="Spoken Button" NSKey=@"xib-l0-aaa.accessibilityLabel" NSDev=@"Spoken Button")) 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&31 UIAccessibilityLabel=NSLocalizableString(NS.bytes="Spoken Xib left" NSKey=@"xinl-l0-aaa.accessibilityLabel" NSDev=@"Spoken Xib left")) 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&34 UIAccessibilityLabel=NSLocalizableString(NS.bytes="Spoken Xib title" NSKey=@"xin-t0-aaa.accessibilityLabel" NSDev=@"Spoken Xib title")) 
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&33 UIAccessibilityLabel=NSLocalizableString(NS.bytes="Spoken Xib right" NSKey=@"xinr-l0-aaa.accessibilityLabel" NSDev=@"Spoken Xib right"))] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&16 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&16 UIKeyPath=&40=@"font" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41=UIFont|NSFont(UIFontName=&5 UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={&6 &7 &8 NSNumber(NS.dblval=30d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=30d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&5 NSSize=30d)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+&42=UITraitCollection() UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&27 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&27 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&34 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&34 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&31 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&31 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet()) 
+_UITraitStorageList(UITopLevelObject=&33 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&33 UIKeyPath=&40 UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass=2) UIValue=&41) =
+_UIAttributeTraitStorageRecord(UITraitCollection=&42 UIValue=&18)))] UIDescendants=NSSet())] UINibKeyValuePairsKey=&35 IBUINibLNEVersionKey=1)

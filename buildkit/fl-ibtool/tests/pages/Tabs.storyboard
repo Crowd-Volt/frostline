@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="T">
+  <scenes>
+    <scene sceneID="ST">
+      <objects>
+        <tabBarController title="Tabs" customClass="Tabs" customModuleProvider="target" storyboardIdentifier="tabs" id="T" sceneMemberID="viewController">
+          <tabBar key="tabBar" contentMode="scaleToFill" translucent="NO" barStyle="black" itemPositioning="centered" itemWidth="60" itemSpacing="8" selectionIndicatorImage="pic" backgroundImage="pic" id="rT">
+            <rect key="frame" x="0" y="769" width="393" height="49"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMinY="YES"/>
+            <color key="barTintColor" red="0.5" green="0.2" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+            <color key="selectedImageTintColor" red="1" green="0.2" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+          </tabBar>
+          <connections>
+            <segue destination="N" kind="relationship" relationship="viewControllers" id="rTN"/>
+            <segue destination="A" kind="relationship" relationship="viewControllers" id="rTA"/>
+            <segue destination="B" kind="relationship" relationship="viewControllers" id="rTB"/>
+            <segue destination="I" kind="relationship" relationship="viewControllers" id="rTI"/>
+            <segue destination="D" kind="relationship" relationship="viewControllers" id="rTD"/>
+            <segue destination="E" kind="relationship" relationship="viewControllers" id="rTE"/>
+            <segue destination="Z" kind="show" identifier="gt1" id="gt1"/>
+            <segue destination="Z" kind="presentation" identifier="gt2" id="gt2"/>
+          </connections>
+        </tabBarController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRT" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SN">
+      <objects>
+        <navigationController id="N" sceneMemberID="viewController">
+          <tabBarItem key="tabBarItem" title="Home" badgeValue="3" springLoaded="YES" tag="7" id="IN">
+            <imageReference key="image" image="star" catalog="system" symbolScale="large"/>
+            <imageReference key="selectedImage" image="star" catalog="system" symbolScale="large"/>
+            <imageReference key="landscapeImage" image="star" catalog="system" symbolScale="large"/>
+            <imageReference key="largeContentSizeImage" image="star" catalog="system" symbolScale="large"/>
+            <color key="badgeColor" red="1" green="0.2" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+            <inset key="imageInsets" minX="1" minY="2" maxX="3" maxY="4"/>
+            <offsetWrapper key="titlePositionAdjustment" horizontal="2" vertical="-3"/>
+          </tabBarItem>
+          <navigationBar key="navigationBar" contentMode="scaleToFill" id="NBN">
+            <rect key="frame" x="0" y="59" width="393" height="44"/>
+            <autoresizingMask key="autoresizingMask"/>
+          </navigationBar>
+          <connections>
+            <segue destination="R" kind="relationship" relationship="rootViewController" id="rrN"/>
+            <segue destination="Z" kind="show" identifier="gn1" id="gn1"/>
+          </connections>
+        </navigationController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRN" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SR">
+      <objects>
+        <viewController id="R" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VR">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+          <navigationItem key="navigationItem" title="Root" id="NIR"/>
+          <connections>
+            <segue destination="Z" kind="show" identifier="gr1" id="gr1"/>
+            <segue destination="Z" kind="show" identifier="gr2" id="gr2"/>
+          </connections>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRR" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SA">
+      <objects>
+        <viewController id="A" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VA">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+          <tabBarItem key="tabBarItem" systemItem="search" enabled="NO" id="IA"/>
+          <connections>
+            <segue destination="Z" kind="custom" customClass="Q" identifier="ga1" id="ga1"/>
+          </connections>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRA" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SB">
+      <objects>
+        <viewController id="B" title="B" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VB">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+          <tabBarItem key="tabBarItem" title="Pic" image="pic" selectedImage="pic" customClass="Item" customModuleProvider="target" id="IB"/>
+          <connections>
+            <segue destination="Z" kind="presentation" identifier="gb1" id="gb1"/>
+          </connections>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRB" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SI">
+      <objects>
+        <tabBarController id="I" sceneMemberID="viewController">
+          <tabBarItem key="tabBarItem" title="Inner" id="II">
+            <imageReference key="image" image="star" catalog="system" symbolScale="large"/>
+          </tabBarItem>
+          <tabBar key="tabBar" contentMode="scaleToFill" id="rI">
+            <rect key="frame" x="0" y="769" width="393" height="49"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMinY="YES"/>
+          </tabBar>
+          <connections>
+            <segue destination="F" kind="relationship" relationship="viewControllers" id="rIF"/>
+            <segue destination="G" kind="relationship" relationship="viewControllers" id="rIG"/>
+            <segue destination="Z" kind="show" identifier="gi1" id="gi1"/>
+          </connections>
+        </tabBarController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRI" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SD">
+      <objects>
+        <viewController id="D" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VD">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRD" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SE">
+      <objects>
+        <viewController id="E" title="E" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VE">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRE" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SF">
+      <objects>
+        <viewController id="F" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VF">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+          <connections>
+            <segue destination="Z" kind="show" identifier="gf1" id="gf1"/>
+          </connections>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRF" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SG">
+      <objects>
+        <viewController id="G" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VG">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+          <tabBarItem key="tabBarItem" title="G" id="IG">
+            <imageReference key="image" image="moon" catalog="system" symbolScale="large"/>
+          </tabBarItem>
+          <connections>
+            <segue destination="Z" kind="show" identifier="gg1" id="gg1"/>
+          </connections>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRG" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SH">
+      <objects>
+        <tabBarController storyboardIdentifier="empty" id="H" sceneMemberID="viewController">
+          <connections/>
+        </tabBarController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRH" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+    <scene sceneID="SZ">
+      <objects>
+        <viewController id="Z" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VZ">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews/>
+          </view>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRZ" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+  </scenes>
+  <resources>
+    <image name="moon" catalog="system" width="128" height="121"/>
+    <image name="pic" width="20" height="20"/>
+    <image name="star" catalog="system" width="128" height="121"/>
+  </resources>
+</document>
