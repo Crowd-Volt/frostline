@@ -9998,14 +9998,16 @@ def main(config=DEFAULT_CONFIG):
     # canon4.10 P99: key = sha256(name, argv with the run dir, provider tree, Skia include tree and compiler lane (<NATIVE_BUILD>,
     # never opened on replay) normalised, sha256 of each provider/run file it names or reads per -MD); outputs kept byte for byte.
     named = prebuilt_roots(run, SRC)   # once a launch: 96 steps ask 4,500 times
+    rnskia = [] if args.rnskia_include is None else [(str(args.rnskia_include), '<RNSKIA>'),
+                                                     (str(Path(args.rnskia_include).parent.parent), '<RNSKIAROOT>')]
     index = cache(lambda store: json.loads((store / 'index.json').read_text()))
 
     def prebuilt_norm(argv):
         out = []
         for a in argv:
             a = prebuilt_norm_arg(a, named).replace(native, h.NATIVE_BUILD)   # keys name the lane, not its folder
-            if args.rnskia_include is not None:
-                a = a.replace(str(args.rnskia_include), '<RNSKIA>').replace(str(Path(args.rnskia_include).parent.parent), '<RNSKIAROOT>')
+            for folder, mark in rnskia:
+                a = a.replace(folder, mark)
             out.append(a)
         return out
 
@@ -10018,8 +10020,8 @@ def main(config=DEFAULT_CONFIG):
                     names.add(a)
         return sorted(names)
 
-    def prebuilt_key(name, argv, files):
-        h = hashlib.sha256(json.dumps([name, prebuilt_norm(argv)]).encode())
+    def prebuilt_key(name, normed, files):   # NORMED: the step's arguments, normalised
+        h = hashlib.sha256(json.dumps([name, normed]).encode())
         for f in files:
             h.update(('%s %s\n' % (prebuilt_norm([f])[0], sha(f))).encode())
         return h.hexdigest()
@@ -10056,11 +10058,12 @@ def main(config=DEFAULT_CONFIG):
 
     def prebuilt_replay(name, argv):
         store = args.prebuilt_store
-        cands = index(store).get(name + ' ' + hashlib.sha256(json.dumps(prebuilt_norm(argv)).encode()).hexdigest(), [])
+        normed = prebuilt_norm(argv)
+        cands = index(store).get(name + ' ' + hashlib.sha256(json.dumps(normed).encode()).hexdigest(), [])
         for key in cands:
             meta = json.loads((store / key / 'meta.json').read_text())
             files = [prebuilt_unnorm_arg(a, named) for a in meta['files']]
-            if all(os.path.isfile(f) for f in files) and prebuilt_key(name, argv, files) == key:
+            if all(os.path.isfile(f) for f in files) and prebuilt_key(name, normed, files) == key:
                 for i, out in enumerate(prebuilt_outputs(argv)):
                     src = store / key / ('out%d' % i)
                     assert sha(src) == meta['outputs'][i]['sha256'], 'prebuilt output differs from its entry'
@@ -10080,7 +10083,7 @@ def main(config=DEFAULT_CONFIG):
     def prebuilt_store_step(name, argv, deps=()):
         rec = args.prebuilt_record
         files = prebuilt_files(argv, deps)
-        key = prebuilt_key(name, argv, files)
+        key = prebuilt_key(name, prebuilt_norm(argv), files)
         d = rec / key
         label = args.prebuilt_label or 'default'
         if (d / 'meta.json').exists():   # canon4.11 P118: one entry, every label that used it
