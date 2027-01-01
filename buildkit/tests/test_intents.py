@@ -97,7 +97,7 @@ class Classes(support.Case):
                 (but(lambda d: d['INIntents'][0]['INIntentParameters'][0].update(INIntentParameterEnumTypeNamespace='other')), 'external type namespace: other'),
                 (but(lambda d: d['INIntents'][0]['INIntentParameters'][0].update(INIntentParameterName='a; b')), "identifier 'a; b'"),
                 (but(lambda d: d['INIntents'][0]['INIntentResponse']['INIntentResponseCodes'][0].update(INIntentResponseCodeFormatString='${none}')), 'response template reference: none'),
-                (but(lambda d: d['INIntents'][0].update(INIntentName='Choice', INIntentClassName='SPChoice', INIntentClassPrefix='')), 'collision: SPChoice'),
+                (but(lambda d: d['INIntents'][0].update(INIntentClassName='Choice')), 'collision: Choice'),
                 (but(lambda d: d.pop('INIntentDefinitionModelVersion')), 'INIntentDefinitionModelVersion'),
                 (but(lambda d: d['INIntents'][0].pop('INIntentName')), 'has no'), ([], 'expected dictionary')):
             with self.subTest(words):
@@ -122,6 +122,13 @@ class Classes(support.Case):
         system = {'INIntentDefinitionModelVersion': '1.2', 'INIntents': [{'INIntentName': 'SendMessage', 'INIntentType': 'System'}]}
         self.assertEqual(self.made(system, 'compile').joinpath('A.intentdefinition').is_file(), True)
         self.assertEqual(self.said, '')
+        for given, own in (((), None), (('-classPrefix', 'SP'), 'SP')):
+            definition = {**request('Integer'), 'INTypes': [{'INTypeName': 'Bowl', 'INTypeDisplayName': 'Bowl', 'INTypeClassPrefix': 'OLD'}]}
+            definition['INIntents'].append({'INIntentName': 'SendMessage', 'INIntentType': 'System'})
+            made = plistlib.loads((self.made(definition, 'compile', *given) / 'A.intentdefinition').read_bytes())
+            self.assertEqual([one.get('INIntentClassPrefix') for one in made['INIntents']] + [made['INTypes'][0].get('INTypeClassPrefix')], [own, 'IN', own])
+        definition['INIntents'][0]['INIntentClassPrefix'] = 'OLD'
+        self.assertIn('@objc(SPProbeIntegerIntent)', (self.made(definition, 'generate', '-language', 'Swift', '-classPrefix', 'SP') / 'SPProbeIntegerIntent.swift').read_text())
         self.assertEqual(list(self.made(system, 'generate').glob('*')), [], "Apple's own intents have their classes in the SDK")
 
 
