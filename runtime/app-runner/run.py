@@ -698,11 +698,8 @@ def configure_xct_launch(xct, argv, env, app_copy, executable, software_display,
         assert argv.count(exe) == 1, 'app executable not in argv'
         argv[argv.index(exe)] = str(agent)
     argv = [subst(a) if isinstance(a, str) else a for a in argv]
-    # metal-16: a child variable's value (TestingEnvironmentVariables, a caller's child env) by its length only, as the jobs'
-    # spawn-env dumps keep it (arm-display/spawn_env_dump.h)
-    record['xct_launch'] = {'argv': argv, 'env': {k: '<%d bytes>' % len(v.encode()) if k.startswith('FROSTLINE_CHILD_ENV_') else v
-                                                  for k, v in env.items()
-                                                  if 'XCT' in k or k.startswith(('DYLD_', 'FROSTLINE_CHILD_ENV_', 'TZ'))}}
+    record['xct_launch'] = {'argv': argv, 'env': recorded_env({k: v for k, v in env.items()
+                                                               if 'XCT' in k or k.startswith(('DYLD_', 'FROSTLINE_CHILD_ENV_', 'TZ'))})}
     return argv
 
 
@@ -7947,13 +7944,23 @@ def secret_exec_env(env, launch_secrets):
     return dict(env, __mldr_secret_argv='%s:%s' % (launch_secrets['nonce'], ','.join(_secret_arg_hex(launch_secrets))))
 
 
+def recorded_env(env):
+    """metal-16: an environment as a record keeps it: a child variable's value (TestingEnvironmentVariables, a caller's child env)
+    by its length only, as the jobs' spawn-env dumps keep it (arm-display/spawn_env_dump.h)"""
+    return {k: '<%d bytes>' % len(v.encode()) if k.startswith('FROSTLINE_CHILD_ENV_') else v for k, v in env.items()}
+
+
 def masked_launch(launch, launch_secrets):
-    """record['launch'] as result.json keeps it: secret arguments as <secret:NAME> whatever their length. The real argv
-    stays in memory for the relaunch and control/launch.json (host-owned, 0600)."""
-    mask = launch_secrets.get('argv_mask') or {}
-    if not mask or not isinstance(launch, dict) or not isinstance(launch.get('argv'), list):
+    """record['launch'] as result.json keeps it: secret arguments as <secret:NAME> whatever their length, the environment as
+    recorded_env has it. The real ones stay in memory for the relaunch and control/launch.json (host-owned, 0600)."""
+    if not isinstance(launch, dict):
         return launch
-    return dict(launch, argv=['<secret:%s>' % mask[i] if i in mask else a for i, a in enumerate(launch['argv'])])
+    out, mask = dict(launch), launch_secrets.get('argv_mask') or {}
+    if mask and isinstance(launch.get('argv'), list):
+        out['argv'] = ['<secret:%s>' % mask[i] if i in mask else a for i, a in enumerate(launch['argv'])]
+    if isinstance(launch.get('env'), dict):
+        out['env'] = recorded_env(launch['env'])
+    return out
 
 
 def recorded_launch_args(launch_secrets):
@@ -7983,7 +7990,7 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
         # lab 4 L4-0047: atomic replace; a teardown kill during an in-place rewrite left an empty 0-byte record (MEASURED)
         out = record if full else {k: compact(v) if k in ('resource_view', 'runtime_additions') else v
                                    for k, v in record.items()}
-        if launch_secrets.get('argv_mask') and 'launch' in out:
+        if 'launch' in out:
             out = dict(out, launch=masked_launch(out['launch'], launch_secrets))
         text = json.dumps(out, separators=(',', ':'), default=view_json_default)
         for name, value in launch_secrets['redact']:   # canon4.26 goal 2: a secret value never reaches the record
