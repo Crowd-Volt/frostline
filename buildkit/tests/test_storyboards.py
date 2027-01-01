@@ -92,6 +92,16 @@ class Interfaces(support.Case):
             self.assertIn(said, self.call('--compile', self.out / 'Cell.nib', self.file('Cell.xib', text), code=1))
         self.assertEqual(self.said(self.compiler), [])
 
+    def test_the_fonts_of_a_page_are_named_in_info_plist(self):
+        """Each once, in the order of the file, also one that nothing uses; and only when the engine asks"""
+        def named(name, *words, fonts='<array key="Zeta.ttf"><string>Zeta-Regular</string></array><array key="Fonts/Alpha.otf"/><array key="Zeta.ttf"/>'):
+            source, part = self.file(name, STORYBOARD % ('<customFonts key="customFonts">%s</customFonts>' % fonts)), self.dir / 'part.plist'
+            self.call(*words, '--output-partial-info-plist', part, '--compilation-directory', self.out, source)
+            return plistlib.loads(part.read_bytes())
+        for name in ('Main.storyboard', 'Cell.xib'):
+            self.assertEqual(named(name, '--auto-activate-custom-fonts'), {'UIAppFonts': ['Zeta.ttf', 'Fonts/Alpha.otf']})
+            self.assertEqual((named(name), named(name, '--auto-activate-custom-fonts', fonts='')), ({}, {}))
+
     def test_the_strings_of_other_languages(self):
         source, strings = self.file('Base.lproj/Main.storyboard', STORYBOARD % ''), self.file('de.lproj/Main.strings', '"a" = "b";')
         words = ['--compilation-directory', self.out, '--companion-strings-file', 'de:%s' % strings, source]

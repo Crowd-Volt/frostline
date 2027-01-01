@@ -11,6 +11,7 @@ kind) stops the build. Options that only shape Xcode's report are taken and have
 engine says which of them this call puts into the product."""
 import argparse
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,11 @@ def look(source):
         ib_input.validate(source)
     except (ET.ParseError, OSError, ValueError) as error:
         stop('%s: %s' % (source, error))
+
+
+def fonts(source):
+    """The files of the fonts that the document SOURCE lists as the app's own. iOS finds such a font only when Info.plist names its file."""
+    return [one.get('key') for one in ET.parse(source).getroot().findall('customFonts/array') if one.get('key')]
 
 
 def shortened(source, work):
@@ -130,6 +136,9 @@ def main(words):
         for source in given.inputs:
             compile_one(source, given)
         companions(given)
+        named = list(dict.fromkeys(font for source in given.inputs for font in fonts(source))) if given.auto_activate_custom_fonts and given.output_partial_info_plist else []
+        if named:
+            Path(given.output_partial_info_plist).write_bytes(plistlib.dumps({'UIAppFonts': named}))
     sys.stdout.write(EMPTY)
 
 
