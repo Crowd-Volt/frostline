@@ -1,0 +1,501 @@
+SweetPad: the content of a cell. A table cell with a content configuration shows its two texts in a list content view, in one of twelve styles; it was empty. The line under the cell begins below the text. A table keeps that its margins are its own, and that its cells follow the readable width.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 830f087..2d01dce 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -26,6 +26,7 @@ mod framework_views;
+ pub(super) mod gestures;
+ mod images;
+ mod layout_guides;
++mod list_content;
+ mod lists;
+ mod more_views;
+ mod navigation;
+@@ -588,6 +589,14 @@ impl<'a> Encoder<'a> {
+             self.special_classes
+                 .insert(std::ptr::from_ref(content), "_UIVisualEffectContentView");
+         }
++        // Frostline: a configuration puts a view of its own in the cell.
++        if element.name == "tableViewCell"
++            && list_content::configuration(element).is_some()
++            && let Some(content) = element.child("tableViewCellContentView")
++        {
++            self.special_classes
++                .insert(std::ptr::from_ref(content), list_content::VIEW);
++        }
+         let class = if let Some(&class) = self.special_classes.get(&std::ptr::from_ref(element)) {
+             class
+         } else if element.name == "label"
+@@ -724,6 +733,7 @@ impl<'a> Encoder<'a> {
+                 | "segments"
+                 | "items"
+                 | "wkWebViewConfiguration" => {}
++                "listContentConfiguration" if list_content::configuration(element).is_some() => {}
+                 name if IGNORED.contains(&name) => {}
+                 // Frostline: the app runs without it, so it is said and left
+                 // out. A connection to something inside is an error still.
+@@ -745,6 +755,10 @@ impl<'a> Encoder<'a> {
+     fn ui_view(&mut self, element: &Element) -> Result<Id, String> {
+         let id = element.attr("id").unwrap_or("<anonymous>");
+         let object = self.object_for(element)?;
++        // Frostline: the cell has written it already.
++        if self.special_classes.get(&std::ptr::from_ref(element)) == Some(&list_content::VIEW) {
++            return Ok(object);
++        }
+         let previous_trait_root = self.current_trait_root;
+         self.current_trait_root.get_or_insert(object);
+         if !self
+@@ -1111,6 +1125,16 @@ impl<'a> Encoder<'a> {
+         if yes(element, "layoutMarginsFollowReadableWidth") {
+             self.graph
+                 .set(object, "UIViewLayoutMarginsFollowReadableWidth", true);
++            if element.name == "tableView" {
++                self.graph
++                    .set(object, "UICellLayoutMarginsFollowReadableWidth", true);
++            }
++        }
++        if element.name == "tableView"
++            && (keyed(element, "edgeInsets", "layoutMargins").is_some()
++                || keyed(element, "directionalEdgeInsets", "directionalLayoutMargins").is_some())
++        {
++            self.graph.set(object, "UIUsingCustomLayoutMargins", true);
+         }
+         if let Some(stretch) = keyed(element, "rect", "contentStretch") {
+             let mut values = Vec::new();
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 6c0dbc4..7f72aa5 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -25,12 +25,10 @@ impl Encoder<'_> {
+         height: f64,
+     ) -> Result<Id, String> {
+         let inset = keyed(element, "inset", "separatorInset");
+-        let left = 8.0
+-            + inset
+-                .map(|e| number(e, "minX"))
+-                .transpose()?
+-                .flatten()
+-                .unwrap_or(0.0);
++        let left = match inset {
++            Some(inset) => 8.0 + number(inset, "minX")?.unwrap_or(0.0),
++            None => super::list_content::line(element)?.unwrap_or(8.0),
++        };
+         let object = self.graph.object("_UITableViewCellSeparatorView");
+         self.graph.set(
+             object,
+@@ -110,13 +108,23 @@ impl Encoder<'_> {
+         );
+         self.archive_inset(element, "separatorInset", object, "UISeparatorInset")?;
+         self.table_background(element, object, selection)?;
+-        self.graph
+-            .set(object, "UIContentConfigurationView", Value::Nil);
+         let content = element
+             .child("tableViewCellContentView")
+             .ok_or("a table cell has no content view")?;
+-        self.graph
+-            .set(object, "UIContentView", self.object_for(content)?);
++        let content = self.object_for(content)?;
++        // Frostline: a cell with a configuration shows the texts of that.
++        if let Some(configuration) = super::list_content::configuration(element) {
++            let name = self.graph.string("UIListContentConfiguration");
++            self.graph
++                .set(object, "UIContentConfigurationIdentifier", name);
++            self.graph
++                .set(object, "UIContentConfigurationView", content);
++            self.list_content(element, configuration, content)?;
++        } else {
++            self.graph
++                .set(object, "UIContentConfigurationView", Value::Nil);
++        }
++        self.graph.set(object, "UIContentView", content);
+         for (attribute, key) in [
+             ("textLabel", "UITextLabel"),
+             ("detailTextLabel", "UIDetailTextLabel"),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/list_content.rs b/sweetpad-cli/src/cli/ibtool/uikit/list_content.rs
+new file mode 100644
+index 0000000..af933ef
+--- /dev/null
++++ b/sweetpad-cli/src/cli/ibtool/uikit/list_content.rs
+@@ -0,0 +1,381 @@
++//! Frostline: the content configuration of a table cell. Interface Builder's
++//! compiler puts a list content view in place of the cell's content view and
++//! writes every value of the style, and whether the document changed it.
++
++use super::{Element, Encoder, Fallback, Id, Value, doubles, number, remarks, words, yes};
++
++/// The view that stands for the cell's content view.
++pub(super) const VIEW: &str = "UIListContentView";
++
++/// What sets one style apart from the others.
++struct Style {
++    name: &'static str,
++    number: i64,
++    margins: [f64; 4],
++    /// The second text is small and dark, as in a cell of two lines.
++    caption: bool,
++    /// The first text is grey.
++    grey: bool,
++    /// A header or a footer.
++    edge: bool,
++    sidebar: bool,
++}
++
++const fn style(
++    name: &'static str,
++    number: i64,
++    margins: [f64; 4],
++    [caption, grey, edge, sidebar]: [bool; 4],
++) -> Style {
++    Style { name, number, margins, caption, grey, edge, sidebar }
++}
++
++const CELL: [bool; 4] = [true, false, false, false];
++const VALUE: [bool; 4] = [false; 4];
++const EDGE: [bool; 4] = [false, true, true, false];
++const SIDEBAR: [bool; 4] = [false, false, false, true];
++
++const STYLES: &[Style] = &[
++    style("cell", 0, [11.0, 16.0, 11.0, 8.0], CELL),
++    style("subtitleCell", 1, [4.0, 16.0, 4.0, 8.0], CELL),
++    style("valueCell", 2, [11.0, 16.0, 11.0, 8.0], VALUE),
++    style("plainHeader", 3, [4.0, 8.0, 4.0, 8.0], EDGE),
++    style("plainFooter", 4, [4.0, 8.0, 4.0, 8.0], EDGE),
++    style("groupedHeader", 5, [17.0, 8.0, 6.0, 8.0], EDGE),
++    style("groupedFooter", 6, [6.0, 8.0, 12.0, 8.0], EDGE),
++    style("sidebarCell", 7, [11.0, 8.0, 11.0, 8.0], SIDEBAR),
++    style("sidebarSubtitleCell", 8, [4.0, 8.0, 4.0, 8.0], SIDEBAR),
++    style("sidebarHeader", 9, [11.0, 8.0, 11.0, 8.0], [false, true, false, true]),
++    style("accompaniedSidebarCell", 10, [11.0, 8.0, 11.0, 8.0], SIDEBAR),
++    style("accompaniedSidebarSubtitleCell", 11, [4.0, 8.0, 4.0, 8.0], SIDEBAR),
++];
++
++/// The configuration of a cell whose content view has nothing of its own.
++pub(super) fn configuration(cell: &Element) -> Option<&Element> {
++    let empty = cell
++        .child("tableViewCellContentView")
++        .is_some_and(|content| {
++            content
++                .child("subviews")
++                .is_none_or(|views| views.children.is_empty())
++        });
++    super::keyed(cell, "listContentConfiguration", "contentConfiguration").filter(|_| empty)
++}
++
++fn style_of(element: &Element) -> &'static Style {
++    let numbers: Vec<(&str, i64)> = STYLES.iter().map(|one| (one.name, one.number)).collect();
++    let number = words::word(element, "style", &numbers, 0);
++    STYLES
++        .iter()
++        .find(|one| one.number == number)
++        .unwrap_or(&STYLES[0])
++}
++
++/// Where the line under a cell with a configuration begins: below its text.
++pub(super) fn line(cell: &Element) -> Result<Option<f64>, String> {
++    let Some(element) = configuration(cell) else {
++        return Ok(None);
++    };
++    for (kind, key, side) in [
++        ("directionalEdgeInsets", "directionalLayoutMargins", "leading"),
++        ("edgeInsets", "layoutMargins", "left"),
++    ] {
++        if let Some(margins) = super::keyed(cell, kind, key) {
++            return number(margins, side);
++        }
++    }
++    Ok(Some(style_of(element).margins[1]))
++}
++
++impl Encoder<'_> {
++    /// A value and the word that says whether the document gave it.
++    fn kept(&mut self, object: Id, key: &'static str, own: &'static str, value: impl Into<Value>, given: bool) {
++        self.graph.set(object, key, value);
++        self.graph.set(object, own, given);
++    }
++
++    pub(super) fn list_content(
++        &mut self,
++        cell: &Element,
++        element: &Element,
++        view: Id,
++    ) -> Result<(), String> {
++        let style = style_of(element);
++        // The list view stands in for the content view, so the words of that
++        // one count for nothing. What somebody put into it is told.
++        let content = cell
++            .child("tableViewCellContentView")
++            .ok_or("a table cell has no content view")?;
++        let own = content.children.iter().filter(|child| {
++            !matches!(child.name.as_str(), "rect" | "autoresizingMask" | "subviews")
++        });
++        for child in own {
++            remarks::left_out(content, child);
++        }
++        remarks::nothing(content);
++        let frame = super::keyed(content, "rect", "frame")
++            .ok_or("a cell's content view has no frame")?;
++        let width = number(frame, "width")?.unwrap_or(0.0);
++        let height = number(frame, "height")?.unwrap_or(0.0);
++        self.graph.set(view, "UIBounds", doubles(&[0.0, 0.0, width, height]));
++        self.graph.set(view, "UICenter", doubles(&[width / 2.0, height / 2.0]));
++        for key in ["UIDeepDrawRect", "UIOpaque", "UIAutoresizeSubviews"] {
++            self.graph.set(view, key, true);
++        }
++        self.graph.set(view, "UIViewLayoutMargins", doubles(&style.margins));
++        self.graph.set(view, "UIViewPreservesSuperviewMargins", true);
++        self.graph.set(view, "UIViewPreservesSpecificSuperviewMargins", 10_i64);
++        self.graph.set(view, "UIViewLayoutMarginsAreDirectional", true);
++        self.graph.set(view, "UIViewSemanticContentAttribute", 0_i64);
++        self.large_content_metadata(view);
++
++        let image = self.list_image();
++        let first = self.list_text(cell, element, "text", "contentConfiguration.text", style)?;
++        let second = self.list_text(
++            cell,
++            element,
++            "secondaryText",
++            "contentConfiguration.secondaryText",
++            style,
++        )?;
++        let object = self.graph.object("UIListContentConfiguration");
++        self.graph.set(object, "imageProperties", image);
++        self.graph.set(object, "textProperties", first);
++        self.graph.set(object, "secondaryTextProperties", second);
++        self.kept(
++            object,
++            "axesPreservingSuperviewLayoutMargins",
++            "hasCustomized-axesPreservingSuperviewLayoutMargins",
++            1_i64,
++            false,
++        );
++        let margins: Vec<String> = style.margins.iter().map(ToString::to_string).collect();
++        let margins = self.graph.string(&format!("{{{}}}", margins.join(", ")));
++        self.kept(
++            object,
++            "directionalLayoutMargins",
++            "hasCustomized-directionalLayoutMargins",
++            margins,
++            false,
++        );
++        // Interface Builder gives these four itself, so they always count as given.
++        self.kept(
++            object,
++            "prefersSideBySideTextAndSecondaryText",
++            "hasCustomized-prefersSideBySideTextAndSecondaryText",
++            yes(element, "prefersSideBySideTextAndSecondaryText"),
++            true,
++        );
++        for (attribute, key, own) in [
++            (
++                "imageToTextPadding",
++                "imageToTextPadding",
++                "hasCustomized-imageToTextPadding",
++            ),
++            (
++                "textToSecondaryTextHorizontalPadding",
++                "textToSecondaryTextHorizontalPadding",
++                "hasCustomized-textToSecondaryTextHorizontalPadding",
++            ),
++            (
++                "textToSecondaryTextVerticalPadding",
++                "textToSecondaryTextVerticalPadding",
++                "hasCustomized-textToSecondaryTextVerticalPadding",
++            ),
++        ] {
++            let value = number(element, attribute)?.unwrap_or(0.0);
++            self.kept(object, key, own, Value::Double(value), true);
++        }
++        self.kept(
++            object,
++            "enforcesMinimumHeight",
++            "hasCustomized-enforcesMinimumHeight",
++            !style.edge,
++            false,
++        );
++        self.graph.set(object, "alpha", Value::Double(1.0));
++        self.graph.set(object, "defaultStyle", style.number);
++        self.graph.set(object, "defaultStyle_v2", style.number);
++        self.graph.set(object, "isSidebarStyle", style.sidebar);
++        self.graph.set(view, "configuration", object);
++        Ok(())
++    }
++
++    fn list_image(&mut self) -> Id {
++        let object = self.graph.object("UIListContentImageProperties");
++        self.graph.set(object, "image", Value::Nil);
++        let symbol = self.graph.object("UIImageSymbolConfiguration");
++        self.graph.set(symbol, "UISymbolScale", 3_i64);
++        let body = self.graph.string("UICTFontTextStyleBody");
++        self.graph.set(symbol, "UITextStyle", body);
++        let clear = self.system_color("clearColor", Fallback::White(0.0, 0.0));
++        for (key, own, value) in [
++            (
++                "preferredSymbolConfiguration",
++                "hasCustomized-preferredSymbolConfiguration",
++                Value::Object(symbol),
++            ),
++            ("tintColor", "hasCustomized-tintColor", Value::Nil),
++            (
++                "tintColorTransformerIdentifier",
++                "hasCustomized-tintColorTransformerIdentifier",
++                Value::Int(0),
++            ),
++            ("cornerRadius", "hasCustomized-cornerRadius", Value::Double(0.0)),
++            (
++                "reservedLayoutSize",
++                "hasCustomized-reservedLayoutSize",
++                doubles(&[0.0; 2]),
++            ),
++            ("maximumSize", "hasCustomized-maximumSize", doubles(&[0.0; 2])),
++            (
++                "accessibilityIgnoresInvertColors",
++                "hasCustomized-accessibilityIgnoresInvertColors",
++                Value::Bool(false),
++            ),
++            ("strokeColor", "hasCustomized-strokeColor", Value::Object(clear)),
++            (
++                "strokeColorTransformerIdentifier",
++                "hasCustomized-strokeColorTransformerIdentifier",
++                Value::Int(0),
++            ),
++            ("strokeWidth", "hasCustomized-strokeWidth", Value::Double(0.0)),
++        ] {
++            self.kept(object, key, own, value, false);
++        }
++        object
++    }
++
++    fn list_text(
++        &mut self,
++        cell: &Element,
++        element: &Element,
++        attribute: &str,
++        key: &str,
++        style: &Style,
++    ) -> Result<Id, String> {
++        let first = attribute == "text";
++        let object = self.graph.object("UIListContentTextProperties");
++        let text = element.attr(attribute).or_else(|| {
++            element
++                .children_named("string")
++                .find(|text| text.attr("key") == Some(attribute))
++                .map(|text| text.text.as_str())
++        });
++        let text = text.map(|text| self.text(cell, key, text));
++        self.graph.set(object, "text", text);
++        let font = if style.caption && !first {
++            self.list_font("UICTFontTextStyleCaption1", 12.0, 11.0)
++        } else {
++            self.list_font("UICTFontTextStyleBody", 17.0, 14.0)
++        };
++        let color = if (first && !style.grey) || style.caption {
++            self.system_color("labelColor", Fallback::White(0.0, 1.0))
++        } else {
++            self.system_color(
++                "secondaryLabelColor",
++                Fallback::Rgb(0.235_294_117_6, 0.235_294_117_6, 0.262_745_098, 0.6),
++            )
++        };
++        for (key, own, value) in [
++            ("font", "hasCustomized-font", Value::Object(font)),
++            ("color", "hasCustomized-color", Value::Object(color)),
++            (
++                "colorTransformerIdentifier",
++                "hasCustomized-colorTransformerIdentifier",
++                Value::Int(0),
++            ),
++            ("alignment", "hasCustomized-alignment", Value::Int(0)),
++            ("lineBreakMode", "hasCustomized-lineBreakMode", Value::Int(4)),
++        ] {
++            self.kept(object, key, own, value, false);
++        }
++        self.graph.set(object, "attributedText", Value::Nil);
++        let capitals = first && style.name == "groupedHeader";
++        for (key, own, value) in [
++            (
++                "numberOfLines",
++                "hasCustomized-numberOfLines",
++                Value::Int(i64::from(style.sidebar)),
++            ),
++            (
++                "adjustsFontSizeToFitWidth",
++                "hasCustomized-adjustsFontSizeToFitWidth",
++                Value::Bool(style.sidebar),
++            ),
++            (
++                "minimumScaleFactor",
++                "hasCustomized-minimumScaleFactor",
++                Value::Double(if style.sidebar { 0.9 } else { 0.0 }),
++            ),
++            (
++                "allowsDefaultTighteningForTruncation",
++                "hasCustomized-allowsDefaultTighteningForTruncation",
++                Value::Bool(style.sidebar),
++            ),
++            (
++                "adjustsFontForContentSizeCategory",
++                "hasCustomized-adjustsFontForContentSizeCategory",
++                Value::Bool(true),
++            ),
++            (
++                "showsExpansionTextWhenTruncated",
++                "hasCustomized-showsExpansionTextWhenTruncated",
++                Value::Bool(!style.edge),
++            ),
++            (
++                "transform",
++                "hasCustomized-transform",
++                Value::Int(i64::from(capitals)),
++            ),
++            (
++                "marqueeWhenAncestorFocused",
++                "hasCustomized-marqueeWhenAncestorFocused",
++                Value::Bool(false),
++            ),
++        ] {
++            self.kept(object, key, own, value, false);
++        }
++        Ok(object)
++    }
++
++    /// The font of a text style at its usual size, as UIKit itself gives it.
++    fn list_font(&mut self, style: &str, size: f64, on_a_mac: f64) -> Id {
++        let mut entries = Vec::new();
++        let key = self.graph.string("NSCTFontSizeCategoryAttribute");
++        let value = self
++            .graph
++            .shared("NSNumber", vec![("NS.intval", Value::Int(3))]);
++        entries.push((key, value));
++        let key = self.graph.string("NSCTFontUIUsageAttribute");
++        let value = self.graph.string(style);
++        entries.push((key, value));
++        let key = self.graph.string("NSFontSizeAttribute");
++        let value = self.graph.number(size);
++        entries.push((key, value));
++        let attributes = self.graph.dictionary("NSDictionary", &entries);
++        let descriptor = self.graph.shared(
++            "UIFontDescriptor",
++            vec![
++                ("UIFontDescriptorAttributes", Value::Object(attributes)),
++                ("UIFontDescriptorOptions", Value::Int(2_147_517_444)),
++            ],
++        );
++        let name = self.graph.string(".SFUI-Regular");
++        self.graph.shared(
++            "UIFont",
++            vec![
++                ("UIFontName", Value::Object(name)),
++                ("UIFontDescriptor", Value::Object(descriptor)),
++                ("UIFontPointSize", Value::Double(size)),
++                ("UIFontTextStyleForScaling", Value::Nil),
++                ("UIFontPointSizeForScaling", Value::Double(0.0)),
++                ("UIFontMaximumPointSizeAfterScaling", Value::Double(0.0)),
++                ("UIFontTraits", Value::Int(0)),
++                ("UISystemFont", Value::Bool(true)),
++                ("NSName", Value::Object(name)),
++                ("NSSize", Value::Double(on_a_mac)),
++            ],
++        )
++    }
++}
