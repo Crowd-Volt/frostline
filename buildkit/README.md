@@ -124,7 +124,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **Resources** | asset catalogs with app icons, storyboards and xibs, Core Data models, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md); how near storyboards come to Xcode's: [docs/storyboards.md](docs/storyboards.md) |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 | **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
-| **For an iPhone** | an `.ipa` that you sign yourself: [docs/iphone.md](docs/iphone.md) |
+| **For an iPhone** | an `.ipa` and an `.xcarchive`, signed when you bring a certificate, and a check of either: [docs/iphone.md](docs/iphone.md) |
 | **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |
 | **Scripts and CI** | lines of `xcodebuild` as they are, and an action for GitHub's runners: [docs/xcodebuild.md](docs/xcodebuild.md) |
 
@@ -132,7 +132,8 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 
 Build such an app with Xcode for now. A phone here starts that build too ([Getting started](../docs/getting-started.md#4-your-app)).
 
-- **Builds for the App Store.** An app for a real iPhone is made, but signed for nobody: [docs/iphone.md](docs/iphone.md).
+- **Sending an app to Apple.** An `.ipa` for a real iPhone is made, read for mistakes, and signed with a certificate that you bring ([docs/iphone.md](docs/iphone.md)). Making
+  certificates and profiles, and the upload, are not done here.
 - **These stop the build with a message that says so:** SceneKit's shader caches (`.scncache`), and whatever the compiler for
   storyboards and xibs does not know yet. A storyboard whose names would lie outside the build folder is refused.
 - **Some Metal functions are left out**, and every build ends with their names. The app starts without them: [which ones](docs/resources.md#metal).

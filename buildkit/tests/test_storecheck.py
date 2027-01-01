@@ -32,17 +32,18 @@ MORE = {**PLIST, 'CFBundleExecutable': 'More', 'CFBundleIdentifier': 'dev.exampl
 KIT = {**PLIST, 'CFBundleExecutable': 'Kit', 'CFBundleIdentifier': 'dev.example.Kit', 'CFBundlePackageType': 'FMWK'}
 
 
-def program(kind=2, sdk=27, oldest=17, takes=(), claims=None, pie=True, encryptable=True, bitcode=False, bundle=None, team=None, words=b''):
-    """A program that is signed: for nobody, or for TEAM with the certificate of this test. BUNDLE: (Info.plist, CodeResources) that belong to it"""
+def program(kind=2, sdk=27, oldest=17, takes=(), claims=None, pie=True, encryptable=True, bitcode=False, bundle=None, team=None, words=b'', certificate=CERTIFICATE):
+    """A program that is signed: for nobody, or for TEAM with the CERTIFICATE. BUNDLE: (Info.plist, CodeResources) that belong to it"""
     names = b'\0' + b''.join(name.encode() + b'\0' for name in takes)
     names += b'\0' * (-len(names) % 8)
     table = b''.join(struct.pack('<IBBHQ', names.index(name.encode()), 1, 0, 0, 0) for name in takes)
     parts = [struct.pack('<IIIIII', 0x32, 24, 2, oldest << 16, sdk << 16, 0)]
     parts += [struct.pack('<IIIIII', 0x2c, 24, 0, 0, 0, 0)] * encryptable + [struct.pack('<II16sQQQQIIII', 0x19, 72, b'__LLVM', 0, 0, 0, 0, 0, 0, 0, 0)] * bitcode
-    behind = 32 + sum(map(len, parts)) + 24 + 16
+    behind = 32 + sum(map(len, parts)) + 72 + 24 + 16
+    parts += [struct.pack('<II16sQQQQIIII', 0x19, 72, b'__LINKEDIT', 0, 0, behind, 0, 0, 0, 0, 0)]
     parts += [struct.pack('<IIIIII', 2, 24, behind, len(takes), behind + len(table), len(names))]
     text = plistlib.dumps(claims or {})
-    blobs = {5: struct.pack('>II', 0xfade7171, 8 + len(text)) + text, 0x10000: struct.pack('>II', 0xfade0b01, 8 + len(CERTIFICATE) * bool(team)) + CERTIFICATE * bool(team)}
+    blobs = {5: struct.pack('>II', 0xfade7171, 8 + len(text)) + text, 0x10000: struct.pack('>II', 0xfade0b01, 8 + len(certificate) * bool(team)) + certificate * bool(team)}
 
     def whole(signature):
         made = bytearray(macho(kind, b''.join(parts) + struct.pack('<IIII', 0x1d, 16, limit, len(signature)), len(parts) + 1, rest=table + names + words))
@@ -96,6 +97,17 @@ def assets(size=1024, name='AppIcon', **more):
                    FACETKEYS=[(name.encode() + b'\0', struct.pack('<HHHHHHHHH', 0, 0, 3, 1, 85, 2, 220, 17, 100))], **more)
 
 
+def seal(place, **words):
+    """Write the program of the bundle PLACE, signed, and the list of its files"""
+    about, main = (place / 'Info.plist').read_bytes(), place / plistlib.loads((place / 'Info.plist').read_bytes())['CFBundleExecutable']
+    listed = {str(one.relative_to(place)): {'hash2': hashlib.sha256(one.read_bytes()).digest()} for one in place.rglob('*')
+              if one.is_file() and one not in (place / 'Info.plist', place / 'PkgInfo', main) and one.parent != place / '_CodeSignature'}
+    listed = plistlib.dumps({'files2': listed, 'rules2': {'^.*': True, r'^Info\.plist$': {'omit': True, 'weight': 20.0}, r'^PkgInfo$': {'omit': True, 'weight': 20.0}}})
+    (place / '_CodeSignature').mkdir(exist_ok=True)
+    (place / '_CodeSignature/CodeResources').write_bytes(listed)
+    main.write_bytes(program(bundle=(about, listed), **words))
+
+
 class Checked(Case):
     def app(self, info=None, extension=None, library=None, main=None, more=None, kit=None, team=None, files=None, profile=None):
         """App.app with an extension and a framework. Each word changes one part of it; None as a value in a plist takes the key away"""
@@ -103,8 +115,7 @@ class Checked(Case):
         shutil.rmtree(app, ignore_errors=True)
         for place, base, change, words in ((app / 'Frameworks/Kit.framework', KIT, library, {'kind': 6, **(kit or {})}), (app / 'PlugIns/More.appex', MORE, extension, more or {}),
                                            (app, APP, info, main or {})):
-            about = plistlib.dumps({key: value for key, value in {**base, **(change or {})}.items() if value is not None})
-            self.file(place / 'Info.plist', about)
+            self.file(place / 'Info.plist', plistlib.dumps({key: value for key, value in {**base, **(change or {})}.items() if value is not None}))
             if place == app:
                 for name, data in {'Assets.car': assets(), 'AppIcon60x60@2x.png': b'png', 'PkgInfo': b'APPL????', **(files or {})}.items():
                     if data is not None:
@@ -112,11 +123,7 @@ class Checked(Case):
             if profile and place.suffix != '.framework':
                 self.file(place / 'embedded.mobileprovision', b'0\x82..' + plistlib.dumps({**profile, 'Entitlements': {
                     'application-identifier': 'TEAM.' + base['CFBundleIdentifier'], **profile.get('Entitlements', {})}}) + b'..')
-            listed = {str(one.relative_to(place)): {'hash2': hashlib.sha256(one.read_bytes()).digest()} for one in place.rglob('*') if one.is_file() and one.name not in ('Info.plist', 'PkgInfo')
-                      or one.is_file() and one.parent != place}
-            seal = plistlib.dumps({'files2': listed, 'rules2': {'^.*': True, r'^Info\.plist$': {'omit': True, 'weight': 20.0}, r'^PkgInfo$': {'omit': True, 'weight': 20.0}}})
-            self.file(place / '_CodeSignature/CodeResources', seal)
-            self.file(place / base['CFBundleExecutable'], program(bundle=(about, seal), team=team, **words))
+            seal(place, team=team, **words)
         return app
 
     def pack(self, app, *more):
