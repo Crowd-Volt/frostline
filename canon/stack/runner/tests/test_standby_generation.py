@@ -425,7 +425,10 @@ with open(sys.argv[1], 'rb'):
         adir.mkdir(parents=True)
         (adir / 'System-x-v2.csstore').write_bytes(b's')
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [], 'an incomplete store is not used')
-        (adir / 'complete.json').write_text('{}')
+        self.assertFalse(adir.exists(), 'and it goes: it would block each later save')
+        adir.mkdir()
+        (adir / 'System-x-v2.csstore').write_bytes(b's')
+        (adir / 'complete.json').write_text(json.dumps({'files': {'System-x-v2.csstore': runner.hashlib.sha256(b's').hexdigest()}}))   # as lsd_store_save writes it
         self.assertEqual(runner.standby_lsd_kept(args, record, app, source), [adir / 'System-x-v2.csstore'])
         for change in ({'daemon_logs': 'lsregister'}, {'lsd_register_app': False}):
             self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), **change)), record, app, source), [], change)
@@ -444,7 +447,7 @@ with open(sys.argv[1], 'rb'):
                 if keep.called:
                     break
                 time.sleep(0.01)
-            keep.assert_called_once_with(prefix, prefix / 'shared-resources/var/db/lsd', adir, adir.name.removeprefix('app-'), str(app.resolve()))
+            keep.assert_called_once_with(prefix, prefix / 'shared-resources/var/db/lsd', adir, adir.name.removeprefix('app-'), str(app.resolve()), user=False)
             (adir / 'complete.json').write_text('{}')
         two = dict(record, lsd_register_app={'bundles': ['a', 'b']})
         self.assertEqual(runner.standby_lsd_kept(args, two, app, source), [], 'a UI test runner bundle is registered too')

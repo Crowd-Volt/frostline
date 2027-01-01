@@ -2705,12 +2705,18 @@ def unused_app_copies(remove: set[str] | None = None) -> dict[str, Any]:
         return dict(GC.NO_COPIES, error='left out, as this core did not say which of them a run still needs (%s)' % (e.strerror or str(e))[:120])
 
 
+# run.py's folders beside the kept LaunchServices stores: .<store>.<random> while lsd_store_save copies, .<store>.drop.<random> on its way out.
+# Either lives for well under a second
+_LSD_LEFT, LSD_LEFT_S = re.compile(r'\.(app-)?[0-9a-f]{24}\.(drop\.)?[0-9a-f]{12}'), 600
+
+
 def prune_staged(bid=None, keep=2, also_keep=()):
     """lab 4 L4-0140 (contract §4c step 6): content-addressed staged copies (APPS/<bid>-<d12>) are never deleted, and each `up`
     of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the KEEP last given to a launch per bundle id and every dir a live
     session uses or a launch holds (locked). Live slots (APPS/<bid>-live-<device>) stay; those of a device that is down are for `gc`.
     What ended launches left unfinished goes too, whatever its app (_sweep_unfinished). Then the kept LaunchServices stores
-    (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the newest KEEP per app path. Returns counts; errors are counted, never raised."""
+    (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the newest KEEP per app path; and what a
+    runner that was killed while it saved or dropped one left beside them (_LSD_LEFT). Returns counts; errors are counted, never raised."""
     import shutil
     used = _session_app_dirs() | {os.path.realpath(x) for x in also_keep}
     out = {'staged_removed': 0, 'lsd_removed': 0, 'bytes': 0, 'errors': 0}
@@ -2763,6 +2769,18 @@ def prune_staged(bid=None, keep=2, also_keep=()):
                         out['bytes'] += n
                     except OSError:
                         out['errors'] += 1
+        for d in list(store.iterdir()) if store.is_dir() else ():
+            try:
+                st = d.lstat()
+                if _LSD_LEFT.fullmatch(d.name) and stat.S_ISDIR(st.st_mode) and time.time() - st.st_mtime > LSD_LEFT_S:
+                    n = _file_bytes(d)
+                    shutil.rmtree(d)
+                    out['lsd_removed'] += 1
+                    out['bytes'] += n
+            except FileNotFoundError:   # its runner, or another launch's cleanup, was first
+                continue
+            except OSError:
+                out['errors'] += 1
     except (OSError, AttributeError, NameError):
         out['errors'] += 1
     return out
