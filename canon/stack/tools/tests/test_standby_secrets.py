@@ -21,6 +21,11 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+from _scratch import scratch_dir  # noqa: E402
+
+os.environ.setdefault("FROSTLINE_HOME", str(HERE.parents[1]))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="standby-secrets-"))
+
 import frostline_core as fl  # noqa: E402
 import test_warm_pool_r2 as R2  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
