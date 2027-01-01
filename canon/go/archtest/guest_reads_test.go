@@ -300,6 +300,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stopfinish_linux.go:bootID",                  // host: /proc/sys/kernel/random/boot_id
 		"adapters/hostfacts/stopfinish_linux.go:darlingProcs",            // host: /proc comm of every process (counts mldr, DisplayHost, darlingserver)
 		"adapters/hostfacts/stopfinish_linux.go:dropSecrets",             // host: the state's secrets folder (O_PATH), one regular payload unlinked in it
+		"adapters/hostfacts/stopfinish_linux.go:dropSecretsFolder",       // host: a start's own folder in it (O_PATH, O_NOFOLLOW, beneath the secrets folder's fd), one payload unlinked in it
 		"adapters/hostfacts/stopfinish_linux.go:sweepSecrets",            // host: the state's secrets folder, lstat of each payload (deleted when old)
 		"adapters/hostfacts/teardown_inspect_linux.go:openPlain",         // host: every teardown read (mountinfo, run receipt, run logs): O_NOFOLLOW|O_NONBLOCK, regular files only
 		"adapters/hostfacts/stopask_linux.go:writeStopFile",              // host: the device's stop marker in the core's own agent folder, O_NOFOLLOW, written only
