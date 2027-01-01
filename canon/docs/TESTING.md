@@ -108,7 +108,12 @@ frostline test xctest Products/ --devices 4 --timings last/summary.json
 - **Machines together.** `python3 canon/ci/action/report.py RESULTS --out DIR` makes one report from the `--output` folders of all shards
   ([in GitHub Actions](../../docs/ci.md#a-long-xctest-suite-several-devices-several-machines)). A missing shard is red.
 
-Failed tests are not run again by themselves. The end of the run prints the command that runs them once more, alone, on one device, and the summary
+Failed tests are not run again by themselves. With `--retry-tests-on-failure` (Xcode's word) those that failed or crashed run again, alone, in a fresh start of the
+app, until they pass or have had three runs in all; `--test-iterations N` says another number, 2 to 20. A test that passes then is `flaky`: it does not fail the run, and
+it is never counted as passed. `summary.json` has each try with its reason (`tries`), the first failure's picture stays, and the terminal, the summary and the pull
+request name it. What no name can run alone stays red. In the action the word is `xctest-iterations`.
+
+The end of the run prints the command that runs them once more, alone, on one device, and the summary
 names the device and the part each test ran on:
 
 ```bash

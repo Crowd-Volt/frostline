@@ -499,6 +499,9 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if isSet(args.SamePathRw) && len(args.SamePath) == 0 {
 		return h.refuse(c, started, cliFail("usage", "--same-path-rw goes with --same-path", nil))
 	}
+	if n := args.TestIterations; n != nil && (!isSet(args.RetryTestsOnFailure) || *n < 2 || *n > 20) {
+		return h.refuse(c, started, cliFail("usage", "--test-iterations takes 2 to 20, with --retry-tests-on-failure: the most runs of a test that fails", nil))
+	}
 	if (isSet(args.Keychain) || isSet(args.KeepKeychain)) && !isSet(args.ClearState) {
 		return h.refuse(c, started, cliFail("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
 	}
@@ -675,9 +678,11 @@ type testSummary struct {
 	Skipped int     `json:"skipped"`
 	Crashed int     `json:"crashed"`
 	// ExpectedFailure counts Swift Testing tests whose every issue was a known one (Xcode's "Expected Failure"); they do not fail a run.
-	ExpectedFailure int  `json:"expected_failure"`
-	Iterations      int  `json:"iterations"`
-	Finished        bool `json:"finished"`
+	ExpectedFailure int `json:"expected_failure"`
+	// Flaky counts the tests that failed at first and passed when they ran again (--retry-tests-on-failure). They do not fail a run; its note names them.
+	Flaky      int  `json:"flaky"`
+	Iterations int  `json:"iterations"`
+	Finished   bool `json:"finished"`
 }
 
 // failureResult is frostline_test.failure_result: the first failed case and its evidence, or the runner stage when no case
@@ -759,6 +764,9 @@ func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time
 		"skipped_classes": strs(sum.SkippedClasses), "device": res["device"], "same_paths": strs(viewAll(st, anyStrings(res["same_paths"])))}
 	if sum.Note != "" {
 		out["note"] = sum.Note
+	}
+	if isSet(args.RetryTestsOnFailure) {
+		out["flaky"] = sum.Flaky
 	}
 	if !ok {
 		for k, v := range failureResult(sum, filepath.Join(dest, "summary.json"), filepath.Join(dest, "test.log")) {

@@ -410,6 +410,7 @@ func TestEveryRuntimeStepReachesTheRealPython(t *testing.T) {
 // companions are the flags a flag is refused without.
 var companions = map[string][]string{
 	"--keychain": {"--clear-state"}, "--keep-keychain": {"--clear-state"}, "--force": {"--clear-state"}, "--same-path-rw": {"--same-path=/tmp/seam"},
+	"--test-iterations": {"--retry-tests-on-failure"},
 }
 
 // flagLines are one line per flag the verb takes, each with a value both sides' grammars accept.
@@ -423,7 +424,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--take-over-data": "other", "--device-type": "iPhone 17", "--runtime": "ios-26.5-23F77-arm64", "--variant": "default", "--output": "/caller/out",
 		"--failure-as": "/caller/failure.png", "--flow-root": "/caller", "--app-id": "com.example.demo", "--secrets": "env", "--env": "K=V",
 		"--xctestrun": "/p/Demo.xctestrun", "--target": "Demo", "--max-iterations": "2", "--max-tests-per-session": "auto",
-		"--no-progress-retries": "1", "--keep-products": "/caller/products", "--test-hang": "60", "--stall": "60",
+		"--no-progress-retries": "1", "--test-iterations": "2", "--keep-products": "/caller/products", "--test-hang": "60", "--stall": "60",
 		"--evidence-dir": "/caller/evidence", "--junit": "/caller/junit.xml", "--same-path": "/tmp/seam", "--path-alias": "/tmp/a=/tmp/b",
 		"--devices": "2", "--config": "/caller/config.yaml", "--pin": "e2e/*", "--timings": "/caller/summary.json",
 		"--state": "0123456789ab:start", "--until": "1", "--private": "/caller/key",

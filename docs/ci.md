@@ -288,6 +288,7 @@ The recording shows the phone fold. XCUITests fold it with Xcode's own `XCUIDevi
 | `devices` | `1` | devices a suite of flows runs on at once, 1 to 8 |
 | `xctest-devices` | `1` | devices an XCTest target runs on at once, 1 to 8 |
 | `xctest-shard` | | `I/N`: the part of the XCTest targets this job of a matrix runs |
+| `xctest-iterations` | `1` | the most runs of a test that fails, 1 to 20: with 2 or more it runs again, and one that passes then is called flaky and does not fail the job |
 | `xctest-timings` | | the `summary.json` of an earlier run, whose times share the test classes out |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |
 | `comment` | `true` | post (and update) a results comment on the pull request |

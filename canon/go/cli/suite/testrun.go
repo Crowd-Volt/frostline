@@ -31,7 +31,7 @@ type TestRow struct {
 	Seconds    *float64 `json:"seconds"`
 	Class      string   `json:"class"`
 	Name       string   `json:"name"`
-	Result     string   `json:"result"` // passed, failed, skipped, crashed, expected_failure, or no-result: it was to run and nothing says it did
+	Result     string   `json:"result"` // passed, failed, skipped, crashed, expected_failure, flaky, or no-result: it was to run and nothing says it did
 	Stop       string   `json:"stop,omitempty"`
 	FailedStep string   `json:"failed_step,omitempty"`
 	Framework  string   `json:"framework,omitempty"`
@@ -41,8 +41,17 @@ type TestRow struct {
 	Elements   string   `json:"elements,omitempty"` // and the list of what was on it
 	SkippedWhy string   `json:"skipped_why,omitempty"`
 	Failures   []string `json:"failures,omitempty"`
+	Tries      []Try    `json:"tries,omitempty"` // every run of it, when it ran again (--retry-tests-on-failure): the result above is what they come to
 	Part       int      `json:"part,omitempty"`
 	KnownIssue int      `json:"known_issues,omitempty"`
+}
+
+// Try is one run of a test that ran more than once.
+type Try struct {
+	Seconds   *float64 `json:"seconds"`
+	Result    string   `json:"result"`
+	Iteration string   `json:"iteration,omitempty"`
+	Failures  []string `json:"failures,omitempty"`
 }
 
 // ID is the test as the static list names it.
@@ -264,7 +273,7 @@ func (r *testRun) told(row *PartRow) string {
 	}
 	line := fmt.Sprintf("part %d of %d on %s: %d tests of %d classes in %.0f s, %d passed, %d failed", row.Part, len(r.parts), row.Device,
 		len(row.sum.Tests), len(row.Classes), row.Seconds, counts["passed"]+counts["expected_failure"], counts["failed"])
-	for _, k := range []string{"crashed", "skipped"} {
+	for _, k := range []string{"crashed", flaky, "skipped"} {
 		if counts[k] != 0 {
 			line += fmt.Sprintf(", %d %s", counts[k], k)
 		}

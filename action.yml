@@ -57,6 +57,10 @@ inputs:
     description: With xctest-devices over 1 or xctest-shard, the summary.json of an earlier run, whose times share the test classes out evenly. A file that is not there is no error
     required: false
     default: ''
+  xctest-iterations:
+    description: The most runs of an XCTest or Swift Testing test that fails (1-20). With 2 or more a failed test runs again; one that passes then is called flaky in the summary, and does not fail the job
+    required: false
+    default: '1'
   xctest-platform:
     description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
     required: false
@@ -204,6 +208,7 @@ runs:
         FL_XCT_DEVICES: ${{ inputs.xctest-devices }}
         FL_XCT_SHARD: ${{ inputs.xctest-shard }}
         FL_XCT_TIMINGS: ${{ inputs.xctest-timings }}
+        FL_XCT_ITERATIONS: ${{ inputs.xctest-iterations }}
         FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
         FL_JOB: ${{ github.job }}${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}

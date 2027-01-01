@@ -85,12 +85,15 @@ func (b *xcbox) call(_ context.Context, device string, args []string, _ io.Write
 		}
 		result := "passed"
 		if bad := b.bad[id]; bad != "" {
-			result, red = bad, red || bad != "skipped"
+			result, red = bad, red || bad != "skipped" && bad != flaky
 		}
 		row := map[string]any{"class": "Mod." + class, "name": name, "result": result, "seconds": 1.5, "iteration": "it"}
 		if result == "failed" {
 			row["failures"] = []string{"F.swift:3: no <good>"}
 			row["picture"], row["elements"] = "failed-"+name+".png", "../"+name+".txt"
+		}
+		if result == flaky {
+			row["tries"] = []map[string]any{{"result": "failed", "failures": []string{"F.swift:9: once"}}, {"result": "crashed"}, {"result": "passed"}}
 		}
 		tests = append(tests, row)
 	}
@@ -183,6 +186,27 @@ func TestASplitRunIsOneReport(t *testing.T) {
 	}
 	if s := splitRun(t.Context(), t, &xcbox{l: l}, &TestOptions{Devices: 4}); !s.OK || s.Exit != 0 || s.Error != "" || s.Rerun != "" {
 		t.Errorf("a good suite: %+v", s)
+	}
+}
+
+// A test that failed at first and passed when it ran again makes no run red, and every report says its name and what it said.
+func TestAFlakyTestIsNoFailureAndIsNamed(t *testing.T) {
+	l := bundle(20)
+	b := &xcbox{l: l, bad: map[string]string{"C003Tests/test0": flaky}}
+	s := splitRun(t.Context(), t, b, &TestOptions{Devices: 3})
+	everyTestOnce(t, l, s)
+	if !s.OK || s.Exit != 0 || s.Flaky != 1 || s.Failed != 0 || s.Passed != len(l.Selected)-1 || s.Run != len(l.Selected) {
+		t.Errorf("%+v", s)
+	}
+	if text := strings.Join(TestLines(s), "\n"); !strings.Contains(text, "C003Tests/test0") || !strings.Contains(text, flaky) {
+		t.Errorf("not named: %s", text)
+	}
+	data, err := os.ReadFile(s.JUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := string(data); strings.Count(text, "<flakyFailure") != 2 || !strings.Contains(text, "F.swift:9: once") || strings.Contains(text, "<failure") || strings.Contains(text, "<error") {
+		t.Errorf("JUnit: %s", text)
 	}
 }
 

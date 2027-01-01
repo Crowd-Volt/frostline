@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from failures import Checkout, md_text  # noqa: E402
 
 MAX_FILE = 64 << 20
-COUNTS = ('run', 'passed', 'failed', 'skipped', 'crashed', 'expected_failure')
+COUNTS = ('run', 'passed', 'failed', 'skipped', 'crashed', 'expected_failure', 'flaky')
 SHOWN = 50   # failed tests named in summary.md; the JUnit file has them all
 
 
@@ -167,17 +167,17 @@ def markdown(suites: list[dict[str, Any]], checkout: Checkout) -> str:
     lines = ['### %s' % ('✅ iOS tests passed' if good else '❌ iOS tests failed'), '', '| Suite | Result | Passed | Shards | Longest shard |', '| --- | --- | --- | --- | --- |']
     for s in suites:
         lines.append('| %s | %s | %d / %d | %d of %d | %.0f s |' % (
-            md_text(s['target']), 'passed' if s['ok'] else 'failed', s['passed'] + s['expected_failure'], s['run'] + len(s['no_result']),
+            md_text(s['target']), 'passed' if s['ok'] else 'failed', s['passed'] + s['expected_failure'] + s['flaky'], s['run'] + len(s['no_result']),
             s['shards'] - len(s['missing_shards']), s['shards'], s['seconds']))
     said = []
     for s in suites:
         said += ['- %s: %s' % (md_text(s['target']), md_text(p)) for p in s['problems'] if not p.startswith('shard ') or s['failed'] + s['crashed'] == 0]
-        bad = [t for t in s['tests'] if t['result'] in ('failed', 'crashed', 'no-result')]
+        bad = sorted((t for t in s['tests'] if t['result'] in ('failed', 'crashed', 'no-result', 'flaky')), key=lambda t: t['result'] == 'flaky')
         for t in bad[:SHOWN]:
             name = '%s/%s' % (t['class'], t['name'])
             why = checkout.told(name, t['failures'][0]) if t.get('failures') else ''
             where = 'shard %d%s' % (t['shard'], ', ' + t['device'] if t.get('device') else '')
-            said.append('- %s %s (%s)%s' % (md_text(name), md_text(t['result']), md_text(where), ': ' + why if why else ''))
+            said.append('- %s %s (%s)%s' % (md_text(name), 'is flaky, it passed when it ran again' if t['result'] == 'flaky' else md_text(t['result']), md_text(where), ': ' + why if why else ''))
         if len(bad) > SHOWN:
             said.append('- and %d more: the JUnit file has them all' % (len(bad) - SHOWN))
         said += ['- %s: %s' % (md_text(s['target']), md_text(n)) for n in s['notes']]

@@ -58,6 +58,18 @@ class Failures(unittest.TestCase):
                 self.assertEqual(self.said(CASE.format('ShopTests.CartTests', 'testTotal', path + ':5: XCTAssertEqual failed: (&quot;3&quot;) is not equal to (&quot;2&quot;)')),
                                  ['::error file=App/Tests/CartTests.swift,line=5,title=ShopTests.CartTests/testTotal::XCTAssertEqual failed: ("3") is not equal to ("2")'])
 
+    def test_a_flaky_test_is_a_warning_and_is_called_flaky(self):
+        flaky = CASE.replace('failure', 'flakyFailure').format('ShopTests.CartTests', 'testTaps', 'App/Tests/CartTests.swift:9: once')
+        red = CASE.format('ShopTests.CartTests', 'testTotal', 'App/Tests/CartTests.swift:5: no')
+        self.assertEqual(self.said(flaky, red), [
+            '::error file=App/Tests/CartTests.swift,line=5,title=ShopTests.CartTests/testTotal::no',
+            '::warning file=App/Tests/CartTests.swift,line=9,title=ShopTests.CartTests/testTaps::flaky, it passed when it ran again: once'])
+        notes = subprocess.run([sys.executable, '-I', str(ROOT / 'canon/ci/action/failures.py'), 'notes', 'XCTest', str(self.junit(flaky, red))], text=True, capture_output=True,
+                               env={'PATH': os.environ['PATH'], 'GITHUB_WORKSPACE': str(self.repo)}).stdout.splitlines()
+        self.assertEqual(len(notes), 2)
+        self.assertIn('testTotal failed: no', notes[0])
+        self.assertIn('testTaps is flaky, it passed when it ran again: once', notes[1])
+
     def test_swift_testing_says_the_files_name_alone(self):
         one = CASE.format('SwiftTesting', 'adds(n:)', 'Sums.swift:5:9: Expectation failed: (n → 1) == 2')
         self.assertEqual(self.said(one), ['::error file=Packages/Sums/Tests/Sums.swift,line=5,col=9,title=SwiftTesting/adds(n%3A)::Expectation failed: (n → 1) == 2'])

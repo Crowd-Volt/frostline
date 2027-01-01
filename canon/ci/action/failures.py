@@ -46,6 +46,7 @@ class Failure(NamedTuple):
     """One failed test: its class and name, and what it said, each reason as it stands in the file"""
     case: str
     reasons: list[str]
+    flaky: bool = False   # it passed when it ran again
 
 
 class Place(NamedTuple):
@@ -56,7 +57,7 @@ class Place(NamedTuple):
 
 
 def failed(file: Path) -> list[Failure]:
-    """the testcases of a JUnit file that have a failure or an error; none when the file cannot be read"""
+    """the testcases of a JUnit file that have a failure, an error, or a failure before they passed; none when the file cannot be read"""
     try:
         if file.is_symlink() or not file.is_file() or file.stat().st_size > MAX_FILE:
             return []
@@ -73,6 +74,8 @@ def failed(file: Path) -> list[Failure]:
             bad = case.find('error')
         if bad is not None:
             found.append(Failure(name_of(case), reasons(bad)))
+        elif (bad := case.find('flakyFailure')) is not None:
+            found.append(Failure(name_of(case), reasons(bad), flaky=True))
     return found
 
 
@@ -191,9 +194,10 @@ def shorter(text: str, most: int) -> str:
 
 def notes(label: str, found: list[Failure], checkout: Checkout) -> Iterator[str]:
     """`- LABEL: Class/test failed: reason (file:line)`, LABEL being markdown already"""
+    found = sorted(found, key=lambda one: one.flaky)
     for one in found[:NOTES]:
         more = len(one.reasons) - 1
-        yield '- %s: %s failed: %s%s' % (label, md_text(one.case), checkout.told(one.case, one.reasons[0]), ', and %d more' % more if more else '')
+        yield '- %s: %s %s: %s%s' % (label, md_text(one.case), 'is flaky, it passed when it ran again' if one.flaky else 'failed', checkout.told(one.case, one.reasons[0]), ', and %d more' % more if more else '')
     if len(found) > NOTES:
         yield '- %s: and %d more: the JUnit file has them all' % (label, len(found) - NOTES)
 
@@ -208,8 +212,20 @@ def value(text: str) -> str:
     return data(text).replace(':', '%3A').replace(',', '%2C')
 
 
+def command(kind: str, case: str, place: Place | None, text: str) -> str:
+    """GitHub's line for one annotation: KIND is error or warning"""
+    where = {} if place is None else {'file': place.path, 'line': str(place.line), **({'col': str(place.column)} if place.column else {})}
+    return '::%s %s::%s' % (kind, ','.join('%s=%s' % (key, value(said)) for key, said in {**where, 'title': shorter(case, 200)}.items()), data(shorter(text, MESSAGE) + (BEGINS if place and place.begin else '')))
+
+
 def annotations(found: list[Failure], checkout: Checkout) -> Iterator[str]:
-    """At most ANNOTATIONS errors: the first reason of every test before the second one of any"""
+    """At most ANNOTATIONS errors: the first reason of every test before the second one of any. As many warnings for the flaky ones"""
+    if again := [one for one in found if one.flaky]:
+        yield from annotations([one for one in found if not one.flaky], checkout)
+        for one in again[:ANNOTATIONS]:
+            place, text = checkout.place(one.case, one.reasons[0] if one.reasons else 'it failed')
+            yield command('warning', one.case, place, 'flaky, it passed when it ran again: ' + text)
+        return
     rows, seen = [], set()
     for turn in range(max((len(one.reasons) for one in found), default=0)):
         for one in found:
@@ -219,8 +235,7 @@ def annotations(found: list[Failure], checkout: Checkout) -> Iterator[str]:
                     seen.add((one.case, place, text))
                     rows.append((one.case, place, text))
     for case, place, text in rows[:ANNOTATIONS]:
-        where = {} if place is None else {'file': place.path, 'line': str(place.line), **({'col': str(place.column)} if place.column else {})}
-        yield '::error %s::%s' % (','.join('%s=%s' % (key, value(said)) for key, said in {**where, 'title': shorter(case, 200)}.items()), data(shorter(text, MESSAGE) + (BEGINS if place and place.begin else '')))
+        yield command('error', case, place, text)
     if len(rows) > ANNOTATIONS:
         yield 'GitHub shows %d errors of one step: %d more stand in the JUnit files' % (ANNOTATIONS, len(rows) - ANNOTATIONS)
 
