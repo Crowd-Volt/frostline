@@ -3922,6 +3922,7 @@ if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
   # the previous kit stays for a rollback until a phone has started on this one: a first start that failed, ran out of time, found no place
   # or was not asked for (--no-prewarm) proves nothing
   keep=$(( KEEP_PREV || ${SELFTEST_FAILED:-0} )); [ -n "$(first_start worked)" ] || keep=1
+  [ "${RESUME:-0}" = 0 ] || keep=1   # the same kit once more, as to add Xcode's test files: that is no reason to lose the way back (MEASURED 2027-01-01)
   prune_retired_kits "$keep"
   prune_shared_caches "$(readlink -f -- "$PREFIX")"
   if [ "${PREWARM:-1}" = 0 ] && [ -n "$(first_start failed)" ]; then
