@@ -1,6 +1,7 @@
 """DisplayHost reads a pinned framework through once (runtime/arm-genuine-ca/file_digest.h): the header in a host program of two objects, as
 DisplayHost has several, with a digest made up here that counts the bytes it is given."""
 
+import ast
 import os
 import shutil
 import subprocess
@@ -10,6 +11,9 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
+SOURCE = ast.parse((REPO / "runtime/app-runner/run.py").read_text())
+RUN: dict = {"os": os}   # the runner's function alone
+exec(compile(ast.Module([n for n in SOURCE.body if isinstance(n, ast.FunctionDef) and n.name == "checked_file"], []), "run.py", "exec"), RUN)
 DIGEST = r"""
 #ifndef MADE_UP_DIGEST
 #define MADE_UP_DIGEST
@@ -49,7 +53,11 @@ int main(void) {
         if (sscanf(line + other, "%4095s %127s", path, hex) != 2) return 2;
         int fd = open(path, O_RDONLY);
         if (fd < 0) return 3;
-        if (!strcmp(hex, "-")) {
+        if (!strcmp(hex, "?")) {   /* the file holds the runner's rows */
+            char rows[4096] = {0};
+            if (read(fd, rows, sizeof(rows) - 1) < 0) return 6;
+            printf("%d\n", fl_files_checked(rows));
+        } else if (!strcmp(hex, "-")) {
             unsigned char d[32];
             if (fl_file_digest(fd, d)) return 4;
             for (int i = 0; i < 32; i++) printf("%02x", d[i]);
@@ -153,6 +161,25 @@ class FileDigest(unittest.TestCase):
         digests = {path: self.old(path) for path in digests}
         said = [self.ask(digest, path) for path, digest in digests.items()]
         self.assertEqual(said, ["same 0"] * 15 + ["same 100"] * 5)   # with the first file sixteen
+
+    def test_what_the_runner_checked_is_not_read_here(self) -> None:
+        runner = RUN["checked_file"]
+        image, rows = self.file.with_name("framework"), self.file.with_name("rows")
+        image.write_bytes(os.urandom(70_000))
+        time.sleep(0.08)
+        digest = "ab" * 32   # a digest no content here has: who answers "same" went by the runner's word
+        row = runner(image, digest, lambda path: digest)
+        self.assertIsNone(runner(image, digest, lambda path: "cd" * 32))
+        whole = row + row.replace("ab", "0f")
+        for text, taken in ((row[:-1], 0), ("x" + row, 0), (row.replace(digest, digest[2:]), 0), ("", 0), (row, 1), (whole, 2), (row + "junk", 1)):
+            rows.write_text(text)
+            self.assertEqual(self.ask("?", rows), str(taken), text)
+        self.assertEqual(self.ask(digest, image), "same 0")
+        self.assertEqual(self.ask("0f" * 32, image), "another 0")
+        was = image.stat()
+        image.write_bytes(os.urandom(70_000))
+        os.utime(image, ns=(was.st_atime_ns, was.st_mtime_ns))
+        self.assertEqual(self.ask(digest, image), "another 70000")
 
 
 if __name__ == "__main__":

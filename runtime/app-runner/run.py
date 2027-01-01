@@ -577,6 +577,15 @@ def sha(path):
     return h.hexdigest()
 
 
+def checked_file(path, digest, digest_of):
+    """PATH's row for DisplayHost (file_digest.h fl_files_checked) when it has this DIGEST, else None: with it DisplayHost takes the file
+    with this inode, size and these times for read through. A file that changed meanwhile gets no identity that it still has."""
+    s = os.stat(path)
+    if digest_of(path) != digest:
+        return None
+    return '%s %d %d %d.%09d %d.%09d;' % (digest, s.st_ino, s.st_size, *divmod(s.st_mtime_ns, 10**9), *divmod(s.st_ctime_ns, 10**9))
+
+
 def _tail_lines(anchor, path, lines=40, cap=16384):
     """lab 3 v144: the last `lines` lines of the guest file PATH below the write root ANCHOR (at most `cap` bytes from its end, read
     through guest_read), None when unreadable or refused. The server-death watch uses this copy: kits run the frozen arm-hello copy
@@ -11389,15 +11398,19 @@ def main(config=DEFAULT_CONFIG):
                 })
             if args.hid_delivery_transport_refusal:
                 framework_pins['BackBoardServices'] = '3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab'
-            framework_inputs, host = {}, '/Volumes/SystemRoot'   # where a process of the device sees a file of this machine
+            framework_inputs, checked, host = {}, [], '/Volumes/SystemRoot'   # where a process of the device sees a file of this machine
             if runtime_cache is not None:
                 host = ''   # an install name: dyld answers it from the cache
                 framework_inputs, framework_pins = cached_frameworks(own_cache, runtime_cache, own_row, framework_pins), {}
             for name, digest in framework_pins.items():
                 directory = 'Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks'
                 path = Path(runtime['runtime_root']) / 'System/Library' / directory / (name + '.framework') / name
-                assert path.is_file() and sha(path) == digest, name + ' differs from the pinned UIS input'
+                row = checked_file(path, digest, sha) if path.is_file() else None
+                assert row, name + ' differs from the pinned UIS input'
+                checked.append(row)
                 framework_inputs[name] = {'path': str(path), 'sha256': digest, 'bytes': path.stat().st_size}
+            if checked:
+                env['LINUX_DISPLAY_CHECKED_FILES'] = ''.join(checked)
             env.update(LINUX_DISPLAY_UIS_INITIALIZATION='1',
                        LINUX_DISPLAY_UIS_BOARD_SERVICES=host + framework_inputs['BoardServices']['path'],
                        LINUX_DISPLAY_UIS_UIKIT_SERVICES=host + framework_inputs['UIKitServices']['path'])
@@ -11522,6 +11535,7 @@ def main(config=DEFAULT_CONFIG):
                 if copy and copy['sha256'] == framework_inputs['UIKitCore']['sha256'] and seen.is_file():
                     env['LINUX_DISPLAY_FB_UIKITCORE'] = '/Volumes/SystemRoot' + str(seen)
                     framework_inputs['UIKitCore']['path'] = str(seen)
+                    env['LINUX_DISPLAY_CHECKED_FILES'] = env.get('LINUX_DISPLAY_CHECKED_FILES', '') + (checked_file(seen, copy['sha256'], sha) or '')
         if args.stable_simulator_root:
             # lab 2 L2-LS-0020: one simulator root per view generation. The generation view (L4-0052) is mounted at this launch's
             # prefix; its links are written for any <namespace>/dn-XXXXXXXX/p/runtime-resources, so a second read-only bind of the

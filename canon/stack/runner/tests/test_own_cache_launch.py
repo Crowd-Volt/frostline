@@ -125,7 +125,7 @@ class OwnCacheLaunch(unittest.TestCase):
         body = node.body[:end] + [loop]
         args = types.SimpleNamespace(frontboard_host_scene=True, hid_delivery_transport_refusal=True)
         ctx = {'args': args, 'runtime': {'runtime_root': str(runtime_root)}, 'runtime_cache': cache, 'own_cache': synthetic.own_cache, 'own_row': ROW, 'env': {},
-               'sha': sha, 'Path': Path, 'PROVIDER_PINNED_FRAMEWORKS': runner.PROVIDER_PINNED_FRAMEWORKS, 'cached_frameworks': runner.cached_frameworks}
+               'sha': sha, 'checked_file': runner.checked_file, 'Path': Path, 'PROVIDER_PINNED_FRAMEWORKS': runner.PROVIDER_PINNED_FRAMEWORKS, 'cached_frameworks': runner.cached_frameworks}
         for n in body:
             execute(n, ctx)
         return ctx['framework_inputs'], ctx['env']
@@ -156,6 +156,7 @@ class OwnCacheLaunch(unittest.TestCase):
                 install = next(i for i in ROW['images'] if i.endswith('/' + name))
                 self.assertEqual(env[flag], '/Volumes/SystemRoot' + t + install)
                 self.assertEqual(inputs[name], {'path': t + install, 'sha256': asked[name], 'bytes': 1})
+            self.assertEqual({row.split()[0] for row in env['LINUX_DISPLAY_CHECKED_FILES'].split(';') if row}, set(asked.values()))
             with self.assertRaisesRegex(AssertionError, 'differs from the pinned UIS input'):
                 self.frameworks(t, None, lambda p: '0' * 64)
 
@@ -168,15 +169,20 @@ class OwnCacheLaunch(unittest.TestCase):
             copy = Path(t) / relative
             copy.parent.mkdir(parents=True)
             copy.write_bytes(b'x')
+            rows, bytes_are = [], ['f5']
 
             def named(view, cache=None, env=None):
                 inputs = {'UIKitCore': {'path': '/runtime/' + relative, 'sha256': 'f5', 'bytes': 1}}
                 ctx = {'env': {'LINUX_DISPLAY_FB_UIKITCORE': before} if env is None else env, 'runtime_cache': cache, 'framework_inputs': inputs,
-                       'record': {'resource_view': view}, 'Path': Path}
+                       'record': {'resource_view': view}, 'Path': Path, 'checked_file': runner.checked_file, 'sha': lambda p: bytes_are[0]}
                 execute(node, ctx)
+                rows.append(ctx['env'].get('LINUX_DISPLAY_CHECKED_FILES'))
                 return ctx['env'].get('LINUX_DISPLAY_FB_UIKITCORE'), inputs['UIKitCore']
             same = {'dyld_root': t, 'image_copies': [{'relative': 'other', 'sha256': 'f5'}, {'relative': relative, 'sha256': 'f5'}]}
             self.assertEqual(named(same), ('/Volumes/SystemRoot' + str(copy), {'path': str(copy), 'sha256': 'f5', 'bytes': 1}))
+            self.assertRegex(rows[-1], r'\Af5 %d 1 [0-9]+\.[0-9]{9} [0-9]+\.[0-9]{9};\Z' % copy.stat().st_ino)   # and need not read it again
+            bytes_are[0] = '00'   # the copy is not what the view says: DisplayHost reads it itself, and refuses it
+            self.assertEqual((named(same)[0], rows[-1]), ('/Volumes/SystemRoot' + str(copy), ''))
             kept = (before, {'path': '/runtime/' + relative, 'sha256': 'f5', 'bytes': 1})
             for view in ({'view_root': t}, dict(same, image_copies=[{'relative': relative, 'sha256': '00'}]), dict(same, dyld_root='/nowhere'), dict(same, dyld_root=None)):
                 self.assertEqual(named(view), kept)   # no copy, other bytes, or no file: the runtime's own, as before

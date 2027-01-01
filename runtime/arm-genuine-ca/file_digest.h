@@ -6,6 +6,8 @@
  * to the nanosecond. Only the kernel sets the last one, at every write, rename, link and change of mode. What was learned is the file's
  * digest, whatever it is: each caller still compares it with the digest it wants. A file that changed while it was read is not remembered,
  * nor one that changed moments before: the kernel's clock for it goes by ticks, and another change in the same tick would look like none.
+ * The runner has read these files before the phone started, and says what it found and the identity they had then (fl_files_checked): such a
+ * file is not read through here at all, as long as it is still the same one.
  * One table for the whole process (the weak definitions of all its objects are one). No Apple type but CommonCrypto's:
  * canon/stack/runner/tests/test_file_digest.py builds this with the host's cc. */
 #ifndef FL_FILE_DIGEST_H
@@ -13,6 +15,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -29,13 +32,13 @@
 #endif
 enum { FL_FILES_KNOWN = 16 };   /* the frameworks DisplayHost pins are seven */
 struct fl_file_id { dev_t dev; ino_t ino; off_t size; struct timespec written, changed; };
-struct fl_file_known { struct fl_file_id id; unsigned char digest[CC_SHA256_DIGEST_LENGTH]; };
+struct fl_file_known { struct fl_file_id id; int any_dev; unsigned char digest[CC_SHA256_DIGEST_LENGTH]; };   /* any_dev: the runner's; devices have other numbers here */
 FL_FILE_SHARED pthread_mutex_t fl_files_lock = PTHREAD_MUTEX_INITIALIZER;
-FL_FILE_SHARED struct fl_file_known fl_files_known[FL_FILES_KNOWN] = {{{0}, {0}}};
+FL_FILE_SHARED struct fl_file_known fl_files_known[FL_FILES_KNOWN] = {{{0}, 0, {0}}};
 FL_FILE_SHARED unsigned fl_files_count = 0;
 
-static __attribute__((unused)) int fl_file_same(const struct fl_file_id *a, const struct fl_file_id *b) {   /* field by field: no padding */
-    return a->dev == b->dev && a->ino == b->ino && a->size == b->size &&
+static __attribute__((unused)) int fl_file_same(const struct fl_file_id *a, const struct fl_file_id *b, int any_dev) {   /* field by field: no padding */
+    return (any_dev || a->dev == b->dev) && a->ino == b->ino && a->size == b->size &&
         a->written.tv_sec == b->written.tv_sec && a->written.tv_nsec == b->written.tv_nsec &&
         a->changed.tv_sec == b->changed.tv_sec && a->changed.tv_nsec == b->changed.tv_nsec;
 }
@@ -61,7 +64,7 @@ static __attribute__((unused)) int fl_file_digest(int fd, unsigned char digest[C
     if (known) {
         pthread_mutex_lock(&fl_files_lock);
         for (unsigned i = 0; !hit && i < fl_files_count; i++)
-            if (fl_file_same(&fl_files_known[i].id, &before)) { memcpy(digest, fl_files_known[i].digest, CC_SHA256_DIGEST_LENGTH); hit = 1; }
+            if (fl_file_same(&fl_files_known[i].id, &before, fl_files_known[i].any_dev)) { memcpy(digest, fl_files_known[i].digest, CC_SHA256_DIGEST_LENGTH); hit = 1; }
         pthread_mutex_unlock(&fl_files_lock);
         if (hit) return 0;
     }
@@ -78,15 +81,48 @@ static __attribute__((unused)) int fl_file_digest(int fd, unsigned char digest[C
         at += n;
     }
     CC_SHA256_Final(digest, &hash);
-    if (known && !fl_file_identify(fd, &after) && fl_file_same(&before, &after)) {
+    if (known && !fl_file_identify(fd, &after) && fl_file_same(&before, &after, 0)) {
         pthread_mutex_lock(&fl_files_lock);
         if (fl_files_count < FL_FILES_KNOWN) {
-            fl_files_known[fl_files_count].id = before;
-            memcpy(fl_files_known[fl_files_count++].digest, digest, CC_SHA256_DIGEST_LENGTH);
+            struct fl_file_known *row = &fl_files_known[fl_files_count++];
+            row->id = before; row->any_dev = 0;
+            memcpy(row->digest, digest, CC_SHA256_DIGEST_LENGTH);
         }
         pthread_mutex_unlock(&fl_files_lock);
     }
     return 0;
+}
+
+/* TEXT, or NULL: the runner's rows `SHA256 INODE SIZE WRITTEN CHANGED` (the times as SECONDS.NANOSECONDS, nine digits), each ended by a `;`.
+ * Returns how many were taken; what follows a row that is not right is not read, and then the files are. */
+static __attribute__((unused)) int fl_files_checked(const char *text) {
+    int taken = 0;
+    while (text && *text) {
+        struct fl_file_known row = {{0}, 1, {0}};
+        char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
+        unsigned long long ino;
+        long long size, ws, cs;
+        long wn, cn;
+        int end = 0;
+        if (sscanf(text, "%64[0-9a-f] %20llu %19lld %19lld.%9ld %19lld.%9ld;%n", hex, &ino, &size, &ws, &wn, &cs, &cn, &end) != 7 || !end ||
+            strlen(hex) != sizeof(hex) - 1 || wn < 0 || cn < 0) break;
+        for (unsigned i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+            unsigned byte = 0;
+            sscanf(hex + 2 * i, "%2x", &byte);
+            row.digest[i] = (unsigned char)byte;
+        }
+        row.id.ino = (ino_t)ino; row.id.size = (off_t)size;
+        row.id.written.tv_sec = (time_t)ws; row.id.written.tv_nsec = wn;
+        row.id.changed.tv_sec = (time_t)cs; row.id.changed.tv_nsec = cn;
+        pthread_mutex_lock(&fl_files_lock);
+        int room = fl_files_count < FL_FILES_KNOWN;
+        if (room) fl_files_known[fl_files_count++] = row;
+        pthread_mutex_unlock(&fl_files_lock);
+        if (!room) break;
+        taken++;
+        text += end;
+    }
+    return taken;
 }
 
 /* 0 when the file at FD has the SHA-256 HEX (64 digits, a to f small), EACCES for another one, or why it could not be read */
