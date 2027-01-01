@@ -1,4 +1,6 @@
 #!/bin/sh
 # simctl for the scripts of a project: Frostline answers it (frostline help simctl). `xcrun simctl` finds it here.
 command -v frostline >/dev/null || { echo 'simctl: Frostline is not installed on this machine, and the simulators are its phones' >&2; exit 72; }
+# which iOS runs what an SDK builds: Frostline does not know the SDK of these tools
+[ "$1 $2 $3" != 'runtime match list' ] || set -- "$@" --sdk-version "$("$(dirname "$(readlink -f "$0")")/xcrun" --show-sdk-version)"
 exec frostline simctl "$@"

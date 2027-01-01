@@ -20343,7 +20343,7 @@
    "exposure": "cli-only",
    "site": "caller",
    "impl": "front",
-   "doc": "Answer seven words of Apple's simctl (list, boot, bootstatus, install, launch, io screenshot, shutdown) with its texts and exit codes."
+   "doc": "Answer eight words of Apple's simctl (list, boot, bootstatus, install, launch, io screenshot, shutdown, runtime match list) with its texts and exit codes."
   },
   "view": {
    "cli_only": "starts a server for a person's browser and prints a link that holds their token; a script has d.look",

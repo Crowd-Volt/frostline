@@ -147,10 +147,10 @@ func help(catalog *schema.Catalog, tokens []string, device string, jsonAsked boo
 		name = words[0]
 	}
 	// help NAME (even with --json, as through a context), rn help, and NAME --help, but not mcp skill --help, which is the
-	// skill's own usage.
+	// skill's own usage, and not simctl runtime -h, whose help build tools read as Apple's.
 	asked := tokens[0] == "help" && len(words) > 0 ||
 		name == "rn" && slices.Contains(tokens[1:2], "help") ||
-		HelpRequested(tokens[1:]) && !slices.Equal(tokens[:min(2, len(tokens))], []string{"mcp", "skill"})
+		HelpRequested(tokens[1:]) && !slices.Equal(tokens[:min(2, len(tokens))], []string{"mcp", "skill"}) && !slices.Equal(tokens[:min(2, len(tokens))], []string{"simctl", "runtime"})
 	if page := Front(name); page != nil && asked && (name != "team" || tokens[0] != "help") { // `help team` is the guide
 		return page.Render(columns, color)
 	}

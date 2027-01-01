@@ -329,6 +329,16 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         self.assertIn('cannot be located', ask('-version', '-sdk', 'iphoneos', 'Path', code=1).stderr)
         self.assertIn('Path, PlatformPath', ask('-version', '-sdk', 'iphonesimulator', 'Colour', code=64).stderr)
 
+    def test_simctl_is_frostline(self):
+        kit = self.kit()
+        phone = self.stand_in(self.dir / 'bin/frostline')
+        env = {'PATH': '%s:/usr/bin:/bin' % phone.parent}
+        for words, asked in ((['list', 'devices'], ['list', 'devices']), (['runtime', 'match', 'list', '-j'], ['runtime', 'match', 'list', '-j', '--sdk-version', '27.3']), (['runtime', '-h'], ['runtime', '-h'])):
+            self.run_tool(kit / 'swb/bin/xcrun', 'simctl', *words, env=env)
+            self.assertEqual(self.said(phone)[-1], ['simctl', *asked], 'only these tools know which SDK they build with')
+        phone.unlink()
+        self.assertIn('Frostline is not installed', self.run_tool(kit / 'swb/bin/xcrun', 'simctl', 'list', env=env, code=72).stderr)
+
     def test_xcodebuild_says_what_a_project_holds(self):
         """line by line as Xcode prints it: Flutter's tool reads this"""
         kit, project_file = self.kit(), self.file('app/One.xcodeproj/project.pbxproj', """// !$*UTF8*$!
