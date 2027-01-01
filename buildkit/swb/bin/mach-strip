@@ -80,6 +80,8 @@ def without_atom_info(data, start):
 def strip(path, out, flags):
     data = bytearray(Path(path).read_bytes())
     starts = slices(data)
+    if data[:8] == b'!<arch>\n' and b'\xcf\xfa\xed\xfe' in data:
+        return static(path, out)
     if not starts:
         os.execv('/usr/bin/strip', ['strip', *sys.argv[1:]])    # a program for this machine
     if any(is_hollow(data, start) for start in starts):
@@ -104,6 +106,17 @@ def strip(path, out, flags):
         except ValueError as wrong:
             sys.exit('strip: error: %s: %s' % (path, wrong))
         shutil.copymode(path, made)
+        os.replace(made, out)
+
+
+def static(path, out):
+    """A static library, an archive of objects: their debug entries go. All other names stay, because the linker still needs them."""
+    with tempfile.TemporaryDirectory(prefix='.strip-', dir=os.path.dirname(os.path.abspath(out))) as work:
+        made = os.path.join(work, os.path.basename(path))
+        shutil.copy(path, made)
+        done = subprocess.run([TOOL, '-S', made], capture_output=True, text=True)
+        if done.returncode:
+            sys.exit('strip: error: %s: %s' % (path, done.stderr.strip()))
         os.replace(made, out)
 
 
