@@ -88,6 +88,8 @@ frostline test xctest Products/ --shard 2/3                      # the second of
 frostline test xctest Products/ --devices 4 --timings last/summary.json
 ```
 
+- **One test target a run.** When the products have several, name one with `--target AppTests`, here and on one device; without it the run stops and lists them.
+  The GitHub action runs each target by itself.
 - **What is shared out are test classes**, so a class's `setUp` and `tearDown` run once, as on one device. The longest class is the least a run can take.
 - **Who gets what.** With `--timings` (the `summary.json` of an earlier run) by the classes' times, else by their number of tests. A device that is done
   takes what is left. Shards are worked out from the products alone: the same products, N and timings give the same shards on every machine, and `--shard 2/3
