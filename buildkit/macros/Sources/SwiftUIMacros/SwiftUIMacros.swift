@@ -26,11 +26,12 @@ private let entryContainers: [String: String] = [
 ]
 
 public struct EntryMacro: AccessorMacro, PeerMacro {
+    /// The variable, and the name of its key
     static func binding(_ declaration: some DeclSyntaxProtocol) throws -> (VariableDeclSyntax, PatternBindingSyntax, String) {
         guard let v = declaration.as(VariableDeclSyntax.self), let b = v.bindings.first, let name = b.identifier else {
             throw FLMacroError("'@Entry' can only be applied to a 'var' declaration")
         }
-        return (v, b, name.text)
+        return (v, b, name.prefixed("__Key_"))
     }
 
     static func containerName(_ context: some MacroExpansionContext) -> String? {
@@ -54,17 +55,22 @@ public struct EntryMacro: AccessorMacro, PeerMacro {
 
     public static func expansion(of node: AttributeSyntax, providingAccessorsOf declaration: some DeclSyntaxProtocol,
                                  in context: some MacroExpansionContext) throws -> [AccessorDeclSyntax] {
-        let (_, _, name) = try binding(declaration)
+        let (_, _, key) = try binding(declaration)
         _ = try keyProtocol(context)
         return [
             """
             get {
-                self[__Key_\(raw: name).self]
+                self[\(raw: key).self]
             }
             """,
             """
             set {
-                self[__Key_\(raw: name).self] = newValue
+                self[\(raw: key).self] = newValue
+            }
+            """,
+            """
+            _modify {
+                yield &self[\(raw: key).self]
             }
             """,
         ]
@@ -72,9 +78,10 @@ public struct EntryMacro: AccessorMacro, PeerMacro {
 
     public static func expansion(of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol,
                                  in context: some MacroExpansionContext) throws -> [DeclSyntax] {
-        let (_, b, name) = try binding(declaration)
+        let (_, b, key) = try binding(declaration)
+        let name = b.identifier!.text
         let proto = try keyProtocol(context)
-        let type = b.typeAnnotation?.type.trimmed
+        let type = b.typeAnnotation?.type.trimmed.storable
         if proto == "SwiftUI.FocusedValueKey" {
             // `@Entry var x: T?` (no default or `= nil`) → `typealias Value = T`. As in Xcode, a
             // non-Optional type is an error and adds no key; an Optional with a non-nil default is an
@@ -90,7 +97,7 @@ public struct EntryMacro: AccessorMacro, PeerMacro {
             }
             return [
                 """
-                private struct __Key_\(raw: name): \(raw: proto) {
+                private struct \(raw: key): \(raw: proto) {
                     typealias Value = \(opt.wrappedType.trimmed)
                 }
                 """,
@@ -99,7 +106,7 @@ public struct EntryMacro: AccessorMacro, PeerMacro {
         let initial: String
         if let i = b.initializer?.value.trimmedDescription {
             initial = i
-        } else if type?.is(OptionalTypeSyntax.self) == true || type?.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) == true {
+        } else if type?.is(OptionalTypeSyntax.self) == true {
             initial = "nil"
         } else {
             throw FLMacroError("'@Entry' requires a default value for '\(name)'")
@@ -108,7 +115,7 @@ public struct EntryMacro: AccessorMacro, PeerMacro {
         let decl = type.map { "static var defaultValue: \($0) = \(initial)" } ?? "static var defaultValue = \(initial)"
         return [
             """
-            private struct __Key_\(raw: name): \(raw: proto) {
+            private struct \(raw: key): \(raw: proto) {
                 @SwiftUICore.__EntryDefaultValue
                 \(raw: decl)
             }
@@ -135,7 +142,7 @@ struct AnimatableVar { var name: String; var line: String }
 enum AnimatableModel {
     static func storedVars(_ decl: some DeclGroupSyntax) -> [VariableDeclSyntax] {
         decl.memberBlock.members.compactMap { $0.decl.as(VariableDeclSyntax.self) }.filter { v in
-            !v.isStatic && !v.isLet && !v.attributes.has("AnimatableIgnored")
+            !v.isStatic && !v.isLet && !v.modifiers.has(.lazy) && !v.attributes.has("AnimatableIgnored")
                 && v.bindings.allSatisfy { !$0.isComputed && $0.identifier != nil }
         }
     }
@@ -212,11 +219,11 @@ public struct AnimatableValuesMacro: MemberMacro, ExtensionMacro {
         let selfName = declaration.as(ClassDeclSyntax.self)?.name.text ?? "Self"
         let json = AnimatableModel.json(selfName: selfName, dataName: dataName, file: file, vars: vars)
         let mods = declaration.as(StructDeclSyntax.self)?.modifiers ?? declaration.as(ClassDeclSyntax.self)?.modifiers
-        let pub = (mods?.accessLevel == .public || mods?.accessLevel == .open) ? "public " : ""
+        let access = switch mods?.accessLevel { case .public, .open: "public "; case .package: "package "; default: "" }
         return [
             "#_SwiftUIAnimatableDataProperty(animatableMacroContext: #\"\(raw: json)\"#, kind: SwiftUICore._animatableMacroKind())",
             """
-            \(raw: pub)nonisolated var animatableData: some VectorArithmetic {
+            \(raw: access)nonisolated var animatableData: some VectorArithmetic {
                 get {
                     \(raw: dataName)
                 }
