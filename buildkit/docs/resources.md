@@ -41,6 +41,8 @@ The build makes a picture of each at every scale, as Xcode does, with the same s
 - Colours for print (CMYK) in a PDF are a little different from those of Xcode.
 - An SVG that cannot be read has no picture in the app. The build names it, with the reason.
 
+The build leaves out sets of Metal textures (`.textureset`, `.cubetextureset`) and of AR resources (`.arresourcegroup`), and names each.
+
 ## Texture atlases of SpriteKit
 
 A folder `Coins.atlas` with `.png` and `.jpg` pictures becomes `Coins.atlasc` in the app, as in Xcode: a few large pictures for each scale and device, and a
