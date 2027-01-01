@@ -402,7 +402,7 @@ def verify_pin(kit_dir):
         if not p.is_file():
             continue
         rel = str(p.relative_to(kit_dir))
-        if rel in ('stack/KIT-FILES.json', 'stack/core.json', 'KIT-MANIFEST.sha256'):
+        if rel in ('stack/KIT-FILES.json', 'stack/core.json', 'stack/KIT-VERSION.json', 'KIT-MANIFEST.sha256'):   # kit_variant.py PIN_FILES
             continue
         files[rel] = sha256_file(p)
     content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()

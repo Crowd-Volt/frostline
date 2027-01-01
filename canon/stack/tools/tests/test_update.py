@@ -8,6 +8,7 @@ FROSTLINE_HOME/STATE so the update helpers run without the iOS runtime or a live
 """
 
 from _scratch import scratch_dir
+import ast
 import contextlib
 import fcntl
 import hashlib
@@ -505,6 +506,21 @@ class PinVerify(unittest.TestCase):
         with self.assertRaises(FU.UpdateError) as e:
             FU.verify_pin(kit)
         self.assertIn("not sealed", str(e.exception))
+
+    def test_verify_pin_leaves_out_what_the_builder_writes_after_the_seal(self) -> None:
+        """a released kit was refused as "not sealed": the builder's list had a file more than this one"""
+        source = Path(__file__).resolve().parents[2] / "kit/kit_variant.py"
+        left_out = next(
+            ast.literal_eval(node.value)
+            for node in ast.parse(source.read_text()).body
+            if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", "") == "PIN_FILES"
+        )
+        kit, content = make_kit("4.31")
+        for rel in left_out:
+            if not (kit / rel).exists():
+                (kit / rel).write_text("{}")
+        self.assertEqual(FU.verify_pin(kit)["content_sha256"], content)
 
 
 if __name__ == "__main__":
