@@ -125,6 +125,15 @@ class SynchronizedFolders(ProjectCase):
         self.assertEqual(self.files(app, 'resources'), ['Assets.xcassets', 'data.json', 'notes.md'])
         self.assertEqual(app['predominantSourceCodeLanguage'], 'Xcode.SourceCodeLanguage.Swift')
 
+    def test_every_kind_that_is_compiled_is_not_copied(self):
+        compiled = ['Marks.d', 'a.C', 'a.CPP', 'a.M', 'a.asm', 'a.c++', 'a.cp', 'a.i', 'a.ii', 'a.mi', 'a.mii', 'a.tcc', 'mach.defs', 'parse.y', 'parse.yy', 'scan.l', 'scan.lpp']
+        app = self.folder(['App.swift', *compiled, 'a.H', 'a.hh', 'a.hxx', 'a.ipp', 'App.pch', 'house.dae'])['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', *compiled])
+        self.assertEqual(self.files(app, 'resources'), ['house.dae'], 'no header is in the app')
+        kinds = {one['path']: one['fileType'] for one in self.tree['groupTree']['children'][0]['children']}
+        self.assertEqual([kinds[name] for name in ('Marks.d', 'a.C', 'a.CPP', 'a.M', 'scan.l', 'parse.y', 'house.dae')],
+                         ['sourcecode.dtrace', 'sourcecode.cpp.cpp', 'sourcecode.cpp.cpp', 'sourcecode.cpp.objcpp', 'sourcecode.lex', 'sourcecode.yacc', 'text.xml.dae'])
+
     def test_exceptions(self):
         app = self.folder(['App.swift', 'Not.swift', 'fast.m'], folder={'exceptions': ['E']}, E={
             'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'membershipExceptions': ['Not.swift'],
