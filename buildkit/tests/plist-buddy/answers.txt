@@ -1,0 +1,841 @@
+### Print :Name
+My App
+exit 0
+### Print Name
+My App
+exit 0
+### print Name
+My App
+exit 0
+### PRINT :Name
+My App
+exit 0
+### Print  :Name
+My App
+exit 0
+### Print :Name extra
+My App
+exit 0
+### Print :Name:
+My App
+exit 0
+### Print :Name:x
+Print: Entry, ":Name:x", Does Not Exist
+exit 1
+### Print ::Name
+My App
+exit 0
+### Print :Count
+42
+exit 0
+### Print :Yes
+true
+exit 0
+### Print :Empty
+Dict {
+}
+exit 0
+### Print :List
+Array {
+    a
+    Dict {
+        Key = v & w
+    }
+}
+exit 0
+### Print :List:
+Array {
+    a
+    Dict {
+        Key = v & w
+    }
+}
+exit 0
+### Print :List:0
+a
+exit 0
+### Print :List:a
+a
+exit 0
+### Print :List:01
+Dict {
+    Key = v & w
+}
+exit 0
+### Print :List:1x
+Dict {
+    Key = v & w
+}
+exit 0
+### Print :List::0
+a
+exit 0
+### Print :List:1
+Dict {
+    Key = v & w
+}
+exit 0
+### Print :List:1:Key
+v & w
+exit 0
+### Print :List:9
+Print: Entry, ":List:9", Does Not Exist
+exit 1
+### Print :List:-1
+Print: Entry, ":List:-1", Does Not Exist
+exit 1
+### Print :Nope
+Print: Entry, ":Nope", Does Not Exist
+exit 1
+### Print ":Nope x"
+Print: Entry, ":Nope x", Does Not Exist
+exit 1
+### Print :No\:pe
+Print: Entry, ":No\:pe", Does Not Exist
+exit 1
+### Print :with space
+Print: Entry, ":with", Does Not Exist
+exit 1
+### Print ':with space'
+x
+exit 0
+### Print ":with space"
+x
+exit 0
+### Print :with\ space
+x
+exit 0
+### Print :a\:b
+colon
+exit 0
+### Print :a:b
+Print: Entry, ":a:b", Does Not Exist
+exit 1
+### Print :Name | Print :Count
+My App
+42
+exit 0
+### Print :Nope | Print :Count
+42
+Print: Entry, ":Nope", Does Not Exist
+exit 1
+### [xml] Print
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Count</key>
+	<integer>42</integer>
+	<key>Empty</key>
+	<dict/>
+	<key>List</key>
+	<array>
+		<string>a</string>
+		<dict>
+			<key>Key</key>
+			<string>v &amp; w</string>
+		</dict>
+	</array>
+	<key>Name</key>
+	<string>My App</string>
+	<key>Yes</key>
+	<true/>
+	<key>a:b</key>
+	<string>colon</string>
+	<key>with space</key>
+	<string>x</string>
+</dict>
+</plist>
+exit 0
+### [xml] Print :List
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<string>a</string>
+	<dict>
+		<key>Key</key>
+		<string>v &amp; w</string>
+	</dict>
+</array>
+</plist>
+exit 0
+### [xml] Print :Name
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<string>My App</string>
+</plist>
+exit 0
+### [xml] Print :Count
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<integer>42</integer>
+</plist>
+exit 0
+### [types.plist] Print :real
+Array {
+    0.100000
+    100000002004087734272.000000
+    1.500000
+    3.000000
+    0.000000
+    0.000000
+    123456792.000000
+    -2.500000
+    999999986991104.000000
+}
+exit 0
+### [types.plist] Print :date
+Mon Jan 05 00:00:09 UTC 2026
+exit 0
+### [types.plist] Print :leap
+Tue Feb 29 23:59:59 UTC 2028
+exit 0
+### [types.plist] Print :integer
+Array {
+    -7
+    31
+}
+exit 0
+### [types.plist] Print :data
+hello
+exit 0
+### [types.plist] Print :none
+Array {
+}
+exit 0
+### [types.plist] Print :nothing
+
+exit 0
+### [types.plist] Print :text
+"a" 'b' <c> é
+exit 0
+### [types.plist] Add :new string x
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'new': 'x', 'none': [], 'nothing': '', 'real': [0.1, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [other.plist] Print :New
+Array {
+    n
+}
+exit 0
+### [other.plist] Set :Name x
+exit 0
+after {'Name': 'x', 'New': ['n']}
+### [table.strings] Set :Name x
+exit 0
+after {'Name': 'x'}
+### Set :Name New Name
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'New Name', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name New  Name
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'New  Name', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name   x  
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'x  ', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name 'New  Name'
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'New  Name', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name "New Name"
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'New Name', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name "a b" c
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'a b c', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name a'b c'd
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'ab cd', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name "a\"b"
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'a"b', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name a\ b
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'a b', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name a\\b
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'a\\b', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name a\nb\tc\qd
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'a\nb\tcqd', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name it\'s <é> $x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': "it's <é> $x", 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name ""
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': '', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': '', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name it's
+Parse Error: Unclosed Quotes
+Value Required for Set Command
+exit 1
+### Set :Name "it's"
+Parse Error: Unclosed Quotes
+Value Required for Set Command
+exit 1
+### Set Name x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'x', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :List:0 x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['x', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :List:a x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['x', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :List:9 x
+Set: Entry, ":List:9", Does Not Exist
+exit 1
+### Set :List:1:Key x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'x'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name:x y
+Set: Entry, ":Name:x", Does Not Exist
+exit 1
+### Set :Name: y
+Set: Internal Error Occurred
+exit 1
+### Set :Nope x
+Set: Entry, ":Nope", Does Not Exist
+exit 1
+### Set :List x
+Set: Cannot Perform Set On Containers
+exit 1
+### Set :Empty x
+Set: Cannot Perform Set On Containers
+exit 1
+### Set : x
+Set: Cannot Perform Set On Containers
+exit 1
+### Set
+Set: Cannot Perform Set On Containers
+exit 1
+### Set :Count 7
+exit 0
+after {'Count': 7, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count -5
+exit 0
+after {'Count': -5, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count +8
+exit 0
+after {'Count': 8, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count 7x
+exit 0
+after {'Count': 7, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count 0x10
+exit 0
+after {'Count': 0, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count 2.7
+exit 0
+after {'Count': 2, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count 99999999999999999999
+exit 0
+after {'Count': 9223372036854775807, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Count x
+Unrecognized Integer Format
+exit 0
+### Set :Count
+exit 0
+after {'Count': 0, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Yes no
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': False, 'a:b': 'colon', 'with space': 'x'}
+### Set :Yes YES
+exit 0
+### Set :Yes True
+exit 0
+### Set :Yes 1
+exit 0
+### Set :Yes 2
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': False, 'a:b': 'colon', 'with space': 'x'}
+### Set :Yes y
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': False, 'a:b': 'colon', 'with space': 'x'}
+### Set :Yes true x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': False, 'a:b': 'colon', 'with space': 'x'}
+### Set :Yes
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': False, 'a:b': 'colon', 'with space': 'x'}
+### [types.plist] Set :real:0 2.25
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [2.25, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :real:0 0.1
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [0.10000000149011612, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :real:0 1e3
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [1000.0, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :real:0 123456789.123
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [123456792.0, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :real:0 1.5x
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [1.5, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :real:0 x
+Unrecognized Real Format
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [0.1, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :real:0
+exit 0
+after {'data': b'hello', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [0.0, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### [types.plist] Set :data hello you
+exit 0
+after {'data': b'hello you', 'date': datetime.datetime(2026, 1, 5, 0, 0, 9), 'deep': [{'data': b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOP', 'empty': b''}], 'integer': [-7, 31], 'leap': datetime.datetime(2028, 2, 29, 23, 59, 59), 'none': [], 'nothing': '', 'real': [0.1, 1e+20, 1.5, 3.0, 0.0, 1e-07, 123456789.125, -2.5, 1000000000000000.0], 'text': '"a" \'b\' <c> é'}
+### Set :Name q | Print :Name
+q
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'q', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Nope q | Set :Name r
+Set: Entry, ":Nope", Does Not Exist
+exit 1
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'r', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name q | Exit | Set :Count 8
+exit 0
+after {'Count': 8, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'q', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name q | Revert | Print :Name
+Reverting to last saved state...
+My App
+exit 0
+### Set :Name q | Save | Set :Name r
+Saving...
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'r', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :S string hello there
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'S': 'hello there', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :S string
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'S': '', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :S STRING x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'S': 'x', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :S string it's
+Parse Error: Unclosed Quotes
+exit 0
+### Add S string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'S': 'x', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add ':sp ace' string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'sp ace': 'x', 'with space': 'x'}
+### Add :a\:c string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'a:c': 'x', 'with space': 'x'}
+### Add :I integer 5
+exit 0
+after {'Count': 42, 'Empty': {}, 'I': 5, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :I integer x
+Unrecognized Integer Format
+exit 0
+### Add :I integer
+exit 0
+after {'Count': 42, 'Empty': {}, 'I': 0, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :R real 0.5
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'R': 0.5, 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :R real
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'R': 0.0, 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :B bool true
+exit 0
+after {'B': True, 'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :B bool
+exit 0
+after {'B': False, 'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :T data abc
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'T': b'abc', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :T data
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'T': b'', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :D dict
+exit 0
+after {'Count': 42, 'D': {}, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :A array
+exit 0
+after {'A': [], 'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :A array x
+exit 0
+after {'A': [], 'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :X nothing
+Unrecognized Type: nothing
+exit 1
+### Add :X
+Unrecognized Type: 
+exit 1
+### Add
+Unrecognized Type: 
+exit 1
+### Add : string x
+exit 0
+after {'': 'x', 'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :Name string x
+Add: ":Name" Entry Already Exists
+exit 1
+### Add :List string x
+Add: ":List" Entry Already Exists
+exit 1
+### Add :Name:x string y
+Add: Can't Add Entry, ":Name:x", to Parent
+exit 1
+### Add :Empty: string x
+exit 0
+after {'Count': 42, 'Empty': {'': 'x'}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :Deep:er:key string x
+exit 0
+after {'Count': 42, 'Deep': {'er': {'key': 'x'}}, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :New:0 string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'New': {'0': 'x'}, 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List: string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, 'x'], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List:0 string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['x', 'a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List:1 string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', 'x', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List:9 string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, 'x'], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List:x string y
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['y', 'a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List:1:Other string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w', 'Other': 'x'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List:0:Other string x
+Add: Can't Add Entry, ":List:0:Other", to Parent
+exit 1
+### Add :List:9:Other string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, {'Other': 'x'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Add :List: dict | Add :List:2:Key string x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, {'Key': 'x'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Delete :Name
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Delete :Nope
+Delete: Entry, ":Nope", Does Not Exist
+exit 1
+### Delete :List:0
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': [{'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Delete :List:x
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': [{'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Delete :List:
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': [{'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Delete :List:9
+Delete: Entry, ":List:9", Does Not Exist
+exit 1
+### Delete :List:1:Key
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Delete :Empty:
+exit 0
+### Delete :Name:x
+Delete: Entry, ":Name:x", Does Not Exist
+exit 1
+### Delete :Name:
+exit 0
+### Delete :
+Working Container has become Invalid.  Setting to :
+exit 0
+### Delete
+Working Container has become Invalid.  Setting to :
+exit 0
+### Copy :Name :Other
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Other': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Copy :Name :Count
+Copy: ":Count" Entry Already Exists
+exit 1
+### Copy :Name :List:
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, 'My App'], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Copy :Name :List:0
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['My App', 'a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Copy :Name :Name:x
+Copy: Can't Add Entry, ":Name:x", to Parent
+exit 1
+### Copy :Name :Deep:er
+exit 0
+after {'Count': 42, 'Deep': {'er': 'My App'}, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Copy :List:1 :Empty:in
+exit 0
+after {'Count': 42, 'Empty': {'in': {'Key': 'v & w'}}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Copy :List :List:0
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': [['a', {'Key': 'v & w'}], 'a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Copy :Nope :X
+Copy: Entry, ":Nope", Does Not Exist
+exit 1
+### Copy :Name
+exit 0
+after {'': 'My App', 'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Merge other.plist
+Duplicate Entry Was Skipped: Name
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'New': ['n'], 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Merge other.plist :Empty
+exit 0
+after {'Count': 42, 'Empty': {'Name': 'other', 'New': ['n']}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Merge other.plist :List:1
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w', 'Name': 'other', 'New': ['n']}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Merge other.plist :List
+Merge: Can't Add dict Entries to array
+exit 1
+### Merge other.plist :Name
+Merge: Specified Entry Must Be a Container
+exit 1
+### Merge other.plist :Nope
+Merge: ":Nope" Entry Does Not Exist
+exit 1
+### Merge list.plist
+Merge: Can't Add array Entries to dict
+exit 1
+### Merge list.plist :List
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, 'm1', 'm2'], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Merge nope.plist
+Error Opening File: nope.plist [No such file or directory]
+Merge: Error Reading File: nope.plist
+exit 1
+### Merge
+Error Opening File:  [No such file or directory]
+Merge: Error Reading File: 
+exit 1
+### Import :Name text.txt
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'text of a file\n', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Import :Count text.txt
+Unrecognized Integer Format
+exit 0
+### Import :Yes yes.txt
+exit 0
+### Import :List:0 text.txt
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['text of a file\n', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Import :List:9 text.txt
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}, b'text of a file\n'], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Import :List text.txt
+Import: Specified Entry Must Not Be a Container
+exit 1
+### Import :New text.txt
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'New': b'text of a file\n', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Import :New:er text.txt
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'New': {'er': b'text of a file\n'}, 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Import :New nope.txt
+Error Opening File: nope.txt [No such file or directory]
+Import: Error Reading File: nope.txt
+exit 1
+### Clear
+Unrecognized Type: 
+Initializing Plist...
+exit 0
+after {}
+### Clear dict
+Initializing Plist...
+exit 0
+after {}
+### Clear ARRAY
+Initializing Plist...
+exit 0
+after []
+### Clear string
+Initializing Plist...
+exit 0
+after ''
+### Clear integer
+Initializing Plist...
+exit 0
+after 0
+### Clear nothing
+Unrecognized Type: nothing
+Initializing Plist...
+exit 0
+after {}
+### Save
+Saving...
+exit 0
+### Exit
+exit 0
+### Revert
+Reverting to last saved state...
+exit 0
+### Nothing
+Unrecognized Command
+exit 1
+### [new] Print
+File Doesn't Exist, Will Create: new.plist
+Dict {
+}
+exit 0
+### [new] Print :X
+File Doesn't Exist, Will Create: new.plist
+Print: Entry, ":X", Does Not Exist
+exit 1
+### [new] Add :X string y
+File Doesn't Exist, Will Create: new.plist
+exit 0
+after {'X': 'y'}
+### [new] Set :X y
+File Doesn't Exist, Will Create: new.plist
+Set: Entry, ":X", Does Not Exist
+exit 1
+after {}
+### [new] Save
+File Doesn't Exist, Will Create: new.plist
+Saving...
+exit 0
+after {}
+### [input] Print :Name | Set :Name x | Save | Set :Name y | Print :Nope | Exit | Print :Name
+Command: My App
+Command: Command: Saving...
+Command: Command: Command: Print: Entry, ":Nope", Does Not Exist
+exit 1
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'x', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### [input] Set :Name x | Print :Name
+Command: Command: x
+Command: exit 0
+### [input] Set :Name x | Exit
+Command: Command: exit 0
+### Print :Name | Foo
+Unrecognized Command
+exit 1
+### Set :Name q | Print :Name | Foo | Set :Count 8
+Unrecognized Command
+exit 1
+### Set :Name q | Save | Foo
+Unrecognized Command
+exit 1
+### Print :Name | Set :Name it's
+Parse Error: Unclosed Quotes
+Value Required for Set Command
+exit 1
+### Print :Name | Add :S string it's
+Parse Error: Unclosed Quotes
+My App
+exit 0
+### Print :Name | Add :S foo
+Unrecognized Type: foo
+exit 1
+### Print :Name | Add :S integer x
+My App
+Unrecognized Integer Format
+exit 0
+### Print :Name | Clear foo
+Unrecognized Type: foo
+My App
+Initializing Plist...
+exit 0
+after {}
+### Set :Name q | Revert | Set :Count 8
+Reverting to last saved state...
+exit 0
+after {'Count': 8, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### Set :Name q | Quit | Bye
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'q', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### [text.plist] Foo
+Unrecognized Command
+exit 1
+### [text.plist] Print :Data | Foo
+Unrecognized Command
+exit 1
+### [text.plist] Print :Data | Print :Yes | Print :Empty
+hello
+YES
+
+exit 0
+### [text.plist] Set :Number 2
+exit 0
+after {'Data': b'hello', 'Empty': b'', 'No': 'NO', 'Number': '2', 'Yes': 'YES'}
+### [text.plist] Set :Number 2 | Revert
+Reverting to last saved state...
+exit 0
+### Print:Name
+My App
+exit 0
+### printer
+Print: Entry, "er", Does Not Exist
+exit 1
+### SET:Name q
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'q', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### set":Name" q
+exit 0
+after {'Count': 42, 'Empty': {}, 'List': ['a', {'Key': 'v & w'}], 'Name': 'q', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### quitter
+exit 0
+### add 'a
+Parse Error: Unclosed Quotes
+Entry Required for Add Command
+exit 1
+### add a 'b
+Parse Error: Unclosed Quotes
+Type Required for Add Command
+exit 1
+### Add :L array 'x
+Parse Error: Unclosed Quotes
+exit 0
+after {'Count': 42, 'Empty': {}, 'L': [], 'List': ['a', {'Key': 'v & w'}], 'Name': 'My App', 'Yes': True, 'a:b': 'colon', 'with space': 'x'}
+### set 'a x
+Parse Error: Unclosed Quotes
+Entry Required for Set Command
+exit 1
+### copy 'a b
+Parse Error: Unclosed Quotes
+Entry Required for Copy Command
+exit 1
+### copy a 'b
+Parse Error: Unclosed Quotes
+Two Entries Required for Copy Command
+exit 1
+### delete 'a
+Parse Error: Unclosed Quotes
+Entry Required for Delete Command
+exit 1
+### merge 'a
+Parse Error: Unclosed Quotes
+File required for Merge Command
+exit 1
+### import 'a b
+Parse Error: Unclosed Quotes
+Entry Required for Import Command
+exit 1
+### import a 'b
+Parse Error: Unclosed Quotes
+File required for Import Command
+exit 1
+### [input]  | Print :Name |  | Print :Count
+Command: Command: My App
+Command: Command: 42
+Command: exit 0
+### [input] Foo | Print :Name
+Command: Unrecognized Command
+Command: My App
+Command: exit 0
+### [input] Set :Name it's | Print :Name
+Command: Parse Error: Unclosed Quotes
+Value Required for Set Command
+Command: My App
+Command: exit 0
+### [input]  Print :Name | quit now | Print :Name
+Command: Unrecognized Command
+Command: exit 0
+### [input] bye | Print :Name
+Command: exit 0

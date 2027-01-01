@@ -142,6 +142,17 @@ fl-ibtool/crates/app-intents
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+swb/bin/PlistBuddy
+    after crates/paron/src/standin/plist_buddy.rs of Paron, https://github.com/matinzd/paron, commit defc047c2bfca0e5990999f8f297b9ccb4e792e0: how a command is
+    read, what each does and says, and when the file is written. The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
+tests/plist-buddy
+    from fixtures/PlistBuddy of Paron, as above. answers.txt is its commands.txt and results.txt in one, with each file after a command on one line
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 swb/text_names.py
     from crates/paron/src/xcstrings/specifiers.rs and symbols/{names,arguments}.rs of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, translated and changed: the names and arguments that a String Catalog's texts have in code

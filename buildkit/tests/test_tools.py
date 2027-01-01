@@ -2,6 +2,8 @@
 import json
 import os
 import plistlib
+import re
+import shutil
 import stat
 import subprocess
 import unittest
@@ -39,9 +41,38 @@ class PlistBuddy(support.Case):
         self.path.write_bytes(plistlib.dumps({'remove': 1, 'keep': True, 'payload': b'bytes'}))
         self.call('Delete :remove')
         self.assertEqual(plistlib.loads(self.call('Print', options=['-x']).encode()), {'keep': True, 'payload': b'bytes'})
-        before = self.path.read_bytes()
-        self.call('Set :payload arbitrary text', code=1)
-        self.assertEqual(self.path.read_bytes(), before)
+        self.call('Set :payload arbitrary text')
+        self.assertEqual(plistlib.loads(self.path.read_bytes())['payload'], b'arbitrary text')
+
+    def test_the_answers_of_a_mac(self):
+        """plist-buddy/answers.txt: what the program of a Mac said to each command, its exit code and what was in the file after it"""
+        files = support.ROOT / 'tests/plist-buddy'
+        answers = [block.partition('\n') for block in (files / 'answers.txt').read_text().split('### ')[1:]]
+        self.assertGreater(len(answers), 200)
+        for line, _, want in answers:
+            way, commands = line[1:].split('] ', 1) if line.startswith('[') else ('app.plist', line)
+            path, commands = self.dir / {'xml': 'app.plist', 'input': 'app.plist', 'new': 'new.plist'}.get(way, way), commands.split(' | ')
+            (self.dir / 'new.plist').unlink(missing_ok=True)
+            for one in files.iterdir(): shutil.copy(one, self.dir)
+            before = path.read_bytes() if path.exists() else b''
+            done = subprocess.run([BIN / 'PlistBuddy', *(['-x'] if way == 'xml' else []), *([] if way == 'input' else [part for one in commands for part in ('-c', one)]), path.name],
+                                  cwd=self.dir, input=''.join(one + '\n' for one in commands) if way == 'input' else '', capture_output=True, text=True)
+            got, after = f'{done.stdout}{done.stderr}exit {done.returncode}\n', path.read_bytes() if path.exists() else b''
+            if after != before: got += 'after %r\n' % plistlib.loads(after)
+            with self.subTest(line=line): self.assertEqual(got, want)
+
+    def test_the_file_looks_as_on_a_mac(self):
+        """Keys in order, numbers with 17 digits"""
+        self.path.write_bytes(plistlib.dumps({'b': 0.1, 'a': 1.5, 'c': 1e20, 'd': 0.0, 'e': 1e-7}, sort_keys=False))
+        self.call('Delete :c')
+        self.assertEqual(re.findall(r'<(?:key|real)>(.*?)<', self.path.read_text()), ['a', '1.5', 'b', '0.10000000000000001', 'd', '0.0', 'e', '9.9999999999999995e-08'])
+
+    def test_a_date(self):
+        for text in ('2026-01-31T12:00:00Z', 'Sat Jan 31 12:00:00 UTC 2026', '2026-01-31 13:00:00 +0100'):
+            self.call(f'Add :{text[:3]} date {text}')
+            self.assertEqual(self.call(f'Print :{text[:3]}'), 'Sat Jan 31 12:00:00 UTC 2026\n')
+            self.path.unlink()
+        self.call('Add :when date tomorrow', code=1)
 
 
 class Defaults(support.Case):

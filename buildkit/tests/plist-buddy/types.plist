@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<plist version="1.0"><dict><key>real</key><array><real>0.1</real><real>1e20</real><real>1.50</real><real>3</real><real>0</real>
+<real>1e-7</real><real>123456789.125</real><real>-2.5</real><real>1e15</real></array>
+<key>date</key><date>2026-01-05T00:00:09Z</date><key>leap</key><date>2028-02-29T23:59:59Z</date><key>integer</key><array><integer>-7</integer><integer>0x1F</integer></array>
+<key>none</key><array/><key>nothing</key><string></string><key>data</key><data>aGVsbG8=</data>
+<key>text</key><string>"a" 'b' &lt;c&gt; é</string>
+<key>deep</key><array><dict><key>data</key><data>AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9Q</data>
+<key>empty</key><data></data></dict></array></dict></plist>

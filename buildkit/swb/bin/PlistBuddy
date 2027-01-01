@@ -1,122 +1,399 @@
 #!/usr/bin/env -S python3 -I -B
-"""PlistBuddy for the scripts of projects on Linux: PlistBuddy [-x] -c COMMAND [-c COMMAND]... FILE
+"""PlistBuddy for the scripts of projects on Linux, which does and says what the one of a Mac does and says.
 
-  Print [ENTRY]   Set ENTRY VALUE   Add ENTRY TYPE [VALUE]   Delete ENTRY   Clear [TYPE]   Copy ENTRY ENTRY   Import ENTRY FILE   Merge FILE [ENTRY]   Save
+  PlistBuddy [-x] [-l] [-c COMMAND]... FILE           without -c the commands come from the input, a line each
 
-An ENTRY is written :Key:0:Key. Nothing is written when one of the commands fails."""
-import argparse
+  Print [ENTRY]   Set ENTRY VALUE   Add ENTRY TYPE [VALUE]   Delete ENTRY   Clear [TYPE]   Copy ENTRY ENTRY   Import ENTRY FILE   Merge FILE [ENTRY]
+  Save   Revert   Exit
+
+An ENTRY is written :Key:0:Key. The types are string, integer, real, bool, date, data, array and dict. A command that is no command stops everything before
+anything is done. One that fails does not stop the others: what they changed is written, and the exit code is 1.
+
+Other than on a Mac: entries are printed in the order of their keys, a date in UTC, and a binary file stays binary. `ls` and `cd` are not there."""
 import copy
 import datetime
+import math
 import os
 import plistlib
-import shlex
+import re
 import stat
+import struct
 import sys
 import tempfile
 from pathlib import Path
 
-NAMES = {'dict': dict, 'array': list, 'string': str, 'integer': int, 'real': float, 'bool': bool}
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+COMMANDS = ('add', 'bye', 'clear', 'copy', 'delete', 'exit', 'help', 'import', 'merge', 'print', 'quit', 'revert', 'save', 'set', '?')
+TYPES = {'string': str, 'array': list, 'dict': dict, 'bool': bool, 'real': float, 'integer': int, 'data': bytes, 'date': datetime.datetime}
+OPEN_QUOTES = 'Parse Error: Unclosed Quotes'
+DATES = ('%Y-%m-%dT%H:%M:%SZ', '%Y-%m-%d %H:%M:%S %z', '%a %b %d %H:%M:%S %Z %Y', '%a %b %d %H:%M:%S %Y', '%m/%d/%y')
 
 
-def value(kind, text):
-    if kind in ('dict', 'array') and not text:
-        return NAMES[kind]()
-    if kind == 'bool' and text.lower() in ('true', 'yes', '1', 'false', 'no', '0'):
-        return text.lower() in ('true', 'yes', '1')
-    if kind in ('dict', 'array', 'bool'):
-        raise ValueError('"%s" is no value of the type %s' % (text, kind))
-    if kind not in NAMES:
-        raise ValueError('values of the type %s are not supported on Linux' % kind)
-    return NAMES[kind](text)
+class NoCommand(Exception):
+    """What was asked cannot be read as a command"""
 
 
-def keys(entry):
-    entry = entry.removeprefix(':')
-    return entry.split(':') if entry else []                    # ":items:" ends with an empty key: the place after the last item
+class Failed(Exception):
+    """A command that was not done: the exit code is 1"""
 
 
-def find(root, path):
-    for key in path:
-        root = root[int(key)] if isinstance(root, list) else root[key]
-    return root
+class Ignored(Exception):
+    """A command that was not done, and that the exit code does not tell"""
 
 
-def put(root, path, new, add):
-    if not path:
-        return new
-    place, key = find(root, path[:-1]), path[-1]
-    if isinstance(place, list):
-        place.insert(int(key or len(place)), new) if add else place.__setitem__(int(key), new)
-    elif add == (key in place):
-        raise ValueError('"%s" %s' % (':'.join(path), 'is there already' if add else 'is not there'))
-    else:
-        place[key] = new
-    return root
+# ---------------------------------------------------------------- commands
+def word(text, needed, whole=False):
+    """The first word of TEXT without its quotes, and what comes after it. Any quote opens, and any closes. WHOLE takes the blanks outside of quotes too."""
+    found, quoted, at = '', False, 0
+    while at < len(text):
+        one = text[at]
+        if one in '\'"': quoted = not quoted
+        elif one == '\\':
+            found += text[at:at + 2]; at += 1
+        elif one.isspace() and not quoted and not whole: break
+        else: found += one
+        at += 1
+    if quoted: raise NoCommand(OPEN_QUOTES + ('\n' + needed if needed else ''))
+    return found, text[at:].lstrip()
+
+
+def plain(text):
+    return re.sub(r'\\(.?)', lambda one: {'n': '\n', 't': '\t'}.get(one[1], one[1]), text, flags=re.S)
+
+
+def read(line):
+    """(name, arguments) of the command LINE"""
+    name = next((name for name in COMMANDS if line[:len(name)].lower() == name), None)     # Print:Name needs no blank
+    if not name: raise NoCommand('Unrecognized Command')
+    rest, title = line[len(name):].lstrip(), name.capitalize()
+    entry = f'Entry Required for {title} Command'
+    if name in ('print', 'delete'): return name, [word(rest, entry)[0]]
+    if name == 'set':
+        place, rest = word(rest, entry)
+        return name, [place, plain(word(rest, 'Value Required for Set Command', True)[0])]
+    if name == 'add':
+        place, rest = word(rest, entry)
+        kind, rest = word(rest, 'Type Required for Add Command')
+        if kind.lower() not in TYPES: raise NoCommand(f'Unrecognized Type: {kind}')
+        try: value = plain(word(rest, '', True)[0])
+        except NoCommand as no:
+            print(no)
+            if kind.lower() not in ('array', 'dict'): return 'nothing', []
+            value = ''
+        return name, [place, kind.lower(), value]
+    if name == 'clear':
+        try: kind = plain(word(rest, '')[0])
+        except NoCommand as no:
+            print(no)
+            return name, ['dict']
+        if kind.lower() not in TYPES: print(f'Unrecognized Type: {kind}')
+        return name, [kind.lower() if kind.lower() in TYPES else 'dict']
+    if name == 'copy':
+        place, rest = word(rest, entry)
+        return name, [place, word(rest, 'Two Entries Required for Copy Command')[0]]
+    if name == 'import':
+        place, rest = word(rest, entry)
+        return name, [place, plain(word(rest, 'File required for Import Command')[0])]
+    if name == 'merge':
+        file, rest = word(rest, 'File required for Merge Command')
+        return name, [plain(file), word(rest, entry)[0]]
+    return {'bye': 'exit', 'quit': 'exit', '?': 'help'}.get(name, name), []
+
+
+# ---------------------------------------------------------------- values
+def whole_number(text):
+    """The number that TEXT begins with, 0 where there is none, and no more than 64 bits hold"""
+    found = re.match(r'\s*([-+]?[0-9]+)', text)
+    return max(-2 ** 63, min(2 ** 63 - 1, int(found[1]))) if found else 0
+
+
+def short(number):
+    """NUMBER with the 32 bits that a Mac keeps of it"""
+    try: return struct.unpack('f', struct.pack('f', number))[0]
+    except OverflowError: return math.copysign(math.inf, number)
+
+
+def content(kind, text):
+    """The value of the type KIND that TEXT, or the bytes of a file, says"""
+    if kind is bytes: return text if isinstance(text, bytes) else text.encode()
+    if isinstance(text, bytes):
+        try: text = text.decode()
+        except UnicodeDecodeError: raise Failed('the new value is no text') from None
+    if kind is str: return text
+    if kind is bool: return text.lower() in ('true', 'yes', '1')
+    if kind is int:
+        if text and not re.match(r'\s*[-+]*[0-9]', text): raise Ignored('Unrecognized Integer Format')
+        return whole_number(text)
+    if kind is float:
+        found = re.match(r'\s*([-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)', text)
+        if text and not found: raise Ignored('Unrecognized Real Format')
+        return short(float(found[1])) if found else 0.0
+    for form in DATES:
+        try: date = datetime.datetime.strptime(text, form)
+        except ValueError: continue
+        return date.astimezone(datetime.timezone.utc).replace(tzinfo=None) if date.tzinfo else date
+    raise Failed(f'the date {text!r} is in no form that is known on Linux: write it as 2026-01-31T12:00:00Z')
 
 
 def shown(one, depth=0):
-    if isinstance(one, (dict, list)):
-        pad = '    ' * (depth + 1)
-        rows = ['%s%s = %s' % (pad, key, shown(item, depth + 1)) for key, item in one.items()] if isinstance(one, dict) else [pad + shown(item, depth + 1) for item in one]
-        return '%s {\n%s%s}' % ('Dict' if isinstance(one, dict) else 'Array', ''.join(row + '\n' for row in rows), '    ' * depth)
-    if isinstance(one, (bytes, datetime.datetime)):
-        raise ValueError('data and dates are printed with -x only')
-    return str(one).lower() if isinstance(one, bool) else str(one)
+    """ONE as Print writes it"""
+    pad = b'    ' * (depth + 1)
+    if isinstance(one, dict): return b'Dict {\n' + b''.join(pad + str(key).encode() + b' = ' + shown(inner, depth + 1) + b'\n' for key, inner in sorted(one.items())) + pad[4:] + b'}'
+    if isinstance(one, list): return b'Array {\n' + b''.join(pad + shown(inner, depth + 1) + b'\n' for inner in one) + pad[4:] + b'}'
+    if isinstance(one, bytes): return one
+    if isinstance(one, bool): return b'true' if one else b'false'
+    if isinstance(one, float): return b'%f' % short(one)
+    if isinstance(one, datetime.datetime): return one.strftime('%a %b %d %H:%M:%S UTC %Y').encode()
+    return str(one).encode()
 
 
-def save(path, root, binary):
-    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
-    handle, name = tempfile.mkstemp(dir=path.parent)
-    with os.fdopen(handle, 'wb') as stream:
-        plistlib.dump(root, stream, fmt=plistlib.FMT_BINARY if binary else plistlib.FMT_XML, sort_keys=False)
-    os.chmod(name, mode)
-    os.replace(name, path)
+class Real(float):
+    """plistlib writes the repr of a number, a Mac 17 digits"""
+    def __repr__(self): return '0.0' if self == 0 else '%.17g' % self
 
 
-def main():
-    parser = argparse.ArgumentParser(prog='PlistBuddy', add_help=False)
-    parser.add_argument('-c', action='append', required=True)
-    parser.add_argument('-x', action='store_true')
-    parser.add_argument('file', type=Path)
-    given = parser.parse_args()
-    data = given.file.read_bytes() if given.file.exists() else b''
-    root, changed = plistlib.loads(data) if data else {}, False
-    for command in given.c:
-        verb, *words = shlex.split(command)
-        verb, before = verb.lower(), changed
-        changed = True
-        if verb == 'print':
-            found, changed = find(root, keys(words[0] if words else '')), before
-            print(plistlib.dumps(found).decode().rstrip() if given.x else shown(found))
-        elif verb == 'set':
-            old = find(root, keys(words[0]))
-            kind = next((name for name, one in NAMES.items() if type(old) is one), None)
-            root = put(root, keys(words[0]), value(kind, ' '.join(words[1:])), False)
-        elif verb == 'add':
-            root = put(root, keys(words[0]), value(words[1], ' '.join(words[2:])), True)
-        elif verb == 'delete':
-            *place, key = keys(words[0])
-            place = find(root, place)
-            del place[int(key) if isinstance(place, list) else key]
-        elif verb == 'clear':
-            root = value(words[0] if words else 'dict', '')
-        elif verb == 'copy':
-            root = put(root, keys(words[1]), copy.deepcopy(find(root, keys(words[0]))), True)
-        elif verb == 'import':
-            root = put(root, keys(words[0]), plistlib.loads(Path(words[1]).read_bytes()), False)
-        elif verb == 'merge':
-            for key, one in plistlib.loads(Path(words[0]).read_bytes()).items():
-                find(root, keys(words[1] if len(words) > 1 else '')).setdefault(key, one)
-        elif verb != 'save':
-            raise ValueError('the command %s is not supported on Linux' % verb)
-    if changed:
-        save(given.file.resolve(), root, data.startswith(b'bplist'))
+def xml(one):
+    def reals(one):
+        return {key: reals(inner) for key, inner in one.items()} if isinstance(one, dict) else [reals(inner) for inner in one] if isinstance(one, list) else Real(one) if type(one) is float else one
+    return plistlib.dumps(reals(one))
+
+
+# ---------------------------------------------------------------- places
+class Entry:
+    """:Key:0:Key. The last key can be empty, for a new value at the end of a list"""
+    def __init__(self, text):
+        self.text, parts = text, ['']
+        for one in re.findall(r'\\.?|[^\\]', text, re.S):
+            if one != ':': parts[-1] += one
+            elif parts[-1]: parts.append('')
+        *self.above, self.last = map(plain, parts)
+
+    def find(self, root):
+        """[the value here], or []"""
+        for key in [*self.above, *([self.last] if self.last else [])]:
+            found = child(root, key)
+            if not found: return []
+            root = found[0]
+        return [root]
+
+    def container(self, root):
+        """What holds this place, or None"""
+        for key in self.above: root = next(iter(child(root, key)), None)
+        return root
+
+    def put(self, root, value, command):
+        """Add VALUE here, with the dictionaries on the way that are not there"""
+        for key in self.above:
+            found = child(root, key)
+            if not found:
+                found = [{}]
+                add(root, key, found[0], command, self.text)
+            root = found[0]
+        add(root, self.last, value, command, self.text)
+
+
+def child(root, key):
+    """[the value of KEY in ROOT], or []. In a list each text is a number: `a` is 0"""
+    if isinstance(root, dict): return [root[key]] if key in root else []
+    return root[whole_number(key):][:1] if isinstance(root, list) and whole_number(key) >= 0 else []
+
+
+def add(root, key, value, command, text):
+    if isinstance(root, dict): root[key] = value
+    elif isinstance(root, list) and whole_number(key) >= 0: root.insert(whole_number(key) if key else len(root), value)
+    else: raise Failed(f'{command}: Can\'t Add Entry, "{text}", to Parent')
+
+
+# ---------------------------------------------------------------- files
+def loaded(path):
+    """What is in the file PATH, with its bytes; None when it cannot be read, which is told"""
+    try:
+        with open(path, 'rb') as stream: data = stream.read()
+    except OSError as error:
+        tell(f'Error Opening File: {path} [{error.strerror}]')
+        return None
+    try: return plistlib.loads(data), data
+    except Exception as error: problem = error
+    try:
+        import pbx
+        text = re.sub(r'"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\n]*|<([0-9A-Fa-f\s]*)>', lambda one: one[0] if one[1] is None else '\1' + ''.join(one[1].split()), data.decode(), flags=re.S)
+        def values(one):
+            if isinstance(one, dict): return {key: values(inner) for key, inner in one.items()}
+            return list(map(values, one)) if isinstance(one, list) else bytes.fromhex(one[1:]) if one[:1] == '\1' else one
+        found = values(pbx.parse(text if text.lstrip()[:1] in ('{', '(') else '{' + text + '}'))           # a .strings file has no braces
+        if found: return found, data
+    except (ValueError, IndexError): pass
+    tell(f'{path} is no property list: {problem}')
+    return None
+
+
+def tell(line):
+    sys.stdout.flush()
+    print(line, file=sys.stderr, flush=True)
+
+
+class Buddy:
+    def __init__(self, path, as_xml): self.path, self.as_xml, self.changed, self.binary, self.root = path, as_xml, False, False, None
+
+    def open(self):
+        if not os.path.exists(self.path):
+            print(f"File Doesn't Exist, Will Create: {self.path}")
+            self.root = {}
+            return True
+        found = loaded(self.path)
+        if found: self.root, self.binary = found[0], found[1].startswith(b'bplist')
+        return bool(found)
+
+    def write(self):
+        """In one step, into the file that a link leads to. On a Mac, too, one that cannot be written is told and is no failure."""
+        path = Path(self.path).resolve()
+        try:
+            data = plistlib.dumps(self.root, fmt=plistlib.FMT_BINARY) if self.binary else xml(self.root)
+            mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+            if path.exists() and not os.access(path, os.W_OK): raise PermissionError(13, 'Permission denied')
+            handle, name = tempfile.mkstemp(dir=path.parent)
+            with os.fdopen(handle, 'wb') as stream: stream.write(data)
+            os.chmod(name, mode)
+            os.replace(name, path)
+        except OSError as error: tell(f'Error Opening Destination: {self.path} [{error.strerror}]')
+
+    def run(self, command):
+        """Do COMMAND, and say its exit code"""
+        name, given = command
+        self.changed = {'revert': False, 'exit': self.changed, 'help': self.changed, 'print': self.changed}.get(name, True)
+        try: getattr(self, 'do_' + name)(*given)
+        except Ignored as said: print(said)
+        except Failed as said:
+            tell(said)
+            return 1
+        return 0
+
+    def do_nothing(self): pass
+    do_exit = do_nothing
+
+    def do_help(self): print(__doc__.partition('\n\n')[2])
+
+    def do_save(self):
+        print('Saving...')
+        self.write()
+
+    def do_revert(self):
+        print('Reverting to last saved state...')
+        self.open()
+
+    def do_clear(self, kind):
+        print('Initializing Plist...')
+        self.root = datetime.datetime(2001, 1, 1) if kind == 'date' else TYPES[kind]()
+
+    def do_print(self, place):
+        found = Entry(place).find(self.root)
+        if not found: raise Failed(f'Print: Entry, "{place}", Does Not Exist')
+        sys.stdout.flush()
+        sys.stdout.buffer.write(xml(found[0]) if self.as_xml else shown(found[0]) + b'\n')
+        sys.stdout.buffer.flush()
+
+    def change(self, entry, value):
+        """Another content for the value at ENTRY, which keeps its type"""
+        new = content(type(entry.find(self.root)[0]), value)
+        if not entry.last and not entry.above: self.root = new; return
+        root, key = entry.container(self.root), entry.last
+        if isinstance(root, list): root[whole_number(key)] = new
+        else: root[key] = new
+
+    def do_set(self, place, value):
+        entry = Entry(place)
+        found = entry.find(self.root)
+        if not found: raise Failed(f'Set: Entry, "{place}", Does Not Exist')
+        if isinstance(found[0], (dict, list)): raise Failed('Set: Cannot Perform Set On Containers')
+        if not entry.last: raise Failed('Set: Internal Error Occurred')
+        self.change(entry, value)
+
+    def free(self, entry, command):
+        """A new value in a list moves the others on. Elsewhere the place has to be free."""
+        if entry.last and not isinstance(entry.container(self.root), list) and entry.find(self.root): raise Failed(f'{command}: "{entry.text}" Entry Already Exists')
+
+    def do_add(self, place, kind, value):
+        entry = Entry(place)
+        self.free(entry, 'Add')
+        entry.put(self.root, TYPES[kind]() if kind in ('array', 'dict') else content(TYPES[kind], value), 'Add')
+
+    def do_copy(self, place, to):
+        found, entry = Entry(place).find(self.root), Entry(to)
+        if not found: raise Failed(f'Copy: Entry, "{place}", Does Not Exist')
+        self.free(entry, 'Copy')
+        entry.put(self.root, copy.deepcopy(found[0]), 'Copy')
+
+    def do_delete(self, place):
+        entry = Entry(place)
+        if not entry.above and not entry.last: raise Ignored('Working Container has become Invalid.  Setting to :')
+        if not entry.find(self.root): raise Failed(f'Delete: Entry, "{place}", Does Not Exist')
+        root = entry.container(self.root)
+        if isinstance(root, dict): root.pop(entry.last, None)
+        elif isinstance(root, list): del root[whole_number(entry.last):whole_number(entry.last) + 1]
+
+    def do_import(self, place, file):
+        entry = Entry(place)
+        found = entry.find(self.root)
+        if found and isinstance(found[0], (dict, list)): raise Failed('Import: Specified Entry Must Not Be a Container')
+        try:
+            with open(file, 'rb') as stream: data = stream.read()
+        except OSError as error: raise Failed(f'Error Opening File: {file} [{error.strerror}]\nImport: Error Reading File: {file}') from None
+        if found: self.change(entry, data)
+        else: entry.put(self.root, data, 'Import')
+
+    def do_merge(self, file, place):
+        new, old = loaded(file), Entry(place).find(self.root)
+        if not new: raise Failed(f'Merge: Error Reading File: {file}')
+        if not old: raise Failed(f'Merge: "{place}" Entry Does Not Exist')
+        new, old = new[0], old[0]
+        if not isinstance(old, (dict, list)): raise Failed('Merge: Specified Entry Must Be a Container')
+        if isinstance(old, dict) and isinstance(new, dict):
+            for key, value in sorted(new.items()):
+                if key in old: print(f'Duplicate Entry Was Skipped: {key}')
+                else: old[key] = value
+        elif isinstance(old, list) and isinstance(new, list): old += new
+        else:
+            names = [next(name for name, kind in TYPES.items() if type(one) is kind) for one in (new, old)]
+            raise Failed(f"Merge: Can't Add {names[0]} Entries to {names[1]}")
+
+
+def main(words):
+    commands, files, options = [], [], set()
+    while words:
+        one = words.pop(0)
+        if one == '-c': commands += words[:1]; del words[:1]
+        elif one in ('-x', '-l', '-h', '--help'): options.add(one)
+        else: files.append(one)
+    if options & {'-h', '--help'} or len(files) != 1:
+        print('Invalid Arguments\n' if len(files) > 1 and '-h' not in options else __doc__.partition('\n\n')[2])
+        return 1
+    if '-l' in options and os.path.islink(files[0]):
+        tell(f'Error Reading File: {files[0]} is a symbolic link')
+        return 1
+    buddy = Buddy(files[0], '-x' in options)
+    if not buddy.open():
+        tell(f'Error Reading File: {files[0]}')
+        return 1
+    code = 0
+    if not commands:
+        while True:
+            print('Command: ', end='', flush=True)
+            line = sys.stdin.readline()
+            if not line.endswith('\n'): return code                 # also a last line without its end
+            if line == '\n': continue
+            try: command = read(line[:-1])
+            except NoCommand as no: print(no); continue
+            if command[0] == 'exit': return code
+            code |= buddy.run(command)
+    try: commands = [read(line) for line in commands]
+    except NoCommand as no:
+        print(no)
+        return 1
+    for command in commands: code |= buddy.run(command)
+    if buddy.changed: buddy.write()
+    return code
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except KeyError as error:
-        sys.exit('PlistBuddy: error: %s is not there' % error)
-    except (ValueError, IndexError, OSError, TypeError) as error:
-        sys.exit('PlistBuddy: error: %s' % error)
+    sys.exit(main(sys.argv[1:]))

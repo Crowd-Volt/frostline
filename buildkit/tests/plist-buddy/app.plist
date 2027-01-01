@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Count</key>
+	<integer>42</integer>
+	<key>Empty</key>
+	<dict/>
+	<key>List</key>
+	<array>
+		<string>a</string>
+		<dict>
+			<key>Key</key>
+			<string>v &amp; w</string>
+		</dict>
+	</array>
+	<key>Name</key>
+	<string>My App</string>
+	<key>Yes</key>
+	<true/>
+	<key>a:b</key>
+	<string>colon</string>
+	<key>with space</key>
+	<string>x</string>
+</dict>
+</plist>
