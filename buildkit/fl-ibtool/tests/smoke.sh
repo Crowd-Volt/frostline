@@ -160,6 +160,44 @@ for text in "'Send' 'wor-bt-001.normalTitle'" "'Let go' 'wor-bt-001.highlightedT
   grep -q "$text" <<< "$said" || fail "a text of a translated page is not found by its translation: $text (patch 0027)"
 done
 ! grep -q "wor-cw-001.title" <<< "$said" || fail "the title of a colour well is translated (patch 0027)"
+# What stands beside a page: a tap opens the next page and has a button as its delegate; a button asks the First Responder, one an object of the app, one the
+# controller. Beside.txt has what leads to what. The outlet to a view of the other scene is the one thing that cannot be.
+said=$("${ib[@]}" --warnings --compile "$out/Beside.storyboardc" "$files/Beside.storyboard" 2>&1) || fail "Beside.storyboard does not compile: $said"
+[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: the outlet other leads to nxt-vw-001, which is in another scene, so it is nil when the app runs, in the scene bes-vc-001'* ]] ||
+  fail "an outlet to another scene is not told as that: $said (patch 0023)"
+python3 -I "$here/leads.py" "$out/Beside.storyboardc" | diff "$files/Beside.txt" - >&2 || fail "something beside a page leads to another thing than the document says (patch 0023)"
+# A cell that no code can ask for is left out and told. A header that is a cell counts as one of the table's cells, but beside others it is the header.
+sed 's/ reuseIdentifier="Row"//' "$files/Cells.storyboard" > "$out/Nameless.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Nameless.storyboardc" "$out/Nameless.storyboard" 2>&1) || fail "a cell without a reuse identifier stops the build: $said (patch 0024)"
+[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: <tableViewCell> cel-ce-001 has no reuse identifier, so no code can ask for it and it is left out, in the scene '* ]] ||
+  fail "a cell that is left out is not told: $said (patch 0024)"
+! grep -aqr row-title "$out/Nameless.storyboardc" || fail "a cell that no code can ask for is in the app (patch 0024)"
+box='<rect key="frame" x="0.0" y="0.0" width="393" height="44"\/><autoresizingMask key="autoresizingMask"\/>'
+head="<tableViewCell key=\"tableHeaderView\" contentMode=\"scaleToFill\" id=\"cel-hd-001\">$box<tableViewCellContentView key=\"contentView\" contentMode=\"center\" id=\"cel-hc-001\">$box<\/tableViewCellContentView><\/tableViewCell>"
+sed "0,/<prototypes>/s//$head&/" "$files/Cells.storyboard" > "$out/Headed.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Headed.storyboardc" "$out/Headed.storyboard" 2>&1) || fail "a cell as the header of a table stops the build: $said (patch 0024)"
+[ -z "$said" ] && grep -aqr UITableHeaderView "$out/Headed.storyboardc" || fail "a table with cells has lost its header: $said (patch 0024)"
+# Colours that the document only names: the tint of a filled button, the text of a Mac, two of older documents. The button is as red as the system's red.
+said=$("${ib[@]}" --warnings --compile "$out/Named.storyboardc" "$files/Named.storyboard" 2>&1) || fail "a colour of the system stops the build: $said (patch 0025)"
+[ -z "$said" ] || fail "a colour of the system brings a warning: $said (patch 0025)"
+said=$(python3 -I "$here/nib.py" "$out/Named.storyboardc")
+for text in 'UIBackgroundConfiguration: .*backgroundColor=UIColor([^)]*UIBlue=0.235, .*UIGreen=0.220, .*UIRed=1.000)' "UILabel: .*UITextColor=UIColor([^)]*UISystemColorName='darkTextColor'" \
+  "UIView: .*UIBackgroundColor=UIColor([^)]*UIBlue=0.741, .*UISystemColorName='underPageBackgroundColor')"; do
+  grep -q "$text" <<< "$said" || fail "a colour that the document only names looks different: $text (patch 0025)"
+done
+sed 's/systemColor="underPageBackgroundColor"/name="Sea"/' "$files/Named.storyboard" > "$out/Sea.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Sea.storyboardc" "$out/Sea.storyboard" 2>&1) || fail "a background that only the asset catalog has stops the build: $said (patch 0025)"
+[[ $said == *'warning: the document does not say how the color Sea of <color key="backgroundColor"> in <view key="view"> nam-vw-001 looks, so the app needs it in its asset catalog'* ]] ||
+  fail "a colour that the document does not describe is not told: $said (patch 0025)"
+# Rare parts: a plain control that opens a page, a gesture of the app's own and one at the edge of the screen, a blur with nothing in it, a bar's item beside the page,
+# a page for looking around, and a page that a method of the app makes.
+said=$("${ib[@]}" --warnings --compile "$out/Rare.storyboardc" "$files/Rare.storyboard" 2>&1) || fail "a rare part of a page stops the build: $said (patch 0026)"
+[ -z "$said" ] || fail "Rare.storyboard brings a warning: $said (patch 0026)"
+{ python3 -I "$here/leads.py" "$out/Rare.storyboardc"; python3 -I "$here/nib.py" "$out/Rare.storyboardc" | grep -E '^(UINavigationItem|UIScreenEdge|UIVisualEffect|UIClassSwapper: (MK|UIChild|.*Scribble))'; } |
+  diff "$files/Rare.txt" - >&2 || fail "a rare part of a page is another one (patch 0026)"
+# What makes a class of the app: the build names the module; when it does not, the document does.
+"$bin" ibtool --errors --minimum-deployment-target 15.0 --compile "$out/Module.storyboardc" "$files/Beside.storyboard" >/dev/null || fail "Beside.storyboard does not compile without a module"
+grep -aqr _TtC5Smoke6Helper "$out/Module.storyboardc" || fail "a class of the app has lost its module (patch 0026)"
 # Words of controls that were taken as they stand, or for another default than Xcode's: Controls.storyboard has a password that is corrected, a spinner without a style and
 # one that is hidden, more progress than all and less than nothing, a page and a segment that are not there, wheels that are too low, and a table as the page of a
 # controller with layout guides. By hand: a document that names no plug-in has buttons of 17 points.
@@ -206,12 +244,6 @@ for text in "UIListContentTextProperties: .*text='Bread'" "UIListContentTextProp
   'UITableView: .*UICellLayoutMarginsFollowReadableWidth=True.*UIUsingCustomLayoutMargins=True'; do
   grep -q "$text" <<< "$said" || fail "a cell with a configuration has no $text (patch 0031)"
 done
-# What stands beside a page: a tap opens the next page and has a button as its delegate; a button asks the First Responder, one an object of the app, one the
-# controller. Beside.txt has what leads to what. The outlet to a view of the other scene is the one thing that cannot be.
-said=$("${ib[@]}" --warnings --compile "$out/Beside.storyboardc" "$files/Beside.storyboard" 2>&1) || fail "Beside.storyboard does not compile: $said"
-[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: the outlet other leads to nxt-vw-001, which is in another scene, so it is nil when the app runs, in the scene bes-vc-001'* ]] ||
-  fail "an outlet to another scene is not told as that: $said (patch 0023)"
-python3 -I "$here/leads.py" "$out/Beside.storyboardc" | diff "$files/Beside.txt" - >&2 || fail "something beside a page leads to another thing than the document says (patch 0023)"
 # The menu of a button and of a bar button, with its commands. In a storyboard a command names its action, in a xib a connection does.
 for one in "Choices.storyboard --compile $out/Choices.storyboardc" "Choices.xib --compile $out/Choices.nib"; do
   read -r page how where <<< "$one"
@@ -233,35 +265,12 @@ for text in "UIBarButtonItemGroup: UIBarButtonItems=NSArray(UIBarButtonItem, UIB
   "UIImageNibPlaceholder: .*UIResourceName='star', .*UISystemSymbolResourceName='star'"; do
   grep -q "$text" <<< "$said" || fail "a bar has no $text (patch 0033)"
 done
-# A cell that no code can ask for is left out and told. A header that is a cell counts as one of the table's cells, but beside others it is the header.
-sed 's/ reuseIdentifier="Row"//' "$files/Cells.storyboard" > "$out/Nameless.storyboard"
-said=$("${ib[@]}" --warnings --compile "$out/Nameless.storyboardc" "$out/Nameless.storyboard" 2>&1) || fail "a cell without a reuse identifier stops the build: $said (patch 0024)"
-[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: <tableViewCell> cel-ce-001 has no reuse identifier, so no code can ask for it and it is left out, in the scene '* ]] ||
-  fail "a cell that is left out is not told: $said (patch 0024)"
-! grep -aqr row-title "$out/Nameless.storyboardc" || fail "a cell that no code can ask for is in the app (patch 0024)"
-box='<rect key="frame" x="0.0" y="0.0" width="393" height="44"\/><autoresizingMask key="autoresizingMask"\/>'
-head="<tableViewCell key=\"tableHeaderView\" contentMode=\"scaleToFill\" id=\"cel-hd-001\">$box<tableViewCellContentView key=\"contentView\" contentMode=\"center\" id=\"cel-hc-001\">$box<\/tableViewCellContentView><\/tableViewCell>"
-sed "0,/<prototypes>/s//$head&/" "$files/Cells.storyboard" > "$out/Headed.storyboard"
-said=$("${ib[@]}" --warnings --compile "$out/Headed.storyboardc" "$out/Headed.storyboard" 2>&1) || fail "a cell as the header of a table stops the build: $said (patch 0024)"
-[ -z "$said" ] && grep -aqr UITableHeaderView "$out/Headed.storyboardc" || fail "a table with cells has lost its header: $said (patch 0024)"
-# Colours that the document only names: the tint of a filled button, the text of a Mac, two of older documents. The button is as red as the system's red.
-said=$("${ib[@]}" --warnings --compile "$out/Named.storyboardc" "$files/Named.storyboard" 2>&1) || fail "a colour of the system stops the build: $said (patch 0025)"
-[ -z "$said" ] || fail "a colour of the system brings a warning: $said (patch 0025)"
-said=$(python3 -I "$here/nib.py" "$out/Named.storyboardc")
-for text in 'UIBackgroundConfiguration: .*backgroundColor=UIColor([^)]*UIBlue=0.235, .*UIGreen=0.220, .*UIRed=1.000)' "UILabel: .*UITextColor=UIColor([^)]*UISystemColorName='darkTextColor'" \
-  "UIView: .*UIBackgroundColor=UIColor([^)]*UIBlue=0.741, .*UISystemColorName='underPageBackgroundColor')"; do
-  grep -q "$text" <<< "$said" || fail "a colour that the document only names looks different: $text (patch 0025)"
+# A document that does not say colorMatched has its colours in the numbers of the old Generic RGB: others are brought there, a named one twice. No number of a colour is outside 0 to 1,
+# and Adobe RGB is cut to what Display P3 holds.
+for one in "OldHues 0.604 0.0902 0.235|0.527 0.0163 0.18|0.425 0.425 0.425|0.35 0.35 0.35" "WideHues 1 0 0.5|-0.501 0.997 -0.237"; do
+  said=$("${ib[@]}" --warnings --compile "$out/${one%% *}.nib" "$files/${one%% *}.xib" 2>&1) || fail "${one%% *}.xib does not compile: $said"
+  [ -z "$said" ] || fail "${one%% *}.xib brings a warning: $said"
+  IFS='|' read -ra texts <<< "${one#* }"
+  for text in "${texts[@]}"; do LC_ALL=C grep -aqF -- "$text" "$out/${one%% *}.nib" || fail "${one%% *}.xib has no color $text (patch 0034)"; done
+  ! grep -aq UIDynamicCatalogName "$out/${one%% *}.nib" || fail "${one%% *}.xib looks for a color by its name (patch 0034)"
 done
-sed 's/systemColor="underPageBackgroundColor"/name="Sea"/' "$files/Named.storyboard" > "$out/Sea.storyboard"
-said=$("${ib[@]}" --warnings --compile "$out/Sea.storyboardc" "$out/Sea.storyboard" 2>&1) || fail "a background that only the asset catalog has stops the build: $said (patch 0025)"
-[[ $said == *'warning: the document does not say how the color Sea of <color key="backgroundColor"> in <view key="view"> nam-vw-001 looks, so the app needs it in its asset catalog'* ]] ||
-  fail "a colour that the document does not describe is not told: $said (patch 0025)"
-# Rare parts: a plain control that opens a page, a gesture of the app's own and one at the edge of the screen, a blur with nothing in it, a bar's item beside the page,
-# a page for looking around, and a page that a method of the app makes.
-said=$("${ib[@]}" --warnings --compile "$out/Rare.storyboardc" "$files/Rare.storyboard" 2>&1) || fail "a rare part of a page stops the build: $said (patch 0026)"
-[ -z "$said" ] || fail "Rare.storyboard brings a warning: $said (patch 0026)"
-{ python3 -I "$here/leads.py" "$out/Rare.storyboardc"; python3 -I "$here/nib.py" "$out/Rare.storyboardc" | grep -E '^(UINavigationItem|UIScreenEdge|UIVisualEffect|UIClassSwapper: (MK|UIChild|.*Scribble))'; } |
-  diff "$files/Rare.txt" - >&2 || fail "a rare part of a page is another one (patch 0026)"
-# What makes a class of the app: the build names the module; when it does not, the document does.
-"$bin" ibtool --errors --minimum-deployment-target 15.0 --compile "$out/Module.storyboardc" "$files/Beside.storyboard" >/dev/null || fail "Beside.storyboard does not compile without a module"
-grep -aqr _TtC5Smoke6Helper "$out/Module.storyboardc" || fail "a class of the app has lost its module (patch 0026)"
