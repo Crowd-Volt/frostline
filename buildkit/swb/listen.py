@@ -66,6 +66,7 @@ NOT_YET = re.compile(r'^(?:error: )?(.* cannot be built on Linux with this versi
 # What the engine adds to a compiler's words: the command once more, and that no file with diagnostics was left.
 ECHO = re.compile(r'^Failed frontend command:\n.*\n?|^(?:warning: )?Could not read serialized diagnostics file: .*\n?', re.M)
 LINKER = re.compile(r'^Linker command failed with exit code \d+')     # the event has no reason; it stands in what the step printed
+NO_SUCH_PROGRAM = re.compile(r"^The command `.*` failed to launch\. (?:.*/)?([^/\n]+) is not an executable file\.?\s*$", re.S)
 LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
 # plutil's answer when a script asks whether a list has a key, as Flutter's did up to 3.32. A step that fails because of it says so with all its words.
 NO_KEY = re.compile(r'Could not extract value, error: No value at that key path')
@@ -148,6 +149,7 @@ class Listener:
                 return None
             if NOT_YET.search(message):
                 return self.not_yet(message, step)
+            message = NO_SUCH_PROGRAM.sub(r"there is no program '\1' on this machine", message)
             if kind == 'error':                 # a warning about a step does not say why it failed
                 self.telling(step)
             # "The file doesn't exist." is all that some steps say; what they were about to do names the file.

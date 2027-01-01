@@ -148,6 +148,24 @@ def no_program(folder, said, log):
     return None
 
 
+NO_GENERATOR = re.compile(r"^error: (Lex|Yacc) ([^\n]+): unable to spawn process '(?:[^'\n]*/)?([^'/\n]+)'", re.M)
+NO_MIG = re.compile(r"^error: (?:[^\n]*: )?(?:there is no program 'mig' on this machine|unable to spawn process '(?:[^'\n]*/)?mig')", re.M)
+NOT_NEEDED = 'If the app does not need %s, take %s out of its target in Xcode'
+
+
+def no_generator(folder, said, log):
+    """A program that writes C out of a file of another kind is not here"""
+    found = NO_GENERATOR.search(said)
+    if found:
+        return '%s turns %s into C, and is not on the PATH of this machine. `sudo apt install %s` brings it; then build again. %s' % (
+            found[3], found[2], {'Lex': 'flex', 'Yacc': 'bison'}[found[1]], NOT_NEEDED % (found[2], 'it'))
+    if NO_MIG.search(said):
+        names = names_of(one.name for one in files(top_of(folder), 8, lambda one: one.suffix in ('.defs', '.mig')))
+        return ('mig turns %s into C. It comes with Xcode alone, and these tools have none. Run mig on a Mac and put the files that it writes into the project instead. %s' % (
+            names or 'the .defs files of the project', NOT_NEEDED % (names or 'them', 'it' if names and ',' not in names else 'them')))
+    return None
+
+
 # ---------------------------------------------------------------- code that does not fit
 MODEL = re.compile(r'^error: .*\bdata model\b.*|^\S.*\.(?:xcdatamodeld?|xcmappingmodel)\S*: error: .*', re.M)
 NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibtool compiles yet| is unknown| has no fallback\b| (?:are not|aren't) supported\b))")
@@ -322,7 +340,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, without_identifier, obsolete, not_on_ios, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
+KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, no_generator, interface, without_identifier, obsolete, not_on_ios, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

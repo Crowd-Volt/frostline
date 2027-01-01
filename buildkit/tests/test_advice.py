@@ -119,6 +119,21 @@ class AProgram(Told):
             self.assertTrue(told.startswith(want) if want else told == '', (said, told))
 
 
+class AGenerator(Told):
+    def test_a_grammar_without_its_program(self):
+        for step, file, program, package in (('Yacc', 'Words.y', 'yacc', 'bison'), ('Lex', 'My Words.l', 'lex', 'flex'), ('Yacc', 'Words.y', '/opt/x/byacc', 'bison')):
+            told = self.told("error: %s %s: unable to spawn process '%s' (No such file or directory)" % (step, file, program))
+            self.assertEqual(told, '%s turns %s into C, and is not on the PATH of this machine. `sudo apt install %s` brings it; then build again. If the app does not need %s, take it out of its target in Xcode'
+                             % (program.rpartition('/')[2], file, package, file))
+
+    def test_mig_is_not_for_linux(self):
+        heard = listen.Listener().hear(json.dumps({'kind': 'error', 'message': "The command `/kit/mig -version` failed to launch. /kit/mig is not an executable file."}))
+        self.assertEqual(heard, (True, "error: there is no program 'mig' on this machine"))
+        self.assertRegex(self.told(heard[1]), r'^mig turns the \.defs files of the project into C\. It comes with Xcode alone.*If the app does not need them, take them out of its target in Xcode$')
+        self.file('repo/App/words.defs')
+        self.assertRegex(self.told(heard[1]), r'^mig turns words\.defs into C\. .* If the app does not need words\.defs, take it out')
+
+
 class AScriptOfAScheme(Told):
     def test_what_it_lacks_and_how_to_do_without_it(self):
         said = 'error: the pre-action "Make the keys" of the scheme App ended with status 127, so the whole has failed, as with Xcode\n  /w/actions/pre-0.sh: line 1: mint: command not found'
