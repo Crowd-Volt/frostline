@@ -310,7 +310,7 @@ func TestWrongUsesHaveApplesCodesAndTexts(t *testing.T) {
 		}
 	}
 	b := &box{}
-	for _, line := range []string{"boot", "shutdown", "install booted", "launch booted", "io booted", "io booted screenshot", "list --frobnicate", "boot a b"} {
+	for _, line := range []string{"boot", "shutdown", "install booted", "launch booted", "io booted", "io booted screenshot", "list --frobnicate", "boot a b", "runtime", "runtime match list -x", "runtime match list -j --sdk-version", "runtime match list -j --sdk-version x/1"} {
 		if got := b.run(t, line); got.code != 117 || !strings.Contains(got.err, "Usage: simctl "+strings.Fields(line)[0]+" ") || got.out != "" {
 			t.Errorf("%s: %+v", line, got)
 		}
@@ -322,10 +322,39 @@ func TestWrongUsesHaveApplesCodesAndTexts(t *testing.T) {
 	}
 }
 
+// What fastlane does before it takes a simulator by its name: it looks for the words in the help, finds its SDK in the list and the build's version among the runtimes.
+func TestTheRuntimeOfAnSDK(t *testing.T) {
+	b := &box{}
+	if got := b.run(t, "runtime -h"); got.code != 0 || got.out != "" || !strings.Contains(got.err, "Usage: simctl runtime <operation> <arguments>") || !strings.Contains(got.err, "match list") {
+		t.Errorf("%+v", got)
+	}
+	type match struct{ ChosenRuntimeBuild, Platform, SDKVersion string }
+	for sdk, want := range map[string]map[string]string{"": {"26.5": "23F77", "27.2": "24B8117"}, "27.3": {"26.5": "23F77", "27.2": "24B8117", "27.3": "23F77"}, "27.2": {"26.5": "23F77", "27.2": "24B8117"}} {
+		got := b.run(t, strings.TrimSuffix("runtime match list -j --sdk-version "+sdk, " --sdk-version "))
+		var all map[string]match
+		if err := json.Unmarshal([]byte(got.out), &all); err != nil || got.code != 0 {
+			t.Fatalf("%v: %+v", err, got)
+		}
+		found := map[string]string{}
+		for name, one := range all {
+			if name != "iphoneos"+one.SDKVersion || one.Platform != "com.apple.platform.iphoneos" {
+				t.Errorf("%s: %+v", name, one)
+			}
+			found[one.SDKVersion] = one.ChosenRuntimeBuild
+		}
+		if !maps.Equal(found, want) {
+			t.Errorf("SDK %q: %v, not %v", sdk, found, want)
+		}
+	}
+	if got := b.run(t, "runtime match list"); got.code != exitRefused || !strings.Contains(got.err, "add -j") {
+		t.Errorf("%+v", got)
+	}
+}
+
 // What Apple's tool does and this one does not is refused by its name, and nothing happens.
 func TestEveryOtherWordIsRefusedByName(t *testing.T) {
 	b := &box{up: map[string]string{phone: "ready"}}
-	lines := []string{"io booted recordVideo a.mov", "io booted screenshot --type=jpeg a.jpg", "launch --console booted dev.example.Shop", "launch booted dev.example.Shop -flag"}
+	lines := []string{"io booted recordVideo a.mov", "io booted screenshot --type=jpeg a.jpg", "runtime list", "runtime delete all", "launch --console booted dev.example.Shop", "launch booted dev.example.Shop -flag"}
 	for word := range others() {
 		lines = append(lines, word+" booted")
 	}
@@ -348,5 +377,13 @@ func TestACommandThatFailsIsToldAndKeepsItsExitCode(t *testing.T) {
 		if got := b.run(t, line); got.code != 7 || !strings.Contains(got.err, "there is no room") || got.out != "" {
 			t.Errorf("%s: %+v", line, got)
 		}
+	}
+}
+
+func TestACommandThatFailsWithoutAWordIsToldToo(t *testing.T) {
+	var stderr bytes.Buffer
+	s := &simctl{Env: &Env{Stderr: &stderr}}
+	if code := s.failed("list", 125, nil); code != 125 || !strings.Contains(stderr.String(), "simctl list: frostline ended with status 125 and gave no reason") {
+		t.Errorf("%d %q", code, stderr.String())
 	}
 }

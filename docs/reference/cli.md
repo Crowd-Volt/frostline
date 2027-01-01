@@ -2554,7 +2554,7 @@ See also
 ```text
 Apple's simctl for build scripts and CI lines
 
-Answers seven words of xcrun simctl with Apple's texts and exit codes, so that a line written for
+Answers eight words of xcrun simctl with Apple's texts and exit codes, so that a line written for
 a Mac goes on working. Every phone type is a simulator with each iOS that is set up here, under a
 UDID that stays the same on every machine. The build tools' xcrun simctl comes here too.
 
@@ -2574,6 +2574,7 @@ Words
   launch DEVICE BUNDLE        end what is open on the phone and start an added app; prints BUNDLE:
                               PID
   io DEVICE screenshot FILE   write the screen as a PNG; - is the output
+  runtime match list -j       the iOS that runs what each SDK builds, as fastlane asks
   shutdown DEVICE|all         end a phone; all ends those that simctl started, and no other phone
                               of yours
 

@@ -44,6 +44,7 @@ func words() map[string]string {
 		"launch":     "Usage: simctl launch [--terminate-running-process] <device> <app bundle identifier> [<argv 1> <argv 2> ... <argv n>]\n",
 		"io":         "Usage: simctl io <device> screenshot [--type=<type>] [--display=<display>] [--mask=<policy>] <file>\n",
 		"shutdown":   "Usage: simctl shutdown <device> | all\n",
+		"runtime":    "Usage: simctl runtime <operation> <arguments>\n",
 	}
 }
 
@@ -54,7 +55,7 @@ func others() map[string]string {
 		"erase": "frostline state clear --all", "get_app_container": "", "getenv": "", "icloud_sync": "", "install_app_data": "frostline state restore", "keychain": "",
 		"listapps": "frostline app list", "location": "frostline device location", "logverbose": "frostline logs", "notify_post": "", "openurl": "frostline device open-url",
 		"pair": "", "pair_activate": "", "pbcopy": "frostline device clipboard", "pbpaste": "frostline device clipboard", "pbsync": "", "privacy": "frostline device privacy",
-		"push": "frostline device push", "rename": "", "runtime": "frostline setup --list", "spawn": "frostline device spawn", "status_bar": "frostline up --status-bar-time",
+		"push": "frostline device push", "rename": "", "spawn": "frostline device spawn", "status_bar": "frostline up --status-bar-time",
 		"terminate": "frostline down", "ui": "frostline device appearance", "uninstall": "frostline app remove", "unpair": "", "upgrade": "",
 	}
 }
@@ -72,7 +73,7 @@ func Run(ctx context.Context, args []string, env *Env) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") || args[0] == "help" {
 		return s.help("")
 	}
-	do := map[string]func(context.Context, []string) int{"list": s.list, "boot": s.boot, "bootstatus": s.bootstatus, "install": s.install, "launch": s.launch, "io": s.io, "shutdown": s.shutdown}[args[0]]
+	do := map[string]func(context.Context, []string) int{"list": s.list, "boot": s.boot, "bootstatus": s.bootstatus, "install": s.install, "launch": s.launch, "io": s.io, "shutdown": s.shutdown, "runtime": s.runtime}[args[0]]
 	if do != nil {
 		return do(ctx, args[1:])
 	}
@@ -121,6 +122,9 @@ func (s *simctl) failed(word string, code int, answer []byte) int {
 	_ = json.Unmarshal(answer, &said)
 	if said.Message == "" {
 		said.Message = said.Error
+	}
+	if said.Message == "" {
+		said.Message = fmt.Sprintf("frostline ended with status %d and gave no reason; frostline status may say more", code)
 	}
 	return s.fail(max(code, 1), "simctl "+word+": "+strings.TrimSpace(said.Message))
 }
