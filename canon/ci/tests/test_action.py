@@ -425,7 +425,7 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(result.returncode, 0, result.stderr)
         log = (self.root / 'log').read_text()
         named = '--device-type iphone-duo-closed --runtime 27.2-duo'
-        self.assertIn(f'test xctest {products} {named} --junit', log)
+        self.assertIn(f'test xctest {products} {named} --evidence-dir', log)
         self.assertIn(f'test flow {flows} --app My App --devices 1 {named} --output', log)
         self.assertRegex(log, f'up My App {named}\n')
         self.assertIn('### ✅ iOS tests passed on iphone\\-duo\\-closed, iOS 27\\.2\\-duo', (self.root / 'results/summary.md').read_text())
