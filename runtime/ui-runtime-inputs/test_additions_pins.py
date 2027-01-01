@@ -94,6 +94,51 @@ class Tree(unittest.TestCase):
         self.assertEqual((len(record['resources']), record['resources'][3]['source']), (300, str(self.file)))
         self.assertLess(len(made), 50)   # 6,800 before: with 800 files 60 ms of each boot of a phone
 
+    def test_a_start_reads_the_files_once(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('additions_verdicts', Path(A.__file__).with_name('verdicts.py'))
+        V = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(V)
+        folder = self.dir.parent / 'store'
+        folder.mkdir(mode=0o700)
+        read = []
+        real = A.sha
+
+        def start():   # the store read anew and written at the end, as a start does; how many files were hashed
+            store = V.Store(folder, [])
+            self.assertTrue(store.enabled, store.reason)
+            del read[:]
+            try:
+                return A.verify_kept(self.dir, self.digest, store), len(read)
+            finally:
+                store.flush()
+        with mock.patch.object(A, 'sha', lambda p: read.append(p) or real(p)), mock.patch.object(V, 'RACY_S', -1), \
+                mock.patch.object(V, 'LOCAL_FS', frozenset(V._mount_types().values())):
+            whole = A.verify(self.dir, self.digest)
+            first, again = start(), start()
+            self.assertEqual((first[0], again[0]), (whole, whole))
+            self.assertEqual((first[1], again[1]), (303, 3))   # its own code, the receipt and the library stay
+            self.file.chmod(0o444)   # any change: all of them, once
+            self.assertEqual([start()[1], start()[1]], [303, 3])
+            with mock.patch.object(A, 'RUNTIME_PINS', {'other': {}}):
+                self.assertEqual(start()[1], 303)
+            self.assertEqual(start()[1], 303)
+            self.file.chmod(0o644)
+            self.file.write_bytes(b'4')
+            for _ in range(2):   # a tree that is refused is not kept
+                with self.assertRaisesRegex(AssertionError, 'resource bytes changed'):
+                    start()
+            self.file.write_bytes(b'3')
+            self.assertEqual([start()[1], start()[1]], [303, 3])
+            (self.dir / 'resources/more').write_bytes(b'')
+            with self.assertRaisesRegex(AssertionError, 'inventory changed'):
+                start()
+            (self.dir / 'resources/more').unlink()
+            self.assertEqual(start()[1], 303)
+            (self.dir / 'receipt.json').write_text('{}')
+            with self.assertRaisesRegex(AssertionError, 'receipt differs'):
+                start()
+
     def test_changed_bytes(self):
         self.file.write_bytes(b'4')
         self.refused('resource bytes changed: Library/3/deep/file 3')

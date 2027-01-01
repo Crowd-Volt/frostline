@@ -10337,7 +10337,7 @@ def main(config=DEFAULT_CONFIG):
         if args.runtime_additions is not None:
             additions = load('runtime_additions', SRC / 'ui-runtime-inputs/additions.py')
             record['runtime_additions_source_sha256'] = sha(SRC / 'ui-runtime-inputs/additions.py')
-            record['runtime_additions'] = additions.install(args.runtime_additions, args.runtime_additions_receipt, prefix, files)
+            record['runtime_additions'] = additions.install(args.runtime_additions, args.runtime_additions_receipt, prefix, files, store=_VERDICTS)
         preparation_stage('additions-installed')
         app_copy = Path(prefix) / 'Applications' / receipt['app_name']
         if args.software_display:
