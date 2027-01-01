@@ -202,6 +202,19 @@ public struct AnimatableValuesMacro: MemberMacro, ExtensionMacro {
     public static func expansion(of node: AttributeSyntax, providingMembersOf declaration: some DeclGroupSyntax,
                                  conformingTo protocols: [TypeSyntax],
                                  in context: some MacroExpansionContext) throws -> [DeclSyntax] {
+        if declaration.is(ActorDeclSyntax.self) {
+            context.say(declaration, "'@Animatable' macro cannot attach to actors.")
+            return []
+        }
+        let names = declaration.memberBlock.members.compactMap { $0.decl.as(VariableDeclSyntax.self) }.flatMap { $0.bindings.map(\.pattern.trimmedDescription) }
+        if names.contains("animatableData") {
+            context.say(declaration, "'@Animatable' macro has no effect on types with 'animatableData' property.", .warning)
+            return []
+        }
+        if AnimatableModel.storedVars(declaration).isEmpty {
+            context.say(declaration, "'@Animatable' macro has no effect; it can only attach to types with animatable properties.")
+            return []
+        }
         let dataName = context.makeUniqueName("_animatableData").text
         var vars: [AnimatableVar] = []
         var file = "\"\""
@@ -250,7 +263,12 @@ public struct AnimatableValuesMacro: MemberMacro, ExtensionMacro {
 /// @AnimatableIgnored: a marker read by @Animatable; adds no accessors.
 public struct AnimatableIgnoredMacro: AccessorMacro {
     public static func expansion(of node: AttributeSyntax, providingAccessorsOf declaration: some DeclSyntaxProtocol,
-                                 in context: some MacroExpansionContext) throws -> [AccessorDeclSyntax] { [] }
+                                 in context: some MacroExpansionContext) throws -> [AccessorDeclSyntax] {
+        if context.lexicalContext.first?.asProtocol(WithAttributesSyntax.self)?.attributes.has("Animatable") != true {
+            context.say(declaration, "'@AnimatableIgnored' macro has no effect outside of an '@Animatable' type.", .warning)
+        }
+        return []
+    }
 }
 
 /// iOS 26+: `AnimatableValues(x, y, ...)`.

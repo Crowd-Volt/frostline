@@ -95,13 +95,19 @@ public struct TransformablePersistedPropertyMacro: AccessorMacro, PeerMacro {
 /// @Attribute(...): schema options for one property; @Model turns the arguments into Schema.Attribute.
 public struct AttributePropertyMacro: PeerMacro {
     public static func expansion(of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol,
-                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
+                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] {
+        checkUse(of: node, on: declaration, in: context)
+        return []
+    }
 }
 
 /// @Relationship(...): @Model turns the arguments into Schema.Relationship.
 public struct RelationshipPropertyMacro: PeerMacro {
     public static func expansion(of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol,
-                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
+                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] {
+        checkUse(of: node, on: declaration, in: context)
+        return []
+    }
 }
 
 /// @Transient: @Model leaves the property as plain stored state.
@@ -113,11 +119,17 @@ public struct TransientPropertyMacro: PeerMacro {
 /// #Unique<T>(...): @Model reads it into the schema metadata.
 public struct UniqueConstraintsMacro: DeclarationMacro {
     public static func expansion(of node: some FreestandingMacroExpansionSyntax,
-                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
+                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] {
+        checkPlace(of: node, in: context)
+        return []
+    }
 }
 
 /// #Index<T>(...): @Model reads it into the schema metadata.
 public struct IndexMacro: DeclarationMacro {
     public static func expansion(of node: some FreestandingMacroExpansionSyntax,
-                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
+                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] {
+        checkPlace(of: node, in: context)
+        return []
+    }
 }

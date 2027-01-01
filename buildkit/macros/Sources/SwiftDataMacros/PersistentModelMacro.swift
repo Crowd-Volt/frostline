@@ -77,17 +77,6 @@ enum ModelAnalysis {
         let all = members.compactMap { $0.decl.as(MacroExpansionDeclSyntax.self) }
         return all.filter { $0.macroName.text == "Index" } + all.filter { $0.macroName.text == "Unique" }
     }
-
-    /// `@Transient var x: T` with neither a default value nor an optional type.
-    static func transientWithoutDefault(_ members: MemberBlockItemListSyntax) -> [(VariableDeclSyntax, String)] {
-        members.compactMap { item in
-            guard let v = item.decl.as(VariableDeclSyntax.self), !v.isStatic, v.attributes.has("Transient"),
-                  let b = v.bindings.first, let name = b.identifier, !b.isComputed, b.initializer == nil else { return nil }
-            if let t = b.typeAnnotation?.type,
-               t.is(OptionalTypeSyntax.self) || t.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) { return nil }
-            return (v, name.identifierText)
-        }
-    }
 }
 
 public struct PersistentModelMacro: MemberMacro, MemberAttributeMacro, ExtensionMacro {
@@ -110,19 +99,6 @@ public struct PersistentModelMacro: MemberMacro, MemberAttributeMacro, Extension
             throw FLMacroError("'@Model' can only be applied to a class")
         }
         let members = declaration.memberBlock.members
-        if kind != "class" {
-            context.diagnose(Diagnostic(node: node, message: FLDiagnostic(
-                "'@Model' cannot be applied to \(kind) type '\(typeName)'", id: "model-not-class")))
-        }
-        if !members.contains(where: { $0.decl.is(InitializerDeclSyntax.self) }) {
-            context.diagnose(Diagnostic(node: node, message: FLDiagnostic(
-                "@Model requires an initializer be provided for '\(typeName)'", id: "model-no-init")))
-        }
-        for (v, name) in ModelAnalysis.transientWithoutDefault(members) {
-            context.diagnose(Diagnostic(node: v, message: FLDiagnostic(
-                "@Transient requires non-optional property '\(name)' to have a default value", id: "transient-default")))
-        }
-
         let isFinal = modifiers.has(.final)
         // `public` and `package` carry over; `open` (and everything else) gets no modifier, so
         // Xcode's own expansion does not compile for an open class. We match it.
@@ -136,6 +112,7 @@ public struct PersistentModelMacro: MemberMacro, MemberAttributeMacro, Extension
         let isSubclass = !protocols.isEmpty || kind != "class"
             ? false
             : declaration.inheritanceClause != nil
+        check(node, declaration, name: typeName, isSubclass: isSubclass, in: context)
         let pub = accessWord
 
         let props = ModelAnalysis.persistedProperties(of: members)

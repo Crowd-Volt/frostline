@@ -28,6 +28,13 @@ public struct FLDiagnostic: DiagnosticMessage {
     }
 }
 
+extension MacroExpansionContext {
+    /// A message of the compiler at `node`
+    public func say(_ node: some SyntaxProtocol, _ message: String, _ severity: DiagnosticSeverity = .error) {
+        diagnose(Diagnostic(node: node, message: FLDiagnostic(message, id: "said", severity: severity)))
+    }
+}
+
 extension AttributeListSyntax {
     /// The attribute named `name` (last component, so `SwiftData.Attribute` matches `Attribute`).
     public func attribute(named name: String) -> AttributeSyntax? {
