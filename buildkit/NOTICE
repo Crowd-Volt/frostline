@@ -153,6 +153,17 @@ tests/plist-buddy
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+swb/bin/extractLocStrings
+    after crates/paron/src/standin/genstrings.rs of Paron, https://github.com/matinzd/paron, commit defc047c2bfca0e5990999f8f297b9ccb4e792e0: which calls and
+    texts a Mac's genstrings finds, how it orders and writes them, and what it says. The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
+tests/genstrings
+    from fixtures/genstrings of Paron, as above, as they are there; two more of them stand in tests/test_genstrings.py
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 swb/text_names.py
     from crates/paron/src/xcstrings/specifiers.rs and symbols/{names,arguments}.rs of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, translated and changed: the names and arguments that a String Catalog's texts have in code
