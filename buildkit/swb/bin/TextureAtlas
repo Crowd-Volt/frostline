@@ -1,0 +1,3 @@
+#!/bin/sh
+# TextureAtlas [-f FORMAT] [-s SIZE] [-g] X.atlas OUT for swift-build on Linux: the pictures of a game in a few large ones, made by accord (../../assets).
+exec "$(dirname "$(realpath "$0")")/../../bin/accord" texture-atlas "$@"

@@ -66,6 +66,10 @@ assets/patches/0007-accents.patch
     that iOS looks an asset up with its accents as characters of their own follows Paron, https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/car_writer.rs, MIT,
     Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
 
+assets/patches/0008-texture-atlases.patch
+    what Xcode writes for a texture atlas follows Paron, https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/texture_atlas.rs and atlas.rs, MIT,
+    Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
+
 swb/xcproj.py
     after tools/launcher/core/src/dev/xcproj.rs of x86sim, as above: translated into Python and changed
     Copyright (C) 2025-2026 the x86Sim authors, GPL-3.0-or-later

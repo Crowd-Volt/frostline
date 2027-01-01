@@ -37,6 +37,16 @@ and starts, and does not find it when it asks for it. These are left out today:
 
 `half` is computed with 32 bits and not rounded to 16, so the last digits of such numbers can differ from an iPhone's.
 
+## Texture atlases of SpriteKit
+
+A folder `Coins.atlas` with `.png` and `.jpg` pictures becomes `Coins.atlasc` in the app, as in Xcode: a few large pictures for each scale and device, and a
+list with the place of each small one. `SKTextureAtlas(named: "Coins")` finds them by their names.
+
+- The pictures lie at other places in the large ones than from Xcode. An app does not see this, because it reads the places from the list.
+- The large pictures are always PNG files. With another `TEXTURE_ATLAS_FORMAT` the build says so and goes on.
+- A picture that changed is in the next build, also when the same file was written again. Xcode does not notice that.
+- A picture that is larger than `TEXTURE_ATLAS_MAXIMUM_SIZE` without its empty edges stops the build, with its name.
+
 ## Core ML and SceneKit
 
 `.mlmodel` and `.mlpackage` get their classes, and `.scnassets`, `.scn` and `.dae` become what SceneKit reads. Such files can only be converted by iOS

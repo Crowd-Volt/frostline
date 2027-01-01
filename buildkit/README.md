@@ -131,7 +131,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 Build such an app with Xcode for now. A phone here starts that build too ([Getting started](../docs/getting-started.md#4-your-app)).
 
 - **Builds for a real iPhone and for the App Store.** `flb` makes apps for the simulator alone.
-- **These stop the build with a message that says so:** texture atlases, SceneKit's shader caches (`.scncache`), and whatever the compiler for
+- **These stop the build with a message that says so:** SceneKit's shader caches (`.scncache`), and whatever the compiler for
   storyboards and xibs does not know yet. A storyboard whose names would lie outside the build folder is refused.
 - **Some Metal functions are left out**, and every build ends with their names. The app starts without them: [which ones](docs/resources.md#metal).
 - **Pods and build plugins whose program exists only for the Mac**, but for SwiftLint, SwiftFormat and the upload of Crashlytics; a `Podfile.lock` that needs a CocoaPods before
