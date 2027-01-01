@@ -1,0 +1,2306 @@
+SweetPad: size classes. Every setting that can change with the size class, the light or dark look, the colors of the screen or the Mac, where a page holds the ones of the screen that it was drawn for, and the lists of them in Xcode's order. Also what stands behind a button with a configuration, and how firmly a control keeps to its size.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/mod.rs b/sweetpad-cli/src/cli/ibtool/mod.rs
+index 01ac824..5d40c4f 100644
+--- a/sweetpad-cli/src/cli/ibtool/mod.rs
++++ b/sweetpad-cli/src/cli/ibtool/mod.rs
+@@ -227,7 +227,7 @@ fn compile(input: &Path, args: &Args) -> Result<(), String> {
+     let source = package::source(input)?;
+     let mut document = sweetpad_lib::xcscheme::parse_file(&source).map_err(|e| e.to_string())?;
+     texts::plain(&mut document);
+-    older::prepare(&mut document, args.deployment_major);
++    let screen = older::prepare(&mut document, args.deployment_major);
+     remarks::learn(&document);
+     let extension = if matches!(extension, "nib" | "storyboardc") {
+         if document.child("scenes").is_some() {
+@@ -240,6 +240,7 @@ fn compile(input: &Path, args: &Args) -> Result<(), String> {
+     };
+     let options = Options {
+         module: &args.module,
++        screen,
+         localized: args.reference_external_strings
+             || input
+                 .parent()
+@@ -354,6 +355,8 @@ fn font_metadata(document: &sweetpad_lib::xcscheme::Element, active: bool) -> Ve
+ pub(super) struct Options<'a> {
+     pub module: &'a str,
+     pub localized: bool,
++    /// Frostline: the size classes of the screen that the document was drawn for.
++    pub screen: uikit::Condition,
+ }
+ 
+ /// The runtime name Xcode gives a custom class. A target module overrides
+diff --git a/sweetpad-cli/src/cli/ibtool/nib.rs b/sweetpad-cli/src/cli/ibtool/nib.rs
+index 91fef45..c953ddc 100644
+--- a/sweetpad-cli/src/cli/ibtool/nib.rs
++++ b/sweetpad-cli/src/cli/ibtool/nib.rs
+@@ -136,6 +136,15 @@ impl Graph {
+         self.set(id, key, value);
+     }
+ 
++    /// The same, in the place of the old value.
++    pub fn put(&mut self, id: Id, key: &'static str, value: impl Into<Value>) {
++        let value = value.into();
++        match self.objects[id.0].values.iter_mut().find(|(k, _)| *k == key) {
++            Some((_, old)) => *old = value,
++            None => self.set(id, key, value),
++        }
++    }
++
+     pub fn remove(&mut self, id: Id, key: &str) {
+         self.objects[id.0].values.retain(|(k, _)| k != key);
+     }
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index e074a4f..debbfef 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -9,7 +9,8 @@ use sweetpad_lib::xcscheme::Element;
+ use super::{remarks, uikit};
+ 
+ /// Prepares a document for a deployment target of iOS `major`.
+-pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
++/// Gives the size classes of the screen that it was drawn for.
++pub(super) fn prepare(document: &mut Element, major: Option<u32>) -> uikit::Condition {
+     content_views(document);
+     without_their_outlets(document);
+     if document.attr("useAutolayout") == Some("NO") {
+@@ -26,7 +27,7 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
+         cells_by_name(document, false);
+     }
+     alone(document, major);
+-    let known = canvas(document, major, false);
++    let known = canvas(document, major);
+     let old = of_old(document, major);
+     // A page in another's container view is as big as that view, where the
+     // document names a device. The container has its size only when the page
+@@ -64,6 +65,13 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
+             break;
+         }
+     }
++    // A xib for iOS 17 or later has what is there without a condition.
++    let screen = match screen(document) {
++        Some(screen) if old || document.child("scenes").is_some() => size_class(screen),
++        _ => uikit::Condition::default(),
++    };
++    uikit::settle(document, screen);
++    screen
+ }
+ 
+ /// Everything that stands in the scenes of a storyboard.
+@@ -346,7 +354,7 @@ fn alone(document: &mut Element, major: Option<u32>) {
+     {
+         return;
+     }
+-    let Some(size) = canvas(document, major, true) else {
++    let Some(size) = canvas(document, major) else {
+         return;
+     };
+     for view in document
+@@ -390,47 +398,99 @@ fn content_views(element: &mut Element) {
+ }
+ 
+ /// How big ibtool of Xcode 27.3 makes the pages of a storyboard, whatever their
+-/// file says: as the device that the document was drawn for. Without one that
++/// file says: as the screen that the document was drawn for. Without one that
+ /// it knows, a page keeps its size from iOS 17 on, but for documents of Xcode 4.
+-/// A page that stands `alone`, in a XIB, can be an iPad's.
+-fn canvas(document: &Element, major: Option<u32>, alone: bool) -> Option<(f64, f64)> {
+-    let device = document.child("device");
+-    let portrait = match device.and_then(|device| device.attr("id")) {
+-        Some("retina4_0") => (320.0, 568.0),
+-        Some("retina4_7") => (375.0, 667.0),
+-        Some("retina5_5") => (414.0, 736.0),
+-        Some("retina5_9") => (375.0, 812.0),
+-        Some("retina6_0") => (390.0, 844.0),
+-        Some("retina6_1" | "retina6_5") => (414.0, 896.0),
+-        Some("retina6_12") => (393.0, 852.0),
+-        Some("retina6_3") => (402.0, 874.0),
+-        Some("retina6_7") => (430.0, 932.0),
+-        Some("retina6_9") => (440.0, 956.0),
+-        // No phone of today: another stands in for it, always upright.
+-        Some("retina3_5") => return Some((393.0, 852.0)),
+-        // The same for an iPad in a storyboard that is not for the iPad alone.
+-        Some("ipad9_7" | "ipad10_2" | "ipad7_9")
+-            if !alone && document.attr("targetRuntime") != Some("iOS.CocoaTouch.iPad") =>
+-        {
+-            return Some((393.0, 852.0));
+-        }
+-        Some("ipad9_7") => (768.0, 1024.0),
+-        Some("ipad10_2") => (810.0, 1080.0),
+-        Some("ipad7_9") => (744.0, 1133.0),
+-        _ if !of_old(document, major) => return None,
+-        _ if document.attr("targetRuntime") == Some("iOS.CocoaTouch.iPad") => {
+-            return Some((820.0, 1180.0));
+-        }
++fn canvas(document: &Element, major: Option<u32>) -> Option<(f64, f64)> {
++    match screen(document) {
++        Some(size) => Some(size),
++        None if !of_old(document, major) => None,
++        None if for_pads(document) => Some(PAD),
+         // The square page of Xcode 6 and 7 that stood for every device.
+-        _ if document.attr("useTraitCollections") == Some("YES") => return Some((600.0, 600.0)),
+-        _ => return Some((393.0, 852.0)),
++        None if document.attr("useTraitCollections") == Some("YES") => Some((600.0, 600.0)),
++        None => Some(PHONE),
++    }
++}
++
++const PHONE: (f64, f64) = (393.0, 852.0);
++const PAD: (f64, f64) = (820.0, 1180.0);
++
++fn for_pads(document: &Element) -> bool {
++    document.attr("targetRuntime") == Some("iOS.CocoaTouch.iPad")
++}
++
++/// The size of the screen that the document was drawn for, if it names one that
++/// ibtool knows. The rule for two apps beside each other on an iPad is that of
++/// `layout.rs` in Paron (<https://github.com/matinzd/paron>), Copyright (c) 2026
++/// Matin Zadeh Dolatabad, MIT License.
++fn screen(document: &Element) -> Option<(f64, f64)> {
++    let device = document.child("device")?;
++    let name = device.attr("id")?;
++    let lying = device.attr("orientation") == Some("landscape");
++    let turned = |(width, height): (f64, f64)| if lying { (height, width) } else { (width, height) };
++    let traits = document.attr("useTraitCollections") == Some("YES");
++    let phone = match name {
++        "retina4_0" => (320.0, 568.0),
++        "retina4_7" => (375.0, 667.0),
++        "retina5_5" => (414.0, 736.0),
++        "retina5_9" => (375.0, 812.0),
++        "retina6_0" => (390.0, 844.0),
++        "retina6_1" | "retina6_5" => (414.0, 896.0),
++        "retina6_12" => (393.0, 852.0),
++        "retina6_3" => (402.0, 874.0),
++        "retina6_54" => (420.0, 912.0),
++        "retina6_7" => (430.0, 932.0),
++        "retina6_9" => (440.0, 956.0),
++        // No phones of today: another stands in for them, always upright.
++        "retina3_5" | "retina6_72" => PHONE,
++        _ => (0.0, 0.0),
++    };
++    if phone != (0.0, 0.0) {
++        return Some(match name {
++            _ if !traits && for_pads(document) => PAD,
++            "retina3_5" | "retina6_72" => phone,
++            _ => turned(phone),
++        });
++    }
++    // An iPad, and how wide an app is that has a third of it.
++    let (pad, third) = match name {
++        "ipad7_9" => ((744.0, 1133.0), 320.0),
++        "ipad8_5" => ((756.0, 1158.0), 375.0),
++        "ipad9_7" => ((768.0, 1024.0), 320.0),
++        "ipad10_2" => ((810.0, 1080.0), 320.0),
++        "ipad10_9rounded" => ((820.0, 1180.0), 375.0),
++        "ipad11_0rounded" => ((834.0, 1210.0), 375.0),
++        "ipad12_9rounded" => ((1024.0, 1366.0), 375.0),
++        _ => return None,
+     };
+-    Some(
+-        match device.and_then(|device| device.attr("orientation")) {
+-            Some("landscape") => (portrait.1, portrait.0),
+-            _ => portrait,
+-        },
+-    )
++    let (width, height) = turned(pad);
++    let layout = device
++        .attr("layout")
++        .or_else(|| device.child("adaptation")?.attr("id"));
++    let width = match (layout, name) {
++        (Some("splitview1_2"), "ipad8_5") => if lying { 574.5 } else { 375.5 },
++        (Some("splitview1_3" | "splitview2_3"), "ipad8_5") if !lying => return None,
++        // With a bar between the two.
++        (Some("splitview1_2"), _) if lying => (width - 10.0) / 2.0,
++        (Some("splitview1_2"), _) => return None,
++        (Some("splitview1_3"), _) => third,
++        (Some("splitview2_3"), _) => width - 10.0 - third,
++        _ => width,
++    };
++    // Without size classes a document is for one kind of device.
++    Some(if traits || for_pads(document) {
++        (width, height)
++    } else {
++        PHONE
++    })
++}
++
++/// The size classes of a screen. Only a large phone on its side is wide.
++fn size_class((width, height): (f64, f64)) -> uikit::Condition {
++    if height < 500.0 {
++        uikit::Condition::of_screen(height > 400.0, false)
++    } else {
++        uikit::Condition::of_screen(width > 650.0, true)
++    }
+ }
+ 
+ /// Whether the pages of a document are laid out as before iOS 17: for an app
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 04a1aa2..2c904a2 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -37,6 +37,8 @@ mod system_colors;
+ pub(super) mod words;
+ pub(super) use prototype::prepare as prepare_cell;
+ mod traits;
++pub(super) use presence::Condition;
++pub(super) use traits::settle;
+ 
+ /// Encodes one nib's objects, from the document they're in.
+ pub(super) struct Encoder<'a> {
+@@ -85,8 +87,17 @@ pub(super) struct Encoder<'a> {
+     pub key_value_pairs: Vec<Id>,
+     pub accessibility_configurations: Vec<Id>,
+     outlet_collections: HashMap<(Id, String), Id>,
+-    trait_storages: Vec<(Id, Id, Id)>,
+-    trait_descendants: Vec<(Id, Id)>,
++    /// Frostline: what the size classes change in each object, and what each
++    /// view holds.
++    changes: HashMap<Id, Vec<traits::Change>>,
++    changed_in: Vec<(Id, Id)>,
++    held: HashMap<Id, traits::Held>,
++    /// The guides that the page declares: id, view and the object that stands for it.
++    declared_guides: Vec<(String, String, Id)>,
++    /// The cells of a table with rows of its own.
++    row_cells: Vec<Id>,
++    /// What the screen is that the document was drawn for.
++    screen: presence::Condition,
+     current_trait_root: Option<Id>,
+     /// Frostline: which views there are for which size classes.
+     presence: presence::Presence,
+@@ -561,8 +572,12 @@ impl<'a> Encoder<'a> {
+             key_value_pairs: Vec::new(),
+             accessibility_configurations: Vec::new(),
+             outlet_collections: HashMap::new(),
+-            trait_storages: Vec::new(),
+-            trait_descendants: Vec::new(),
++            changes: HashMap::new(),
++            changed_in: Vec::new(),
++            held: HashMap::new(),
++            declared_guides: Vec::new(),
++            row_cells: Vec::new(),
++            screen: options.screen,
+             current_trait_root: None,
+             presence: presence::Presence::of_views(document),
+         }
+@@ -831,7 +846,10 @@ impl<'a> Encoder<'a> {
+             semantic_content(element),
+         );
+         self.large_content_metadata(object);
+-        if let Some(color) = keyed(element, "color", "tintColor") {
++        // Frostline: a tint of "the tint" is none; the view takes the one around it.
++        if let Some(color) = keyed(element, "color", "tintColor")
++            .filter(|color| color.attr("systemColor") != Some("tintColor"))
++        {
+             let color = self.color(color)?;
+             self.graph.set(object, "UITintColor", color);
+         }
+@@ -946,6 +964,7 @@ impl<'a> Encoder<'a> {
+             &Options {
+                 module: &self.module,
+                 localized: self.localized,
++                ..Options::default()
+             },
+         ) {
+             let class = self.graph.string(&class);
+@@ -989,6 +1008,10 @@ impl<'a> Encoder<'a> {
+                     .set(placeholder, "UIKeyboardLayoutGuideFollowsUndocked", false);
+             }
+             self.objects.push(placeholder);
++            if let Some(guide) = guide.peek("id") {
++                self.declared_guides
++                    .push((guide.to_string(), id.to_string(), placeholder));
++            }
+         }
+ 
+         // Older documents can omit the frame. ibtool's default canvas is
+@@ -1003,10 +1026,7 @@ impl<'a> Encoder<'a> {
+         } else {
+             (0.0, 0.0, 1000.0, 1000.0)
+         };
+-        let (width, height) = if width == 0.0
+-            && height == 0.0
+-            && !no(element, "translatesAutoresizingMaskIntoConstraints")
+-        {
++        let (width, height) = if [x, y, width, height] == [0.0; 4] {
+             (1000.0, 1000.0)
+         } else {
+             (width, height)
+@@ -1081,7 +1101,13 @@ impl<'a> Encoder<'a> {
+             self.graph
+                 .set(object, "UIViewLayoutMarginsAreDirectional", true);
+         }
+-        if let Some(margins) = keyed(element, "directionalEdgeInsets", "directionalLayoutMargins") {
++        // Frostline: of both, the ones with a left and a right count.
++        let directional = keyed(element, "directionalEdgeInsets", "directionalLayoutMargins");
++        let both = keyed(element, "edgeInsets", "layoutMargins").is_some();
++        if let Some(unused) = directional.filter(|_| both) {
++            remarks::nothing(unused);
++        }
++        if let Some(margins) = directional.filter(|_| !both) {
+             let mut values = Vec::new();
+             for key in ["top", "leading", "bottom", "trailing"] {
+                 values.push(number(margins, key)?.unwrap_or(0.0));
+@@ -1230,64 +1256,21 @@ impl<'a> Encoder<'a> {
+                 true,
+             );
+         }
+-        for (key, horizontal, vertical) in [
+-            (
+-                "UIViewContentHuggingPriority",
+-                "horizontalHuggingPriority",
+-                "verticalHuggingPriority",
+-            ),
++        // Frostline: only what differs from a new object of the class. One that
++        // the document does not name is 250 and 750, which the editor leaves out.
++        for (key, kind, unsaid, own) in [
++            ("UIViewContentHuggingPriority", "HuggingPriority", 250.0, own_hugging(element)),
+             (
+                 "UIViewContentCompressionResistancePriority",
+-                "horizontalCompressionResistancePriority",
+-                "verticalCompressionResistancePriority",
++                "CompressionResistancePriority",
++                750.0,
++                (750.0, 750.0),
+             ),
+         ] {
+-            let constrained_switch = element.name == "switch"
+-                && (element.child("constraints").is_some()
+-                    || element
+-                        .attr("id")
+-                        .is_some_and(|id| self.constrained.contains(id)));
+-            if constrained_switch || element.name == "activityIndicatorView" {
+-                // Frostline: 250 when the document does not say how tightly it
+-                // holds its size; the editor writes its 750.
+-                let default = if key == "UIViewContentHuggingPriority" {
+-                    250.0
+-                } else {
+-                    750.0
+-                };
+-                let h = number(element, horizontal)?.unwrap_or(default);
+-                let v = number(element, vertical)?.unwrap_or(default);
+-                if h != 750.0 || v != 750.0 {
+-                    let text = self.graph.string(&format!("{{{h}, {v}}}"));
+-                    self.graph.set(object, key, text);
+-                }
+-                continue;
+-            }
+-            if element.attr(horizontal).is_some()
+-                || element.attr(vertical).is_some()
+-                || (matches!(
+-                    element.name.as_str(),
+-                    "switch"
+-                        | "navigationBar"
+-                        | "slider"
+-                        | "pickerView"
+-                        | "progressView"
+-                        | "stepper"
+-                        | "pageControl"
+-                        | "segmentedControl"
+-                        | "searchBar"
+-                        | "toolbar"
+-                        | "tabBar"
+-                ) && key == "UIViewContentHuggingPriority")
+-            {
+-                let default = if key == "UIViewContentHuggingPriority" {
+-                    250.0
+-                } else {
+-                    750.0
+-                };
+-                let h = number(element, horizontal)?.unwrap_or(default);
+-                let v = number(element, vertical)?.unwrap_or(default);
+-                let text = self.graph.string(&format!("{{{h}, {v}}}"));
++            let across = number(element, &format!("horizontal{kind}"))?.unwrap_or(unsaid);
++            let down = number(element, &format!("vertical{kind}"))?.unwrap_or(unsaid);
++            if (across, down) != own {
++                let text = self.graph.string(&format!("{{{across}, {down}}}"));
+                 self.graph.set(object, key, text);
+             }
+         }
+@@ -1370,17 +1353,19 @@ impl<'a> Encoder<'a> {
+         }
+         // A symbolic constraint is Interface Builder's standard spacing,
+         // which UIKit works out itself, so its constant is the system's.
+-        let symbolic = yes(element, "symbolic");
++        // Frostline: the one for the screen that the document was drawn for.
++        let own = self.with_constant(element);
++        let symbolic = yes(own, "symbolic");
+         let constant = if symbolic {
+             let space = self.graph.string("NSSpace");
+             self.graph.set(object, "NSSymbolicConstant", space);
+             0.0
+-        } else if element.attr("symbolType") == Some("layoutAnchor") {
++        } else if own.attr("symbolType") == Some("layoutAnchor") {
+             // Frostline: the system's spacing by an anchor. Interface Builder's
+             // compiler leaves the count of spaces out.
+             0.0
+         } else {
+-            number(element, "constant")?.unwrap_or(0.0)
++            number(own, "constant")?.unwrap_or(0.0)
+         };
+         if constant != 0.0 {
+             self.graph.set(object, "NSConstantV2", constant);
+@@ -1848,6 +1833,25 @@ fn white(color: &Element) -> bool {
+     }
+ }
+ 
++/// Frostline: how firmly a new object of the class keeps to the size of its
++/// content, across and down.
++fn own_hugging(element: &Element) -> (f64, f64) {
++    match element.name.as_str() {
++        "activityIndicatorView" | "navigationBar" | "pageControl" | "pickerView" | "searchBar"
++        | "stepper" | "switch" | "tabBar" | "toolbar" => (750.0, 750.0),
++        "progressView" | "segmentedControl" | "slider" => (250.0, 750.0),
++        "button"
++            if matches!(
++                element.attr("buttonType"),
++                Some("detailDisclosure" | "infoLight" | "infoDark" | "contactAdd")
++            ) =>
++        {
++            (750.0, 750.0)
++        }
++        _ => (250.0, 250.0),
++    }
++}
++
+ /// What a color archives of its components.
+ fn color_values(fallback: Fallback) -> Vec<(&'static str, Value)> {
+     color_values_precision(fallback, true)
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+index 477d095..791627b 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+@@ -194,41 +194,41 @@ impl Encoder<'_> {
+         configuration: &Element,
+         button: &Element,
+     ) -> Result<Id, String> {
+-        let clear = self.system_color("clearColor", Fallback::White(0.0, 0.0));
+-        let background = match style {
+-            0 => clear,
+-            1 => self.graph.object_with_values(
+-                "UIColor",
+-                color_values_precision(
+-                    Fallback::Rgb(120.0 / 255.0, 120.0 / 255.0, 128.0 / 255.0, 0.16),
+-                    false,
+-                ),
+-            ),
+-            _ => {
+-                let tint = keyed(button, "color", "tintColor");
+-                // Frostline: the tint may be a color of the system, or "the tint".
+-                let tint = tint
+-                    .filter(|color| color.attr("systemColor") != Some("tintColor"))
+-                    .map(|color| self.look(color))
+-                    .transpose()?;
+-                let tint = tint.unwrap_or(Fallback::Rgb(
+-                    0.0,
+-                    0.533_333_333_333_333_3,
+-                    1.0,
+-                    1.0,
+-                ));
+-                let tint = match tint {
+-                    Fallback::Rgb(r, g, b, _) => {
+-                        Fallback::Rgb(r, g, b, if style == 2 { 0.18 } else { 1.0 })
+-                    }
+-                    Fallback::White(w, _) => {
+-                        Fallback::White(w, if style == 2 { 0.18 } else { 1.0 })
+-                    }
+-                };
+-                // This is a resolved configuration color, rather than an IB color literal.
+-                self.graph
+-                    .object_with_values("UIColor", color_values_precision(tint, false))
++        // Frostline: the button's tint stands behind it whatever the style, and wins
++        // over the base color, unless they are one color without a name.
++        let tint = keyed(button, "color", "tintColor")
++            .filter(|color| color.attr("systemColor") != Some("tintColor"));
++        let base = keyed(configuration, "color", "baseBackgroundColor");
++        let named = |color: &Element| {
++            ["systemColor", "cocoaTouchSystemColor"]
++                .iter()
++                .any(|word| color.attr(word).is_some())
++        };
++        let clear = tint.is_some_and(|color| {
++            color.attr("systemColor").or(color.attr("cocoaTouchSystemColor")) == Some("clearColor")
++        });
++        let tint_look = tint.map(|color| self.look(color)).transpose()?;
++        let base_look = base.map(|color| self.look(color)).transpose()?;
++        let same = tint_look.is_some() && tint_look == base_look && !tint.is_some_and(named);
++        let exact = tint.filter(|_| !same).or(base).is_some_and(named);
++        let look = match (tint_look.filter(|_| !same), base_look, style) {
++            (Some(Fallback::Rgb(r, g, b, _)), ..) => Fallback::Rgb(r, g, b, 0.18),
++            (Some(Fallback::White(w, _)), ..) => Fallback::White(w, 0.18),
++            (None, Some(base), _) => base,
++            (None, None, 1) => Fallback::Rgb(120.0 / 255.0, 120.0 / 255.0, 128.0 / 255.0, 0.16),
++            (None, None, style) => {
++                Fallback::Rgb(0.0, 0.533_333_333_333_333_3, 1.0, if style == 2 { 0.18 } else { 1.0 })
++            }
++        };
++        let background = match tint {
++            Some(tint) if style == 0 && base.is_none() && clear => self.color(tint)?,
++            None if style == 0 && base.is_none() => {
++                self.system_color("clearColor", Fallback::White(0.0, 0.0))
+             }
++            // This is a resolved configuration color, rather than an IB color literal.
++            _ => self
++                .graph
++                .object_with_values("UIColor", color_values_precision(look, exact)),
+         };
+         // Half the height of the smallest button of a size, or 35 in 100 of it.
+         let half = match configuration.attr("buttonSize") {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 38439ce..f18f705 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -287,16 +287,8 @@ impl Encoder<'_> {
+             // look of its own, in a storyboard as in a XIB. A document that
+             // names no plug-in, as one written by hand, is read as a very old
+             // one: 17 for both.
+-            let by_hand = !self
+-                .document
+-                .children_named("dependencies")
+-                .any(|list| list.child("plugIn").is_some());
+             if !matches!(kind, 2..=5 | 7) {
+-                let size = match kind {
+-                    _ if by_hand => 17.0,
+-                    1 => 15.0,
+-                    _ => 18.0,
+-                };
++                let size = self.title_size(element);
+                 let font = self.font_with_default(fonts::description(element), size)?;
+                 self.graph.set(object, "UIFont", font);
+             }
+@@ -396,6 +388,20 @@ impl Encoder<'_> {
+         Ok(())
+     }
+ 
++    /// Frostline: the size of a button's title without a font.
++    pub(super) fn title_size(&self, button: &Element) -> f64 {
++        let by_hand = !self
++            .document
++            .children_named("dependencies")
++            .any(|list| list.child("plugIn").is_some());
++        match button.attr("buttonType") {
++            _ if button.child("buttonConfiguration").is_some() => 16.0,
++            _ if by_hand => 17.0,
++            Some("system" | "roundedRect") => 15.0,
++            _ => 18.0,
++        }
++    }
++
+     pub(super) fn text_field(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         self.control(element, object)?;
+         // Frostline: a field with rich text has no plain one, nor its look. In a
+@@ -775,47 +781,16 @@ impl Encoder<'_> {
+             let views = self.graph.array("NSArray", &views);
+             self.graph.set(object, "UIStackViewArrangedSubviews", views);
+         }
+-        let axis = enumeration(element, "axis", &[("horizontal", 0), ("vertical", 1)], 0)?;
+-        self.graph.set(object, "UIStackViewAxis", axis);
+-        let distribution = enumeration(
+-            element,
+-            "distribution",
+-            &[
+-                ("fill", 0),
+-                ("fillEqually", 1),
+-                ("fillProportionally", 2),
+-                ("equalSpacing", 3),
+-                ("equalCentering", 4),
+-            ],
+-            0,
+-        )?;
+-        self.graph
+-            .set(object, "UIStackViewDistribution", distribution);
+-        let alignment = enumeration(
+-            element,
+-            "alignment",
+-            &[
+-                ("fill", 0),
+-                ("leading", 1),
+-                ("top", 1),
+-                ("firstBaseline", 2),
+-                ("center", 3),
+-                ("trailing", 4),
+-                ("bottom", 4),
+-                ("lastBaseline", 5),
+-            ],
+-            0,
+-        )?;
+-        self.graph.set(object, "UIStackViewAlignment", alignment);
+-        self.graph.set(
+-            object,
+-            "UIStackViewSpacing",
+-            if element.attr("spacingType") == Some("standard") {
+-                STANDARD_SPACING
+-            } else {
+-                number(element, "spacing")?.unwrap_or(0.0)
+-            },
+-        );
++        for (word, key) in [
++            ("axis", "UIStackViewAxis"),
++            ("distribution", "UIStackViewDistribution"),
++            ("alignment", "UIStackViewAlignment"),
++        ] {
++            let value = stack_word(element, word)?;
++            self.graph.set(object, key, value);
++        }
++        let spacing = stack_spacing(element)?.unwrap_or(0.0);
++        self.graph.set(object, "UIStackViewSpacing", spacing);
+         self.graph.set(
+             object,
+             "UIStackViewBaselineRelative",
+@@ -830,3 +805,36 @@ impl Encoder<'_> {
+         Ok(())
+     }
+ }
++
++/// Frostline: a word of a stack view, also of one of its variations.
++pub(super) fn stack_word(element: &Element, attribute: &str) -> Result<i64, String> {
++    let words: &[(&str, i64)] = match attribute {
++        "axis" => &[("horizontal", 0), ("vertical", 1)],
++        "distribution" => &[
++            ("fill", 0),
++            ("fillEqually", 1),
++            ("fillProportionally", 2),
++            ("equalSpacing", 3),
++            ("equalCentering", 4),
++        ],
++        _ => &[
++            ("fill", 0),
++            ("leading", 1),
++            ("top", 1),
++            ("firstBaseline", 2),
++            ("center", 3),
++            ("trailing", 4),
++            ("bottom", 4),
++            ("lastBaseline", 5),
++        ],
++    };
++    enumeration(element, attribute, words, 0)
++}
++
++/// Frostline: the space between the views of a stack, if the element says it.
++pub(super) fn stack_spacing(element: &Element) -> Result<Option<f64>, String> {
++    if element.attr("spacingType") == Some("standard") {
++        return Ok(Some(STANDARD_SPACING));
++    }
++    number(element, "spacing")
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/images.rs b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+index 6ee4545..b7dce15 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/images.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+@@ -33,7 +33,15 @@ impl Encoder<'_> {
+         catalog: Option<&str>,
+         configuration: Option<&Element>,
+     ) -> Result<Id, String> {
+-        let system = catalog == Some("system");
++        // Frostline: an element that names two images has one catalog for both, so
++        // the list at the end of the document can say that this one is not in it.
++        let system = catalog == Some("system")
++            && self
++                .document
++                .children_named("resources")
++                .flat_map(|resources| resources.children_named("image"))
++                .find(|image| image.attr("name") == Some(name))
++                .is_none_or(|image| image.attr("catalog") == catalog);
+         let width = if system { 0.0 } else { 1.0 };
+         let height = width;
+         let image = self.graph.object("UIImageNibPlaceholder");
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index 30cd048..4322080 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -17,7 +17,12 @@ impl Encoder<'_> {
+         self.graph.set(object, "UIStyle", i64::from(style != 0));
+         if style == 0
+             && keyed(element, "color", "backgroundColor")
+-                .is_some_and(|c| c.attr("systemColor") == Some("systemBackgroundColor") || super::white(c))
++                .is_some_and(|c| {
++                    // A size class that gives another one keeps the name.
++                    super::white(c)
++                        || (c.attr("systemColor") == Some("systemBackgroundColor")
++                            && !super::traits::varies(element, "backgroundColor"))
++                })
+         {
+             let color = self.system_color("tableBackgroundColor", super::Fallback::White(1.0, 1.0));
+             self.graph.replace(object, "UIBackgroundColor", color);
+@@ -84,7 +89,10 @@ impl Encoder<'_> {
+         if no(element, "allowsSelection") {
+             self.graph.set(object, "UIAllowsSelection", false);
+         }
+-        if style != 0 && keyed(element, "color", "backgroundColor").is_none() {
++        if style != 0
++            && keyed(element, "color", "backgroundColor").is_none()
++            && !super::traits::varies(element, "backgroundColor")
++        {
+             let color = self.system_color(
+                 "systemGroupedBackgroundColor",
+                 super::Fallback::Rgb(
+@@ -324,6 +332,7 @@ impl Encoder<'_> {
+                 .flat_map(|c| c.children.iter())
+             {
+                 let object = self.view(cell)?;
++                self.row_cells.push(object);
+                 let row = self.graph.object("UITableViewRow");
+                 self.graph.set(row, "UITableRowCell", object);
+                 self.graph.set(
+@@ -397,6 +406,7 @@ impl Encoder<'_> {
+             let options = Options {
+                 module: &self.module,
+                 localized: self.localized,
++                screen: self.screen,
+             };
+             let mut encoder = Encoder::new(self.document, &options);
+             let owner = super::super::storyboard::proxy(&mut encoder.graph, "IBFilesOwner");
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+index 744744a..cc9c057 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+@@ -173,6 +173,7 @@ impl Encoder<'_> {
+         let options = Options {
+             module: &self.module,
+             localized: self.localized,
++            ..Options::default()
+         };
+         let class = custom_class(element, &options);
+         let object = self.graph.object(if class.is_some() {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+index 6bb9eda..f4839e7 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+@@ -6,57 +6,111 @@
+ //! no variation names it, and it comes with one of them when the others are
+ //! there, with all that is around them.
+ 
++use std::cmp::Reverse;
+ use std::collections::{BTreeMap, BTreeSet, HashMap};
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
+ /// The key of a variation, in the order in which the exact ones win: how many
+-/// conditions it has, whether the width is among them, and the conditions.
+-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+-pub(super) struct Condition {
+-    exact: usize,
+-    width: bool,
+-    parts: Vec<String>,
++/// conditions it has, which ones they are (the width counts more than the
++/// height, the height more than the colors of the screen, and so on), and then
++/// their values.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
++pub(in crate::cli::ibtool) struct Condition {
++    exact: u32,
++    kinds: Reverse<u8>,
++    /// 1 for light, 2 for dark.
++    style: Option<Reverse<u8>>,
++    /// 0 for sRGB, 1 for P3.
++    gamut: Option<Reverse<u8>>,
++    /// 1 for compact, 2 for regular, both here and in `width`.
++    height: Option<u8>,
++    width: Option<u8>,
++    /// 5 for the Mac.
++    idiom: Option<u8>,
+ }
+ 
+ impl Condition {
+-    pub fn of(key: &str) -> Self {
+-        // Interface Builder ignores a condition on the device.
+-        let mut parts: Vec<_> = key
+-            .split('-')
+-            .filter(|part| part.contains('=') && !part.starts_with("device="))
+-            .map(str::to_string)
+-            .collect();
+-        parts.sort_unstable();
++    /// Nothing when a part of the key is not known here.
++    pub fn of(key: &str) -> Option<Self> {
++        let mut one = Condition::default();
++        for part in key.split('-').filter(|_| key != "default") {
++            match part.split_once('=')? {
++                ("widthClass", "compact") => one.width = Some(1),
++                ("widthClass", "regular") => one.width = Some(2),
++                ("heightClass", "compact") => one.height = Some(1),
++                ("heightClass", "regular") => one.height = Some(2),
++                ("displayGamut", "sRGB") => one.gamut = Some(Reverse(0)),
++                ("displayGamut", "P3") => one.gamut = Some(Reverse(1)),
++                ("userInterfaceStyle", "light") => one.style = Some(Reverse(1)),
++                ("userInterfaceStyle", "dark") => one.style = Some(Reverse(2)),
++                ("userInterfaceIdiom", "mac") => one.idiom = Some(5),
++                // Interface Builder ignores a condition on the device.
++                ("device", _) => {}
++                _ => return None,
++            }
++        }
++        Some(one.in_order())
++    }
++
++    /// The one of a screen: whether it is wide, and whether it is high.
++    pub fn of_screen(wide: bool, high: bool) -> Self {
++        let class = |large| Some(if large { 2 } else { 1 });
+         Condition {
+-            exact: parts.len(),
+-            width: parts.iter().any(|part| part.starts_with("widthClass=")),
+-            parts,
++            width: class(wide),
++            height: class(high),
++            ..Condition::default()
+         }
++        .in_order()
++    }
++
++    fn parts(self) -> [Option<u8>; 5] {
++        [
++            self.width,
++            self.height,
++            self.gamut.map(|Reverse(gamut)| gamut),
++            self.style.map(|Reverse(style)| style),
++            self.idiom,
++        ]
++    }
++
++    fn in_order(mut self) -> Self {
++        let kinds = self
++            .parts()
++            .iter()
++            .enumerate()
++            .map(|(bit, part)| u8::from(part.is_some()) << bit)
++            .sum::<u8>();
++        self.exact = kinds.count_ones();
++        self.kinds = Reverse(kinds);
++        self
++    }
++
++    pub fn is_default(self) -> bool {
++        self.exact == 0
+     }
+ 
+     /// Whether it holds wherever `other` does.
+-    fn holds_for(&self, other: &Self) -> bool {
+-        self.parts.iter().all(|part| other.parts.contains(part))
+-    }
+-
+-    /// Whether it asks for size classes alone. The others are named and left
+-    /// out where the variations are read.
+-    fn is_known(&self) -> bool {
+-        self.parts.iter().all(|part| {
+-            matches!(
+-                part.split_once('='),
+-                Some(("widthClass" | "heightClass", "compact" | "regular"))
+-            )
+-        })
++    pub fn holds_for(self, other: Self) -> bool {
++        self.parts()
++            .into_iter()
++            .zip(other.parts())
++            .all(|(own, other)| own.is_none() || own == other)
+     }
+ 
+-    fn key(&self) -> String {
+-        if self.parts.is_empty() {
+-            "default".to_string()
+-        } else {
+-            self.parts.join("-")
+-        }
++    /// What a trait collection archives for it.
++    pub fn traits(self) -> Vec<(&'static str, u8)> {
++        let [width, height, gamut, style, idiom] = self.parts();
++        [
++            ("UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceIdiom", idiom),
++            ("UITraitCollectionBuiltinTrait-_UITraitNameDisplayGamut", gamut),
++            ("UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass", width),
++            ("UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass", height),
++            ("UITraitCollectionBuiltinTrait-_UITraitNameUserInterfaceStyle", style),
++        ]
++        .into_iter()
++        .filter_map(|(name, value)| Some((name, value?)))
++        .collect()
+     }
+ }
+ 
+@@ -69,7 +123,7 @@ pub(super) struct Presence {
+ 
+ /// What a view gets and loses under one condition, by id.
+ pub(super) struct Record {
+-    pub key: String,
++    pub condition: Condition,
+     pub added: Vec<String>,
+     pub removed: Vec<String>,
+ }
+@@ -105,25 +159,32 @@ impl Presence {
+         self.read_views(view, holder);
+     }
+ 
++    /// What the masks of `element` alone say of its `kind`.
++    fn of_element(element: &Element, kind: &str) -> Self {
++        let mut own = Presence::default();
++        own.read(element, kind);
++        own
++    }
++
+     fn read(&mut self, element: &Element, kind: &str) {
+-        for variation in element.children_named("variation") {
++        for (condition, variation) in variations(element) {
+             for change in changes(variation, kind) {
+                 if let Some(id) = change.peek("reference") {
+                     self.said
+                         .entry(id.to_string())
+                         .or_default()
+-                        .insert(of(variation), change.name == "include");
++                        .insert(condition, change.name == "include");
+                 }
+             }
+         }
+     }
+ 
+-    fn said(&self, id: &str, condition: &Condition) -> Option<bool> {
+-        self.said.get(id)?.get(condition).copied()
++    fn said(&self, id: &str, condition: Condition) -> Option<bool> {
++        self.said.get(id)?.get(&condition).copied()
+     }
+ 
+     /// Whether it is there: the most exact condition that holds decides.
+-    fn is_there(&self, id: &str, condition: &Condition) -> bool {
++    fn is_there(&self, id: &str, condition: Condition) -> bool {
+         self.said
+             .get(id)
+             .and_then(|said| {
+@@ -135,7 +196,7 @@ impl Presence {
+     }
+ 
+     /// Whether it is there with all the views that it is in.
+-    fn is_shown(&self, view: &str, condition: &Condition) -> bool {
++    fn is_shown(&self, view: &str, condition: Condition) -> bool {
+         std::iter::successors(Some(view), |view| {
+             self.holders.get(*view).map(String::as_str)
+         })
+@@ -144,31 +205,31 @@ impl Presence {
+ 
+     /// How the constraints that `element` holds change.
+     pub fn constraints(&self, element: &Element) -> Vec<Record> {
+-        let mut own = Presence::default();
+-        own.read(element, "constraints");
+-        let held: Vec<(&str, Vec<&str>)> = element
+-            .children_named("constraints")
+-            .flat_map(|list| &list.children)
+-            // A placeholder exists on Interface Builder's canvas alone.
+-            .filter(|one| one.peek("placeholder") != Some("YES"))
+-            .filter_map(|one| {
+-                let first = one.peek("firstItem").or_else(|| element.peek("id"));
+-                let related = first.into_iter().chain(one.peek("secondItem"));
+-                Some((one.peek("id")?, related.collect()))
+-            })
+-            .collect();
+-        let mut conditions: BTreeSet<Condition> = element
+-            .children_named("variation")
+-            .filter(|variation| changes(variation, "constraints").next().is_some())
+-            .map(of)
++        let own = Presence::of_element(element, "constraints");
++        let held = relations(element);
++        let mut conditions: BTreeSet<Condition> = variations(element)
++            .into_iter()
++            .filter(|(_, variation)| changes(variation, "constraints").next().is_some())
++            .map(|(condition, _)| condition)
+             .collect();
+         for view in held.iter().flat_map(|(_, related)| related) {
+-            conditions.extend(self.said.get(*view).into_iter().flat_map(BTreeMap::keys).cloned());
++            conditions.extend(self.said.get(*view).into_iter().flat_map(BTreeMap::keys));
+         }
+         conditions
+             .into_iter()
+-            .filter(Condition::is_known)
+-            .map(|condition| self.record(element, &own, &held, &condition))
++            .map(|condition| self.record(element, &own, &held, condition))
++            .collect()
++    }
++
++    /// The constraints of `element` that are not there on `screen`, by id.
++    pub fn absent_constraints(&self, element: &Element, screen: Condition) -> Vec<String> {
++        let own = Presence::of_element(element, "constraints");
++        relations(element)
++            .into_iter()
++            .filter(|(id, related)| {
++                !own.is_there(id, screen) || !related.iter().all(|view| self.is_there(view, screen))
++            })
++            .map(|(id, _)| id.to_string())
+             .collect()
+     }
+ 
+@@ -177,13 +238,13 @@ impl Presence {
+         element: &Element,
+         own: &Presence,
+         held: &[(&str, Vec<&str>)],
+-        condition: &Condition,
++        condition: Condition,
+     ) -> Record {
+         let holder_is_shown = element
+             .peek("id")
+             .is_none_or(|holder| self.is_shown(holder, condition));
+         let mut record = Record {
+-            key: condition.key(),
++            condition,
+             added: Vec::new(),
+             removed: Vec::new(),
+         };
+@@ -215,8 +276,70 @@ impl Presence {
+     }
+ }
+ 
+-fn of(variation: &Element) -> Condition {
+-    Condition::of(variation.peek("key").unwrap_or("default"))
++/// The constraints that `element` holds, each with what it relates.
++fn relations(element: &Element) -> Vec<(&str, Vec<&str>)> {
++    element
++        .children_named("constraints")
++        .flat_map(|list| &list.children)
++        // A placeholder exists on Interface Builder's canvas alone.
++        .filter(|one| one.peek("placeholder") != Some("YES"))
++        .filter_map(|one| {
++            let first = one.peek("firstItem").or_else(|| element.peek("id"));
++            let related = first.into_iter().chain(one.peek("secondItem"));
++            Some((one.peek("id")?, related.collect()))
++        })
++        .collect()
++}
++
++/// How the views in `element` change.
++pub(super) fn views(element: &Element) -> Vec<Record> {
++    variations(element)
++        .into_iter()
++        .filter(|(_, variation)| changes(variation, "subviews").next().is_some())
++        .map(|(condition, variation)| {
++            let mut record = Record {
++                condition,
++                added: Vec::new(),
++                removed: Vec::new(),
++            };
++            for change in changes(variation, "subviews") {
++                if let Some(id) = change.peek("reference") {
++                    let list = if change.name == "include" {
++                        &mut record.added
++                    } else {
++                        &mut record.removed
++                    };
++                    list.push(id.to_string());
++                }
++            }
++            record
++        })
++        .collect()
++}
++
++/// The views that `element` does not have on `screen`, by id.
++pub(super) fn absent_views(element: &Element, screen: Condition) -> Vec<String> {
++    let own = Presence::of_element(element, "subviews");
++    let mut absent: Vec<String> = own.said.keys().cloned().collect();
++    absent.retain(|id| !own.is_there(id, screen));
++    absent
++}
++
++/// Where `before` keeps what an element said before its screen was known.
++pub(super) const BEFORE: &str = "before the screen";
++
++/// The variations of `element`, the most exact ones last.
++pub(super) fn variations(element: &Element) -> Vec<(Condition, &Element)> {
++    let mut variations: Vec<_> = element
++        .children_named("variation")
++        .filter(|variation| variation.peek("key") != Some(BEFORE))
++        .filter_map(|variation| {
++            let condition = Condition::of(variation.peek("key").unwrap_or("default"))?;
++            Some((condition, variation))
++        })
++        .collect();
++    variations.sort_by_key(|(condition, _)| *condition);
++    variations
+ }
+ 
+ /// What `variation` includes and excludes of the views or the constraints.
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+index 8f5c8d3..b5c8f00 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+@@ -1,495 +1,755 @@
+-use std::collections::BTreeMap;
++//! Frostline: what changes with the size class, the light or dark look and the
++//! colors of the screen: settings, and the views and constraints of a view.
++//!
++//! A page holds the values of the screen that its document was drawn for where
++//! they always are. A list at its end has the ones for each condition, and UIKit
++//! goes through it whenever the screen changes.
++//!
++//! The rules are those of `variation.rs` in Paron (<https://github.com/matinzd/paron>),
++//! Copyright (c) 2026 Matin Zadeh Dolatabad, MIT License, written anew for
++//! this compiler.
++
++use std::collections::{BTreeMap, HashMap, HashSet};
+ 
+ use super::super::remarks;
+-use super::{Element, Encoder, Id, Value};
++use super::presence::{self, BEFORE, Condition, variations};
++use super::{Element, Encoder, Fallback, Id, Value, keyed, no, number, yes};
++
++/// A setting that can change.
++struct Setting {
++    /// What UIKit calls it.
++    path: &'static str,
++    /// What the document calls it.
++    says: &'static [&'static str],
++    /// The views that have it; every view when there is none.
++    of: &'static [&'static str],
++}
+ 
+-type AttributeVariations<'a> = BTreeMap<&'a str, (Value, Vec<(&'a str, Value)>)>;
++const fn on(
++    path: &'static str,
++    says: &'static [&'static str],
++    of: &'static [&'static str],
++) -> Setting {
++    Setting { path, says, of }
++}
+ 
+-/// Frostline: the variations of `element` whose condition is known here. The
+-/// others are named: a page without them is the page of every other device.
+-fn variations(element: &Element) -> Vec<&Element> {
++const TEXTS: &[&str] = &["label", "textField", "textView"];
++const STACK: &[&str] = &["stackView"];
++
++/// The settings in the order of the archive. Interface Builder's compiler also
++/// writes the `highlightedColor` of a label, a name that UIKit does not know: the
++/// app stops there, so it is left out here, and told.
++const SETTINGS: &[Setting] = &[
++    on("alignment", &["alignment"], STACK),
++    on("axis", &["axis"], STACK),
++    on("backgroundColor", &["backgroundColor"], &[]),
++    on("baselineRelativeArrangement", &["baselineRelativeArrangement"], STACK),
++    on("color", &["color"], &["activityIndicatorView"]),
++    on("currentPageIndicatorTintColor", &["currentPageIndicatorTintColor"], &["pageControl"]),
++    on("distribution", &["distribution"], STACK),
++    on("directionalLayoutMargins", &["directionalLayoutMargins"], &[]),
++    on("layoutMargins", &["layoutMargins"], &[]),
++    on("tintColor", &["tintColor"], &[]),
++    on("font", &["fontDescription"], &["button", "label", "textField", "textView"]),
++    on("hidden", &["hidden"], &[]),
++    on("highlightedImage", &["highlightedImage"], &["imageView"]),
++    on("image", &["image"], &["imageView"]),
++    on("insetsLayoutMarginsFromSafeArea", &["insetsLayoutMarginsFromSafeArea"], &[]),
++    on("layoutMarginsFollowReadableWidth", &["layoutMarginsFollowReadableWidth"], &[]),
++    on("maximumTrackTintColor", &["maximumTrackTintColor"], &["slider"]),
++    on("minimumTrackTintColor", &["minimumTrackTintColor"], &["slider"]),
++    on("onTintColor", &["onTintColor"], &["switch"]),
++    on("pageIndicatorTintColor", &["pageIndicatorTintColor"], &["pageControl"]),
++    on("preservesSuperviewLayoutMargins", &["preservesSuperviewLayoutMargins"], &[]),
++    on("progressTintColor", &["progressTintColor"], &["progressView"]),
++    on("sectionIndexColor", &["sectionIndexColor"], &["tableView"]),
++    on("selectedColor", &["selectedColor"], &["colorWell"]),
++    on("selectedSegmentTintColor", &["selectedSegmentTintColor"], &["segmentedControl"]),
++    on("separatorColor", &["separatorColor"], &["tableView"]),
++    on("shadowColor", &["shadowColor"], &["label"]),
++    on("spacing", &["spacing", "spacingType"], STACK),
++    on("textColor", &["textColor"], TEXTS),
++    on("thumbTintColor", &["thumbTintColor"], &["slider", "switch"]),
++    on("trackTintColor", &["trackTintColor"], &["progressView"]),
++];
++
++/// The settings that `element` has.
++fn settings(element: &Element) -> impl Iterator<Item = &'static Setting> {
++    let name = element.name.as_str();
++    SETTINGS
++        .iter()
++        .filter(move |one| one.of.is_empty() || one.of.contains(&name))
++}
++
++/// Whether `element` has an attribute or a child for `name`.
++fn says(element: &Element, name: &str) -> bool {
++    element.peek(name).is_some()
++        || element
++            .children
++            .iter()
++            .any(|child| child.peek("key") == Some(name))
++}
++
++/// Whether a size class changes what `element` says for `name`.
++pub(super) fn varies(element: &Element, name: &str) -> bool {
+     element
+         .children_named("variation")
+-        .filter(|variation| {
+-            let known = variation.attr("key").is_some_and(|key| {
+-                key == "default"
+-                    || key.split('-').all(|part| {
+-                        matches!(
+-                            part.split_once('='),
+-                            Some(("widthClass" | "heightClass", "compact" | "regular") | ("device", _))
+-                        )
+-                    })
+-            });
+-            if !known {
+-                remarks::left_out(element, variation);
+-            }
+-            known
+-        })
+-        .collect()
++        .any(|variation| says(variation, name))
+ }
+ 
+-impl Encoder<'_> {
+-    fn trait_collection(&mut self, key: &str) -> Result<Id, String> {
+-        let mut values = Vec::new();
+-        if key != "default" {
+-            for part in key.split('-') {
+-                let (name, value) = part
+-                    .split_once('=')
+-                    .ok_or_else(|| format!("invalid variation key {key}"))?;
+-                let (attribute, value) = match (name, value) {
+-                    ("widthClass", "compact") => (
+-                        "UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass",
+-                        1,
+-                    ),
+-                    ("widthClass", "regular") => (
+-                        "UITraitCollectionBuiltinTrait-_UITraitNameHorizontalSizeClass",
+-                        2,
+-                    ),
+-                    ("heightClass", "compact") => (
+-                        "UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass",
+-                        1,
+-                    ),
+-                    ("heightClass", "regular") => (
+-                        "UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass",
+-                        2,
+-                    ),
+-                    // Xcode ignores this legacy condition key; it does not encode an idiom.
+-                    ("device", _) => continue,
+-                    other => return Err(format!("unsupported variation condition {other:?}")),
+-                };
+-                values.push((attribute, Value::Int(value)));
++/// The attribute that has the catalog of one image after [`settle`]. In a
++/// document two images have one for both. No document has this attribute.
++pub(super) fn catalog_of(image: &str) -> String {
++    format!("catalog of {image}")
++}
++
++/// Gives every view under `element` the settings that it has on `screen`. What
++/// it said before goes into a variation of its own.
++pub(in crate::cli::ibtool) fn settle(element: &mut Element, screen: Condition) {
++    let mut settled: Option<(Element, Element)> = None;
++    let variations = variations(element);
++    for setting in settings(element).filter(|_| !variations.is_empty()) {
++        let Some((_, variation)) = variations.iter().rev().find(|(condition, variation)| {
++            !condition.is_default()
++                && condition.holds_for(screen)
++                && setting.says.iter().any(|name| says(variation, name))
++        }) else {
++            continue;
++        };
++        let (now, before) = settled.get_or_insert_with(|| {
++            let mut before = Element {
++                name: "variation".to_string(),
++                attributes: vec![("key".to_string(), BEFORE.to_string())],
++                children: Vec::new(),
++                text: String::new(),
++            };
++            // Also for a setting that the element did not have: see `before`.
++            copy(element, "catalog", &mut before);
++            (element.clone(), before)
++        });
++        before.text.push_str(setting.path);
++        before.text.push(' ');
++        for name in setting.says {
++            copy(element, name, before);
++            copy(variation, name, now);
++            if matches!(*name, "image" | "highlightedImage") && variation.peek(name).is_some() {
++                let catalog = variation.peek("catalog").unwrap_or_default().to_string();
++                now.attributes.push((catalog_of(name), catalog));
+             }
+         }
+-        values.sort_by_key(|(key, _)| *key);
+-        Ok(if values.is_empty() {
+-            self.graph.shared("UITraitCollection", values)
+-        } else {
+-            self.graph.object_with_values("UITraitCollection", values)
+-        })
+     }
++    if let Some((mut now, before)) = settled {
++        now.children.push(before);
++        *element = now;
++    }
++    for child in &mut element.children {
++        settle(child, screen);
++    }
++}
+ 
+-    fn boxed_boolean(&mut self, value: bool) -> Value {
+-        Value::Object(self.graph.shared(
+-            "NSNumber",
+-            vec![("NS.intval", Value::Int(i64::from(value)))],
+-        ))
++/// Gives `to` what `from` says for `name`, and nothing else for it.
++fn copy(from: &Element, name: &str, to: &mut Element) {
++    let named = |child: &Element| child.peek("key") == Some(name);
++    to.children.retain(|child| !named(child));
++    to.attributes.retain(|(own, _)| own != name);
++    to.children
++        .extend(from.children.iter().filter(|child| named(child)).cloned());
++    if let Some(value) = from.peek(name) {
++        to.attributes.push((name.to_string(), value.to_string()));
+     }
++}
+ 
+-    fn stack_trait_attribute(
+-        &mut self,
+-        element: &Element,
+-        variation: &Element,
+-        object: Id,
+-        attribute: &str,
+-    ) -> Result<(Value, Value), String> {
+-        let (key, values): (&str, &[(&str, i64)]) = match attribute {
+-            "distribution" => (
+-                "UIStackViewDistribution",
+-                &[
+-                    ("fill", 0),
+-                    ("fillEqually", 1),
+-                    ("fillProportionally", 2),
+-                    ("equalSpacing", 3),
+-                    ("equalCentering", 4),
+-                ],
+-            ),
+-            "axis" => ("UIStackViewAxis", &[("horizontal", 0), ("vertical", 1)]),
+-            "alignment" => (
+-                "UIStackViewAlignment",
+-                &[
+-                    ("fill", 0),
+-                    ("leading", 1),
+-                    ("top", 1),
+-                    ("firstBaseline", 2),
+-                    ("center", 3),
+-                    ("trailing", 4),
+-                    ("bottom", 4),
+-                    ("lastBaseline", 5),
+-                ],
+-            ),
+-            "spacing" => ("UIStackViewSpacing", &[]),
+-            other => return Err(format!("unsupported stack variation attribute {other}")),
+-        };
+-        if element.name != "stackView" {
+-            return Err(format!(
+-                "unsupported variation attribute {attribute} on {}",
+-                element.name
+-            ));
++/// One thing that changes.
++#[derive(Clone)]
++pub(super) enum Change {
++    /// A setting. The value without a condition comes last.
++    Setting(&'static str, Vec<(Condition, Value)>),
++    /// The constant of a constraint, and whether it is the system's distance.
++    Constant(Vec<(Condition, bool, f64)>),
++    /// The views or the constraints of a view: all of them, then the ones that
++    /// each condition adds and takes away.
++    Contents(&'static str, Vec<Id>, Vec<(Condition, Vec<Id>, Vec<Id>)>),
++}
++
++/// How a view and its content view share the views inside.
++#[derive(Clone, Copy, PartialEq)]
++enum Kind {
++    Plain,
++    CellContent,
++    /// A content view that is written as a plain view.
++    OldCellContent,
++    EffectContent,
++    Effect,
++}
++
++/// What a view holds, for the order of the list.
++pub(super) struct Held {
++    views: Vec<Id>,
++    /// The views it has on the screen of the document.
++    shown: Vec<Id>,
++    constraints: Vec<Id>,
++    /// The same for the constraints.
++    installed: Vec<Id>,
++    kind: Kind,
++}
++
++/// The conditions that `element` knows. The others are named: a page without
++/// them is the page of every other device.
++fn known(element: &Element) -> Vec<(Condition, &Element)> {
++    for variation in element.children_named("variation") {
++        if let Some(key) = variation.attr("key")
++            && key != BEFORE
++            && Condition::of(key).is_none()
++        {
++            remarks::left_out(element, variation);
+         }
+-        let base = self.graph.value(object, key).unwrap_or(Value::Int(0));
+-        let value = if attribute == "spacing" {
+-            Value::Double(super::number(variation, attribute)?.unwrap_or(0.0))
+-        } else {
+-            Value::Int(super::controls::enumeration(
+-                variation, attribute, values, 0,
+-            )?)
+-        };
+-        let boxed = |graph: &mut super::Graph, value: Value| {
+-            let key = if matches!(value, Value::Double(_) | Value::Float(_)) {
+-                "NS.dblval"
+-            } else {
+-                "NS.intval"
+-            };
+-            Value::Object(graph.shared("NSNumber", vec![(key, value)]))
+-        };
+-        Ok((boxed(&mut self.graph, base), boxed(&mut self.graph, value)))
+     }
++    variations(element)
++}
+ 
+-    pub(super) fn constraint_variations(
+-        &mut self,
+-        element: &Element,
+-        object: Id,
+-    ) -> Result<(), String> {
+-        let mut variations: Vec<_> = variations(element)
++impl Encoder<'_> {
++    fn trait_collection(&mut self, condition: Condition) -> Id {
++        let values: Vec<_> = condition
++            .traits()
+             .into_iter()
+-            .filter(|v| v.attr("constant").is_some())
++            .map(|(name, value)| (name, Value::Int(value.into())))
+             .collect();
+-        if variations.is_empty() {
+-            return Ok(());
++        if values.is_empty() {
++            self.graph.shared("UITraitCollection", values)
++        } else {
++            self.graph.object_with_values("UITraitCollection", values)
+         }
+-        variations.sort_by(|a, b| {
+-            let a = a.attr("key").unwrap_or("");
+-            let b = b.attr("key").unwrap_or("");
+-            (b.split('-').count(), b).cmp(&(a.split('-').count(), a))
+-        });
+-        // Xcode records both the legacy and V2 constant setters. Each has its
+-        // own storage and constant wrappers; priority-only variations add none.
+-        for _ in 0..2 {
+-            let storage = self.graph.object("_UIAttributeTraitStorage");
+-            self.graph.set(storage, "UIObject", object);
+-            let path = self.graph.string("encodedConstant");
+-            self.graph.set(storage, "UIKeyPath", path);
+-            let mut records = Vec::new();
+-            for variation in variations.iter().copied().chain(std::iter::once(element)) {
+-                let condition = if std::ptr::eq(variation, element) {
+-                    "default"
+-                } else {
+-                    variation
+-                        .attr("key")
+-                        .ok_or("a variation has no condition")?
+-                };
+-                // Frostline: the standard distance; the number beside it is the same one.
+-                let _ = variation.attr("symbolic");
+-                let value = self.graph.object("_NSLayoutConstraintConstant");
+-                self.graph.set(value, "UISymbolicConstant", Value::Nil);
+-                self.graph.set(
+-                    value,
+-                    "UINumericConstant",
+-                    super::number(variation, "constant")?.unwrap_or(0.0),
+-                );
+-                let traits = self.trait_collection(condition)?;
+-                let record = self.graph.object("_UIAttributeTraitStorageRecord");
+-                self.graph.set(record, "UITraitCollection", traits);
+-                self.graph.set(record, "UIValue", value);
+-                records.push(record);
++    }
++
++    fn boxed_number(&mut self, value: Value) -> Value {
++        let key = if matches!(value, Value::Int(_)) {
++            "NS.intval"
++        } else {
++            "NS.dblval"
++        };
++        Value::Object(self.graph.shared("NSNumber", vec![(key, value)]))
++    }
++
++    /// Notes how the constant of a constraint changes.
++    pub(super) fn constraint_variations(&mut self, element: &Element, object: Id) -> Result<(), String> {
++        let mut values = Vec::new();
++        for (condition, variation) in known(element).into_iter().rev() {
++            if !condition.is_default() && variation.attr("constant").is_some() {
++                let (standard, constant) = constant(variation)?;
++                values.push((condition, standard, constant));
+             }
+-            let records = self.graph.array("NSMutableArray", &records);
+-            self.graph.set(storage, "UIRecords", records);
+-            self.trait_storages
+-                .push((self.current_trait_root.unwrap_or(object), object, storage));
++        }
++        if !values.is_empty() {
++            let (standard, constant) = constant(element)?;
++            values.push((Condition::default(), standard, constant));
++            self.change(object, Change::Constant(values));
+         }
+         Ok(())
+     }
+ 
+-    fn set_objects(&mut self, class: &'static str, objects: &[Id]) -> Id {
+-        let set = self.graph.object(class);
+-        for (index, object) in objects.iter().enumerate() {
+-            self.graph.set(set, &format!("NS.object.{index}"), *object);
+-        }
+-        set
++    /// What says the constant of a constraint on the screen of the document.
++    pub(super) fn with_constant<'e>(&self, element: &'e Element) -> &'e Element {
++        variations(element)
++            .into_iter()
++            .rev()
++            .find(|(condition, variation)| {
++                !condition.is_default()
++                    && condition.holds_for(self.screen)
++                    && variation.peek("constant").is_some()
++            })
++            .map_or(element, |(_, variation)| variation)
+     }
+ 
++    fn change(&mut self, object: Id, change: Change) {
++        self.changes.entry(object).or_default().push(change);
++        self.changed_in
++            .push((self.current_trait_root.unwrap_or(object), object));
++    }
++
++    /// Notes what `element` holds and what changes in it.
+     pub(super) fn trait_variations(&mut self, element: &Element, object: Id) -> Result<(), String> {
+-        let mut attributes: AttributeVariations<'_> = BTreeMap::new();
+-        let variations = variations(element);
+-        for variation in &variations {
+-            let condition = variation
+-                .attr("key")
+-                .ok_or("a variation has no condition")?;
+-            for (attribute, value) in &variation.attributes {
+-                // Frostline: `unread` names the ones that nothing asks for here.
+-                if attribute != "constant" {
+-                    known(element, variation, attribute);
++        let variations = known(element);
++        // A cell's own changes come before those of its content view.
++        let inside = self.changes.remove(&object);
++        for (_, variation) in &variations {
++            for mask in variation.children_named("mask") {
++                if !matches!(mask.attr("key"), Some("subviews" | "constraints")) {
++                    remarks::left_out(variation, mask);
+                 }
+-                match attribute.as_str() {
+-                    "key" | "text" => {}
+-                    "image" if element.name == "imageView" => {
+-                        let base = self.graph.value(object, "UIImage").unwrap_or(Value::Nil);
+-                        let image = self.image(value, None, None)?;
+-                        attributes
+-                            .entry("image")
+-                            .or_insert_with(|| (base, Vec::new()))
+-                            .1
+-                            .push((condition, Value::Object(image)));
+-                    }
+-                    "hidden" => {
+-                        let base = self.boxed_boolean(element.attr("hidden") == Some("YES"));
+-                        let value = self.boxed_boolean(value == "YES");
+-                        attributes
+-                            .entry("hidden")
+-                            .or_insert_with(|| (base, Vec::new()))
+-                            .1
+-                            .push((condition, value));
+-                    }
+-                    "axis" | "alignment" | "distribution" | "spacing"
+-                        if element.name == "stackView" =>
+-                    {
+-                        let (base, value) =
+-                            self.stack_trait_attribute(element, variation, object, attribute)?;
+-                        attributes
+-                            .entry(attribute)
+-                            .or_insert_with(|| (base, Vec::new()))
+-                            .1
+-                            .push((condition, value));
+-                    }
+-                    _ => {}
++                // `presence` reads them without a word.
++                for change in &mask.children {
++                    let _ = change.attr("reference");
+                 }
+             }
+-            for child in &variation.children {
+-                let (path, base_key, value) = match child.name.as_str() {
+-                    "fontDescription" => ("font", "UIFont", Value::Object(self.font_with_default(Some(child), 17.0)?)),
+-                    "color" => {
+-                        let (path, base) = match child.attr("key") {
+-                            Some("textColor") => ("textColor", "UITextColor"),
+-                            Some("backgroundColor") => ("backgroundColor", "UIBackgroundColor"),
+-                            Some("tintColor") => ("tintColor", "UITintColor"),
+-                            _ => {
+-                                remarks::left_out(variation, child);
+-                                continue;
+-                            }
+-                        };
+-                        (path, base, Value::Object(self.color(child)?))
+-                    }
+-                    "mask" => continue,
+-                    _ => {
+-                        remarks::left_out(variation, child);
+-                        continue;
+-                    }
+-                };
+-                let mut base = self.graph.value(object, base_key).unwrap_or(Value::Nil);
+-                // Frostline: a button with a configuration holds no font of its own.
+-                if path == "font" && element.name == "button" && matches!(base, Value::Nil) {
+-                    base = Value::Object(self.font_with_default(None, 16.0)?);
++            for child in variation.children.iter().filter(|child| child.name != "mask") {
++                if !settings(element).any(|one| one.says.contains(&child.peek("key").unwrap_or_default()))
++                    || child.name == "imageReference"
++                {
++                    remarks::left_out(variation, child);
+                 }
+-                attributes
+-                    .entry(path)
+-                    .or_insert_with(|| (base, Vec::new()))
+-                    .1
+-                    .push((condition, value));
+             }
+         }
+-        for (path, (base, mut entries)) in attributes {
+-            let storage = self.graph.object("_UIAttributeTraitStorage");
+-            self.graph.set(storage, "UIObject", object);
+-            let path = self.graph.string(path);
+-            self.graph.set(storage, "UIKeyPath", path);
+-            entries.sort_by(|(a, _), (b, _)| {
+-                (b.split('-').count(), b).cmp(&(a.split('-').count(), a))
+-            });
+-            entries.push(("default", base));
+-            let mut records = Vec::new();
+-            for (condition, value) in entries {
+-                let traits = self.trait_collection(condition)?;
+-                let record = self.graph.object("_UIAttributeTraitStorageRecord");
+-                self.graph.set(record, "UITraitCollection", traits);
+-                self.graph.set(record, "UIValue", value);
+-                records.push(record);
++        for setting in settings(element) {
++            let mut values = Vec::new();
++            for (condition, variation) in variations.iter().rev() {
++                if !condition.is_default() && setting.says.iter().any(|name| says(variation, name)) {
++                    let value = self.changed_value(element, variation, setting.path, false)?;
++                    values.push((*condition, value));
++                }
+             }
+-            let records = self.graph.array("NSMutableArray", &records);
+-            self.graph.set(storage, "UIRecords", records);
+-            self.trait_storages
+-                .push((self.current_trait_root.unwrap_or(object), object, storage));
++            if values.is_empty() {
++                continue;
++            }
++            let value = self.changed_value(element, before(element, setting), setting.path, true)?;
++            values.push((Condition::default(), value));
++            self.change(object, Change::Setting(setting.path, values));
++        }
++        self.contents(element, object)?;
++        if let Some(inside) = inside {
++            self.changes.entry(object).or_default().extend(inside);
+         }
+-        self.relationship_variations(element, object, &variations)
++        Ok(())
+     }
+ 
+-    fn relationship_variations(
++    /// The value of a setting of `view`, which `element` says: the view itself, as
++    /// it is without a condition, or one of its variations.
++    fn changed_value(
+         &mut self,
++        view: &Element,
+         element: &Element,
+-        object: Id,
+-        variations: &[&Element],
+-    ) -> Result<(), String> {
+-        // What each condition adds and removes, by id.
+-        let mut masks: BTreeMap<&str, Vec<(String, Vec<String>, Vec<String>)>> = BTreeMap::new();
+-        for variation in variations {
+-            for mask in variation.children_named("mask") {
+-                let key = mask.attr("key").ok_or("a variation mask has no key")?;
+-                if !matches!(key, "subviews" | "constraints") {
+-                    remarks::left_out(variation, mask);
+-                    continue;
++        path: &str,
++        own: bool,
++    ) -> Result<Value, String> {
++        // A rich text has fonts and colors of its own, but only without a condition.
++        let rich = own
++            && TEXTS.contains(&view.name.as_str())
++            && (yes(view, "usesAttributedText")
++                || (yes(view, "allowsEditingTextAttributes") && self.plug_in() < 1908));
++        Ok(match path {
++            "alignment" | "axis" | "distribution" => {
++                let value = super::controls::stack_word(element, path)?;
++                self.boxed_number(Value::Int(value))
++            }
++            "spacing" => {
++                let value = super::controls::stack_spacing(element)?;
++                self.boxed_number(value.map_or(Value::Int(0), Value::Double))
++            }
++            "insetsLayoutMarginsFromSafeArea" => {
++                self.boxed_number(Value::Int(i64::from(!no(element, path))))
++            }
++            "hidden"
++            | "baselineRelativeArrangement"
++            | "layoutMarginsFollowReadableWidth"
++            | "preservesSuperviewLayoutMargins" => self.boxed_number(Value::Int(i64::from(yes(element, path)))),
++            "layoutMargins" | "directionalLayoutMargins" => {
++                let (list, kind, sides) = if path == "layoutMargins" {
++                    ("edgeInsets", 11, ["top", "left", "bottom", "right"])
++                } else {
++                    ("directionalEdgeInsets", 14, ["top", "leading", "bottom", "trailing"])
++                };
++                let margins = keyed(element, list, path);
++                let object = self.graph.object("NSValue");
++                self.graph.set(object, "NS.special", kind);
++                for side in sides {
++                    let margin = margins.map(|one| number(one, side)).transpose()?.flatten();
++                    let group = if kind == 11 { "edgeval" } else { "dirEdgeVal" };
++                    self.graph
++                        .set(object, &format!("NS.{group}.{side}"), margin.unwrap_or(0.0));
+                 }
+-                let (mut added, mut removed) = (Vec::new(), Vec::new());
+-                for change in &mask.children {
+-                    let reference = change
+-                        .attr("reference")
+-                        .ok_or("a variation mask entry has no reference")?;
+-                    match change.name.as_str() {
+-                        "include" => added.push(reference.to_string()),
+-                        "exclude" => removed.push(reference.to_string()),
+-                        other => return Err(format!("unsupported variation mask change {other}")),
+-                    }
++                Value::Object(object)
++            }
++            "image" | "highlightedImage" => self.picture(element, path)?.map_or(Value::Nil, Value::Object),
++            "font" => {
++                let font = keyed(element, "fontDescription", "fontDescription").filter(|_| !rich);
++                let size = match view.name.as_str() {
++                    "button" => self.title_size(view),
++                    "textField" => 12.0,
++                    _ => 17.0,
++                };
++                // The other kinds of button show no text.
++                let titled = view.name != "button"
++                    || matches!(view.attr("buttonType"), None | Some("custom" | "system" | "roundedRect"));
++                if titled || font.is_some() {
++                    Value::Object(self.font_with_default(font, size)?)
++                } else {
++                    Value::Nil
+                 }
+-                // Constraints go and come with views too, so their changes are
+-                // worked out below.
+-                if key == "subviews" {
+-                    let condition = variation.attr("key").unwrap_or("default").to_string();
+-                    masks.entry(key).or_default().push((condition, added, removed));
++            }
++            "textColor" if rich => Value::Nil,
++            _ => {
++                let none = element
++                    .children_named("nil")
++                    .any(|one| one.attr("key") == Some(path));
++                match keyed(element, "color", path) {
++                    Some(color) => Value::Object(self.color(color)?),
++                    None if path == "textColor"
++                        && (view.name == "textField" || (view.name == "label" && !none)) =>
++                    {
++                        Value::Object(self.system_color("labelColor", Fallback::White(0.0, 1.0)))
++                    }
++                    None => Value::Nil,
+                 }
+             }
+-        }
+-        let constraints = self.presence.constraints(element);
+-        if !constraints.is_empty() {
+-            masks.insert(
+-                "constraints",
+-                constraints
+-                    .into_iter()
+-                    .map(|record| (record.key, record.added, record.removed))
+-                    .collect(),
+-            );
+-        }
++        })
++    }
++
++    /// Notes which views and constraints `element` holds, and when. The page has
++    /// the ones of the screen that the document was drawn for.
++    fn contents(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         // The document changes what an old grid cell's content view holds at the
+         // cell, and there the lists stay.
+         let on_cell = element.attr(super::prototype::OF_THE_CELL) == Some("YES");
+-        for (key, mut entries) in masks {
+-            let (path, archive_key) = match key {
+-                "subviews" => ("traitStorageSubviews", "UISubviews"),
+-                "constraints" => ("traitStorageConstraints", "UIViewAutolayoutConstraints"),
+-                other => return Err(format!("unsupported variation relationship {other}")),
+-            };
+-            let original = self
+-                .graph
+-                .value(object, archive_key)
+-                .and_then(|value| match value {
+-                    Value::Object(id) => Some(self.graph.references(id)),
+-                    _ => None,
+-                })
+-                .unwrap_or_default();
+-            // Nothing goes, and nothing comes: no list.
+-            if entries.iter().all(|(condition, added, removed)| {
+-                condition == "default"
+-                    && !added.iter().chain(removed).any(|id| self.lookup(id).is_some())
+-            }) {
+-                continue;
+-            }
+-            if key == "constraints" {
+-                for constraint in &original {
+-                    for key in ["NSFirstItem", "NSSecondItem"] {
+-                        if let Some(Value::Object(view)) = self.graph.value(*constraint, key) {
+-                            self.trait_descendants
+-                                .push((self.current_trait_root.unwrap_or(object), view));
+-                        }
+-                    }
++        let holder = match self.current_trait_root {
++            Some(cell) if on_cell => cell,
++            _ => object,
++        };
++        let content = (element.name == "visualEffectView")
++            .then(|| element.children.iter().find(|one| one.attr("key") == Some("contentView")))
++            .flatten();
++        let absent = (
++            presence::absent_views(element, self.screen),
++            self.presence.absent_constraints(element, self.screen),
++        );
++        let mut held = Held {
++            views: self.array_of(object, "UISubviews"),
++            shown: Vec::new(),
++            constraints: self.array_of(object, "UIViewAutolayoutConstraints"),
++            installed: Vec::new(),
++            kind: match element.name.as_str() {
++                "visualEffectView" => Kind::Effect,
++                "tableViewCellContentView" => Kind::CellContent,
++                "view" if self.collection_contents.contains(&std::ptr::from_ref(element)) => {
++                    Kind::OldCellContent
+                 }
++                _ if self.special_classes.get(&std::ptr::from_ref(element))
++                    == Some(&"_UIVisualEffectContentView") =>
++                {
++                    Kind::EffectContent
++                }
++                _ => Kind::Plain,
++            },
++        };
++        if let Some(content) = content {
++            held.views = vec![self.object_for(content)?];
++        }
++        held.shown = self.without(&held.views, &absent.0);
++        held.installed = self.without(&held.constraints, &absent.1);
++        if held.shown.len() != held.views.len() && content.is_none() {
++            self.put_array(object, "UISubviews", "NSMutableArray", &held.shown);
++            // A stack arranges the views that are there.
++            if element.name == "stackView" {
++                let arranged = self.without(&self.array_of(object, "UIStackViewArrangedSubviews"), &absent.0);
++                self.put_array(object, "UIStackViewArrangedSubviews", "NSArray", &arranged);
+             }
+-            let storage = self.graph.object("_UIRelationshipTraitStorage");
+-            let holder = match self.current_trait_root {
+-                Some(cell) if on_cell => cell,
+-                _ => object,
++        }
++        if held.installed.len() != held.constraints.len() {
++            self.put_array(object, "UIViewAutolayoutConstraints", "NSMutableArray", &held.installed);
++        }
++        for (path, all, records) in [
++            ("traitStorageSubviews", &held.views, presence::views(element)),
++            (
++                "traitStorageConstraints",
++                &held.constraints,
++                self.presence.constraints(element),
++            ),
++        ] {
++            // What is not in the file is on no page. A placeholder constraint is
++            // on Interface Builder's canvas alone.
++            let there = |ids: &[String]| ids.iter().filter_map(|id| self.lookup(id)).collect();
++            let records: Vec<(Condition, Vec<Id>, Vec<Id>)> = records
++                .iter()
++                .map(|one| (one.condition, there(&one.added), there(&one.removed)))
++                .collect();
++            let nothing = |(condition, added, removed): &(Condition, Vec<Id>, Vec<Id>)| {
++                condition.is_default() && added.is_empty() && removed.is_empty()
+             };
+-            self.graph.set(storage, "UIObject", holder);
+-            let path = self.graph.string(path);
+-            self.graph.set(storage, "UIKeyPath", path);
+-            entries.sort_by_cached_key(|(condition, ..)| super::presence::Condition::of(condition));
+-            let mut records = Vec::new();
+-            let mut candidates = original.clone();
+-            for (condition, added, removed) in entries {
+-                // Frostline: what is not in the file is on no page. A placeholder
+-                // constraint is on Interface Builder's canvas alone.
+-                let there = |ids: &[String]| -> Vec<Id> {
+-                    ids.iter().filter_map(|id| self.lookup(id)).collect()
+-                };
+-                let (added, removed) = (there(&added), there(&removed));
+-                for target in added.iter().chain(&removed) {
+-                    if !candidates.contains(target) {
+-                        candidates.push(*target);
++            if !records.iter().all(nothing) {
++                let mut all = all.clone();
++                for id in records.iter().flat_map(|(_, added, removed)| added.iter().chain(removed)) {
++                    if !all.contains(id) {
++                        all.push(*id);
+                     }
+                 }
+-                if condition == "default" {
+-                    let defaults: Vec<_> = original
+-                        .iter()
+-                        .copied()
+-                        .filter(|id| !removed.contains(id))
+-                        .collect();
+-                    if defaults.is_empty() {
+-                        self.graph.remove(object, archive_key);
+-                    } else {
+-                        let defaults = self.graph.array("NSMutableArray", &defaults);
+-                        self.graph.replace(object, archive_key, defaults);
+-                    }
+-                    // A stack arranges the views that are there.
+-                    if key == "subviews" && element.name == "stackView" {
+-                        self.graph.remove(object, "UIStackViewArrangedSubviews");
+-                        if !defaults.is_empty() {
+-                            let arranged = self.graph.array("NSArray", &defaults);
+-                            self.graph
+-                                .set(object, "UIStackViewArrangedSubviews", arranged);
+-                        }
+-                    }
+-                }
+-                let record = self.graph.object("_UIRelationshipTraitStorageRecord");
+-                let traits = self.trait_collection(&condition)?;
+-                self.graph.set(record, "UITraitCollection", traits);
+-                let added = self.set_objects("NSSet", &added);
+-                self.graph.set(record, "UIAddedObjects", added);
+-                let removed = self.set_objects("NSSet", &removed);
+-                self.graph.set(record, "UIRemovedObjects", removed);
+-                records.push(record);
++                self.change(holder, Change::Contents(path, all, records));
+             }
+-            let records = self.graph.array("NSMutableArray", &records);
+-            self.graph.set(storage, "UIRecords", records);
+-            let candidates = self.set_objects("NSOrderedSet", &candidates);
+-            self.graph
+-                .set(storage, "UIRelationshipCandidates", candidates);
+-            self.trait_storages
+-                .push((self.current_trait_root.unwrap_or(object), object, storage));
+         }
++        if content.is_some() {
++            // What the content view shows belongs to both.
++            let shown = self.held.get(&held.views[0]).map_or(Vec::new(), |one| one.shown.clone());
++            held.views.extend(&shown);
++            held.shown.extend(shown);
++        }
++        self.held.insert(object, held);
+         Ok(())
+     }
+ 
++    fn array_of(&self, object: Id, key: &str) -> Vec<Id> {
++        match self.graph.value(object, key) {
++            Some(Value::Object(array)) => self.graph.references(array),
++            _ => Vec::new(),
++        }
++    }
++
++    fn put_array(&mut self, object: Id, key: &'static str, class: &'static str, items: &[Id]) {
++        if items.is_empty() {
++            self.graph.remove(object, key);
++        } else {
++            let array = self.graph.array(class, items);
++            self.graph.put(object, key, array);
++        }
++    }
++
++    fn without(&self, all: &[Id], absent: &[String]) -> Vec<Id> {
++        let absent: HashSet<Id> = absent.iter().filter_map(|id| self.lookup(id)).collect();
++        all.iter().copied().filter(|id| !absent.contains(id)).collect()
++    }
++
++    fn set_objects(&mut self, class: &'static str, objects: &[Id]) -> Id {
++        let set = self.graph.object(class);
++        for (index, object) in objects.iter().enumerate() {
++            self.graph.set(set, &format!("NS.object.{index}"), *object);
++        }
++        set
++    }
++
++    /// Writes the lists of what changes, one for each object at the top of the
++    /// page that has any.
+     pub(super) fn install_traits(&mut self, root: Id) {
+-        let mut groups: Vec<(Id, Vec<Id>, Vec<Id>)> = Vec::new();
+-        for &(top, target, storage) in &self.trait_storages {
+-            let group = if let Some(index) = groups.iter().position(|(id, _, _)| *id == top) {
+-                index
+-            } else {
+-                groups.push((top, Vec::new(), Vec::new()));
+-                groups.len() - 1
+-            };
+-            groups[group].1.push(storage);
+-            if target != top && !groups[group].2.contains(&target) {
+-                groups[group].2.push(target);
++        if self.changes.is_empty() {
++            return;
++        }
++        // The cells of a table with rows of its own are not among its views.
++        let mut tops = self.array_of(root, "UINibTopLevelObjectsKey");
++        tops.extend(&self.row_cells);
++        let mut groups: Vec<(Id, Vec<Id>)> = tops.iter().map(|top| (*top, self.order(*top))).collect();
++        // A view in a bar or beside the page.
++        let mut seen: HashSet<Id> = groups.iter().flat_map(|(_, order)| order.iter().copied()).collect();
++        for &(top, object) in &self.changed_in {
++            if !seen.contains(&object) {
++                let start = if seen.contains(&top) { object } else { top };
++                let order = self.order(start);
++                seen.extend(&order);
++                match groups.iter_mut().find(|(one, _)| *one == top) {
++                    Some((_, list)) => list.extend(order),
++                    None => groups.push((top, order)),
++                }
+             }
+         }
+-        if groups.is_empty() {
+-            return;
++        // A list names the guide that the page declares, not the one in the view,
++        // and the cell in place of a content view that is written as a plain view.
++        let mut instead: HashMap<Id, Id> = self
++            .declared_guides
++            .iter()
++            .filter_map(|(id, view, declared)| {
++                let own = self.ids.get(id).or_else(|| self.safe_areas.get(view))?;
++                Some((*own, *declared))
++            })
++            .collect();
++        for (cell, held) in &self.held {
++            for content in &held.views {
++                if self.held.get(content).is_some_and(|one| one.kind == Kind::OldCellContent) {
++                    instead.insert(*content, *cell);
++                }
++            }
+         }
+         let mut lists = Vec::new();
+-        for (top, storages, mut descendants) in groups {
+-            for &(root, view) in &self.trait_descendants {
+-                if root == top && view != top && !descendants.contains(&view) {
+-                    descendants.push(view);
++        for (top, order) in groups {
++            let (mut storages, mut inside) = (Vec::new(), Vec::new());
++            for object in order {
++                let Some(changes) = self.changes.get(&object).cloned() else {
++                    continue;
++                };
++                for change in &changes {
++                    if let Change::Contents("traitStorageConstraints", all, _) = change {
++                        for item in all.iter().flat_map(|one| self.related(*one)) {
++                            inside.push(instead.get(&item).copied().unwrap_or(item));
++                        }
++                    }
++                    inside.push(object);
++                    storages.push(self.storage(object, change));
+                 }
+             }
++            if storages.is_empty() {
++                continue;
++            }
++            let mut seen = HashSet::from([top]);
++            inside.retain(|object| seen.insert(*object));
+             let list = self.graph.object("_UITraitStorageList");
+             self.graph.set(list, "UITopLevelObject", top);
+             let storages = self.graph.array("NSArray", &storages);
+             self.graph.set(list, "UITraitStorages", storages);
+-            let descendants = self.set_objects("NSSet", &descendants);
+-            self.graph.set(list, "UIDescendants", descendants);
++            let inside = self.set_objects("NSSet", &inside);
++            self.graph.set(list, "UIDescendants", inside);
+             lists.push(list);
+         }
+         let lists = self.graph.array("NSArray", &lists);
+         self.graph.replace(root, "UINibTraitStorageListsKey", lists);
+     }
+-}
+ 
+-/// Reads `attribute` of a variation when it has a meaning on `element`.
+-fn known(element: &Element, variation: &Element, attribute: &str) {
+-    if matches!(attribute, "key" | "text" | "hidden")
+-        || (attribute == "image" && element.name == "imageView")
+-        || (element.name == "stackView"
+-            && matches!(attribute, "axis" | "alignment" | "distribution" | "spacing"))
+-    {
+-        let _ = variation.attr(attribute);
++    fn storage(&mut self, object: Id, change: &Change) -> Id {
++        let (class, record_class, path) = match change {
++            Change::Setting(path, _) => ("_UIAttributeTraitStorage", "_UIAttributeTraitStorageRecord", *path),
++            Change::Constant(_) => {
++                ("_UIAttributeTraitStorage", "_UIAttributeTraitStorageRecord", "encodedConstant")
++            }
++            Change::Contents(path, ..) => {
++                ("_UIRelationshipTraitStorage", "_UIRelationshipTraitStorageRecord", *path)
++            }
++        };
++        let storage = self.graph.object(class);
++        self.graph.set(storage, "UIObject", object);
++        let path = self.graph.string(path);
++        self.graph.set(storage, "UIKeyPath", path);
++        let mut records = Vec::new();
++        let mut record = |encoder: &mut Self, condition, values: Vec<(&str, Value)>| {
++            let traits = encoder.trait_collection(condition);
++            let record = encoder.graph.object(record_class);
++            encoder.graph.set(record, "UITraitCollection", traits);
++            for (key, value) in values {
++                encoder.graph.set(record, key, value);
++            }
++            records.push(record);
++        };
++        match change {
++            Change::Setting(_, values) => {
++                for (condition, value) in values {
++                    record(self, *condition, vec![("UIValue", value.clone())]);
++                }
++            }
++            Change::Constant(values) => {
++                for (condition, standard, constant) in values {
++                    let space = standard.then(|| self.graph.string("NSSpace"));
++                    let value = self.graph.object("_NSLayoutConstraintConstant");
++                    self.graph.set(value, "UISymbolicConstant", space);
++                    self.graph.set(value, "UINumericConstant", *constant);
++                    record(self, *condition, vec![("UIValue", Value::Object(value))]);
++                }
++            }
++            Change::Contents(_, _, contents) => {
++                for (condition, added, removed) in contents {
++                    let added = self.set_objects("NSSet", added);
++                    let removed = self.set_objects("NSSet", removed);
++                    record(
++                        self,
++                        *condition,
++                        vec![
++                            ("UIAddedObjects", Value::Object(added)),
++                            ("UIRemovedObjects", Value::Object(removed)),
++                        ],
++                    );
++                }
++            }
++        }
++        let records = self.graph.array("NSMutableArray", &records);
++        self.graph.set(storage, "UIRecords", records);
++        if let Change::Contents(_, all, _) = change {
++            let all = self.set_objects("NSOrderedSet", all);
++            self.graph.set(storage, "UIRelationshipCandidates", all);
++        }
++        storage
++    }
++
++    /// What a constraint relates.
++    fn related(&self, constraint: Id) -> Vec<Id> {
++        ["NSFirstItem", "NSSecondItem"]
++            .iter()
++            .filter_map(|key| match self.graph.value(constraint, key) {
++                Some(Value::Object(item)) => Some(item),
++                _ => None,
++            })
++            .collect()
++    }
++
++    /// The objects under `top` in the order of their changes: a view, what its
++    /// constraints relate further in, and the views in it. One can come twice.
++    fn order(&self, top: Id) -> Vec<Id> {
++        let mut shown = HashSet::new();
++        self.on_screen(top, &mut shown);
++        let mut order = Vec::new();
++        self.visit(top, &shown, &mut BTreeMap::new(), &mut order);
++        order
++    }
++
++    fn on_screen(&self, view: Id, shown: &mut HashSet<Id>) {
++        if shown.insert(view) {
++            for inside in self.held.get(&view).iter().flat_map(|held| &held.shown) {
++                self.on_screen(*inside, shown);
++            }
++        }
++    }
++
++    fn visit(&self, object: Id, shown: &HashSet<Id>, belongs: &mut BTreeMap<Id, Id>, order: &mut Vec<Id>) {
++        order.push(object);
++        let Some(held) = self.held.get(&object) else {
++            return;
++        };
++        let mut near: HashSet<Id> = held.views.iter().copied().collect();
++        if held.kind != Kind::Plain {
++            for inside in held.shown.iter().filter_map(|view| self.held.get(view)) {
++                near.extend(&inside.views);
++            }
++        }
++        // A view belongs to the first constraint that relates it, which can be
++        // one further in.
++        for constraint in &held.constraints {
++            for item in self.related(*constraint) {
++                belongs.entry(item).or_insert(*constraint);
++            }
++        }
++        let views_first = matches!(held.kind, Kind::Effect | Kind::OldCellContent);
++        if views_first {
++            for view in &held.views {
++                self.visit(*view, shown, belongs, order);
++            }
++        }
++        // The ones that are on the screen come twice.
++        let twice = held.installed.iter().filter(|one| {
++            self.related(**one)
++                .iter()
++                .all(|item| !self.held.contains_key(item) || shown.contains(item))
++        });
++        for constraint in held.constraints.iter().chain(twice) {
++            order.push(*constraint);
++            for item in self.related(*constraint) {
++                if !near.contains(&item)
++                    && belongs.get(&item) == Some(constraint)
++                    && self.is_inside(object, item)
++                {
++                    self.visit(item, shown, belongs, order);
++                }
++            }
++        }
++        if !views_first {
++            // The cell has the views in its content view too.
++            let twice: &[Id] = if held.kind == Kind::CellContent { &held.shown } else { &[] };
++            for view in held.views.iter().chain(twice) {
++                self.visit(*view, shown, belongs, order);
++            }
++        }
++    }
++
++    fn is_inside(&self, outer: Id, object: Id) -> bool {
++        self.held.get(&outer).is_some_and(|held| {
++            held.views
++                .iter()
++                .any(|view| *view == object || self.is_inside(*view, object))
++        })
+     }
+ }
++
++/// What says `setting` of `element` without a condition: a variation of its own
++/// when the screen of the document has another value.
++fn before<'e>(element: &'e Element, setting: &Setting) -> &'e Element {
++    element
++        .children_named("variation")
++        .find(|one| {
++            one.peek("key") == Some(BEFORE) && one.text.split(' ').any(|path| path == setting.path)
++        })
++        .unwrap_or(element)
++}
++
++/// Whether the constant is the system's distance, and the number beside it.
++fn constant(element: &Element) -> Result<(bool, f64), String> {
++    let standard = yes(element, "symbolic") || element.attr("symbolType") == Some("standard");
++    Ok((standard, number(element, "constant")?.unwrap_or(0.0)))
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/words.rs b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+index 69a5012..c45f557 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/words.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+@@ -278,6 +278,9 @@ impl Encoder<'_> {
+             "largeContentSizeImage" => element.attr("largeContentSizeImageCatalog"),
+             _ => element.attr("catalog"),
+         };
++        // A size class gave one of two pictures another catalog, or none.
++        let own = element.attr(&super::traits::catalog_of(key));
++        let catalog = own.or(catalog).filter(|catalog| !catalog.is_empty());
+         element
+             .attr(key)
+             .map(|name| self.image(name, catalog, None))

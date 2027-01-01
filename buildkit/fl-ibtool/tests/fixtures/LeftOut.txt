@@ -1,11 +1,11 @@
-views on the page 4
+views on the page 5
 constraints that lead away from it 0
-views that the stack arranges 1
-traitStorageConstraints any size added 0 removed 1
-traitStorageConstraints one size added 1 removed 0
+views that the stack arranges 2
 traitStorageSubviews any size added 0 removed 1
 traitStorageSubviews one size added 1 removed 0
 traitStorageConstraints any size added 0 removed 4
 traitStorageConstraints one size added 4 removed 0
+traitStorageConstraints any size added 0 removed 1
+traitStorageConstraints one size added 1 removed 0
 traitStorageSubviews any size added 0 removed 1
 traitStorageSubviews one size added 1 removed 0

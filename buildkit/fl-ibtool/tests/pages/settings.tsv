@@ -10,7 +10,7 @@ action	selector	same	Backgrounds.storyboard Bars.storyboard Bars.xib Cell.xib
 activityIndicatorView	<autoresizingMask>	same	Controls.xib
 activityIndicatorView	<color>	same	Controls.storyboard
 activityIndicatorView	<frame>	same	Controllers.storyboard Controls.storyboard Controls.xib Objects.storyboard
-activityIndicatorView	<heightClass=compact>	told	SizeClasses.storyboard
+activityIndicatorView	<heightClass=compact>	same	SizeClasses.storyboard
 activityIndicatorView	<tintColor>	same	Controls.storyboard
 activityIndicatorView	animating	same	Controls.storyboard SizeClasses.storyboard
 activityIndicatorView	contentMode	same	Controllers.storyboard Controls.storyboard Controls.xib Objects.storyboard
@@ -90,14 +90,14 @@ button	<configuration>	same	Buttons.storyboard ContentModes.xib Missing.storyboa
 button	<contentEdgeInsets>	same	Settings.storyboard
 button	<disabled>	same	Settings.storyboard
 button	<focused>	same	Translations.storyboard
-button	<fontDescription>	same	Fonts.storyboard Missing.storyboard Settings.storyboard
+button	<fontDescription>	same	Fonts.storyboard Missing.storyboard Settings.storyboard SizeClasses.storyboard
 button	<frame>	same	Backgrounds.storyboard Bars.storyboard Buttons.storyboard Cell.xib
 button	<heightClass=compact>	same	SizeClasses.storyboard
 button	<highlighted>	same	Settings.storyboard Text.storyboard Translations.storyboard Versions-old.storyboard
 button	<imageEdgeInsets>	same	Settings.storyboard
 button	<normal>	same	Backgrounds.storyboard Bars.storyboard Cell.xib Colours.storyboard
 button	<selected>	same	Settings.storyboard Translations.storyboard
-button	<tintColor>	other	Buttons.storyboard
+button	<tintColor>	same	Buttons.storyboard Colours.storyboard Settings.storyboard
 button	<titleEdgeInsets>	same	Settings.storyboard
 button	adjustsImageSizeForAccessibilityContentSizeCategory	same	Settings.storyboard
 button	adjustsImageWhenDisabled	same	Settings.storyboard
@@ -140,7 +140,7 @@ buttonConfiguration	imagePadding	same	Buttons.storyboard
 buttonConfiguration	imagePlacement	same	Buttons.storyboard
 buttonConfiguration	macIdiomStyle	same	Buttons.storyboard
 buttonConfiguration	showsActivityIndicator	same	Buttons.storyboard
-buttonConfiguration	style	other	SizeClasses.storyboard
+buttonConfiguration	style	same	Buttons.storyboard SizeClasses.storyboard
 buttonConfiguration	subtitle	same	Buttons.storyboard
 buttonConfiguration	title	same	Buttons.storyboard ContentModes.xib Missing.storyboard SizeClasses.storyboard
 buttonConfiguration	titleAlignment	same	Buttons.storyboard
@@ -217,7 +217,7 @@ colorWell	<autoresizingMask>	same	Pickers.xib
 colorWell	<frame>	same	Pickers.storyboard Pickers.xib
 colorWell	<selectedColor>	same	Pickers.storyboard
 colorWell	<title>	same	Pickers.storyboard
-colorWell	<widthClass=regular>	told	Pickers.storyboard
+colorWell	<widthClass=regular>	same	Pickers.storyboard
 colorWell	contentMode	same	Pickers.storyboard Pickers.xib
 colorWell	enabled	same	Pickers.storyboard
 colorWell	supportsAlpha	same	Pickers.storyboard
@@ -230,7 +230,7 @@ command	title	same	Bars.storyboard Bars.xib Menu.xib Menus.storyboard
 constraint	<heightClass=compact>	same	Bars.storyboard SizeClasses.storyboard VariedCells.storyboard
 constraint	<heightClass=regular-widthClass=regular>	same	SizeClasses.storyboard
 constraint	<heightClass=regular>	same	SizeClasses.xib
-constraint	<userInterfaceIdiom=mac>	told	Variations.storyboard
+constraint	<userInterfaceIdiom=mac>	same	Variations.storyboard
 constraint	<widthClass=regular-heightClass=regular>	same	SizeClasses.storyboard
 constraint	<widthClass=regular>	same	SizeClasses.storyboard SizeClasses.xib
 constraint	constant	same	Backgrounds.storyboard Bars.storyboard Collections.storyboard Constraints.xib
@@ -286,10 +286,10 @@ directionalEdgeInsets	bottom	other	Buttons.storyboard
 directionalEdgeInsets	leading	other	Buttons.storyboard
 directionalEdgeInsets	top	other	Buttons.storyboard
 directionalEdgeInsets	trailing	other	Buttons.storyboard
-edgeInsets	bottom	same	Rows.storyboard Settings.storyboard Values.storyboard
-edgeInsets	left	same	Rows.storyboard Settings.storyboard Values.storyboard
-edgeInsets	right	same	Rows.storyboard Settings.storyboard Values.storyboard
-edgeInsets	top	same	Rows.storyboard Settings.storyboard Values.storyboard
+edgeInsets	bottom	same	Rows.storyboard Settings.storyboard SizeClasses.storyboard Values.storyboard
+edgeInsets	left	same	Rows.storyboard Settings.storyboard SizeClasses.storyboard Values.storyboard
+edgeInsets	right	same	Rows.storyboard Settings.storyboard SizeClasses.storyboard Values.storyboard
+edgeInsets	top	same	Rows.storyboard Settings.storyboard SizeClasses.storyboard Values.storyboard
 eventButtonMask	primary	same	Gestures.storyboard
 eventButtonMask	secondary	same	Gestures.storyboard
 extendedEdge	bottom	same	Older.storyboard
@@ -334,7 +334,7 @@ imageReference	symbolScale	same	Pickers.storyboard Settings.storyboard Tabs.stor
 imageReference	variableValue	same	Values.storyboard Values.xib
 imageView	<autoresizingMask>	other	Backgrounds.storyboard
 imageView	<frame>	same	Backgrounds.storyboard Missing.storyboard Settings.storyboard SizeClasses.storyboard
-imageView	<heightClass=compact>	told	SizeClasses.storyboard
+imageView	<heightClass=compact>	same	SizeClasses.storyboard
 imageView	<image>	same	Settings.storyboard Values.storyboard Values.xib
 imageView	<preferredSymbolConfiguration>	told	SymbolFonts.xib
 imageView	<tintColor>	same	Settings.storyboard
@@ -360,25 +360,25 @@ label	<accessibilityConfiguration>	same	Bars.storyboard Controllers.xib NestedCe
 label	<attributedText>	other	Colours.storyboard Colours.xib Older.storyboard
 label	<autoresizingMask>	same	Cell.xib CellIdentifiers.storyboard
 label	<backgroundColor>	told	Missing.storyboard
-label	<displayGamut=P3-userInterfaceIdiom=mac>	told	Variations.storyboard
-label	<displayGamut=P3>	told	Variations.storyboard
-label	<displayGamut=sRGB>	told	Variations.storyboard
+label	<displayGamut=P3-userInterfaceIdiom=mac>	same	Variations.storyboard
+label	<displayGamut=P3>	same	Variations.storyboard
+label	<displayGamut=sRGB>	same	Variations.storyboard
 label	<fontDescription>	same	Bars.storyboard Cell.xib
 label	<frame>	same	Backgrounds.storyboard Bars.storyboard Cell.xib CellIdentifiers.storyboard
-label	<heightClass=compact-userInterfaceStyle=dark>	told	Variations.storyboard
+label	<heightClass=compact-userInterfaceStyle=dark>	same	Variations.storyboard
 label	<heightClass=compact>	same	Bars.storyboard Controllers.xib Effects.storyboard SizeClasses.storyboard
-label	<heightClass=regular-widthClass=regular-userInterfaceIdiom=mac>	told	Variations.storyboard
-label	<heightClass=regular-widthClass=regular>	told	SizeClasses.storyboard
+label	<heightClass=regular-widthClass=regular-userInterfaceIdiom=mac>	same	Variations.storyboard
+label	<heightClass=regular-widthClass=regular>	same	SizeClasses.storyboard
 label	<highlightedColor>	same	Bars.storyboard Cell.xib CollectionCell.xib Colours.storyboard
 label	<lineBreakStrategy>	same	Settings.storyboard Text.storyboard
 label	<shadowColor>	same	Colours.storyboard Settings.storyboard Text.storyboard
 label	<text>	same	Settings.storyboard SpecialTexts.storyboard
 label	<textColor>	other	Colours.storyboard
-label	<userInterfaceIdiom=mac>	told	Variations.storyboard
-label	<userInterfaceStyle=dark>	told	Variations.storyboard
-label	<userInterfaceStyle=light>	told	Variations.storyboard
+label	<userInterfaceIdiom=mac>	same	Variations.storyboard
+label	<userInterfaceStyle=dark>	same	Variations.storyboard
+label	<userInterfaceStyle=light>	same	Variations.storyboard
 label	<widthClass=compact>	same	SizeClasses.storyboard Variations.storyboard
-label	<widthClass=regular-userInterfaceIdiom=mac>	told	Variations.storyboard
+label	<widthClass=regular-userInterfaceIdiom=mac>	same	Variations.storyboard
 label	<widthClass=regular>	same	Fonts.storyboard Objects.storyboard Objects.xib SizeClasses.storyboard
 label	adjustsFontForContentSizeCategory	same	Settings.storyboard
 label	adjustsFontSizeToFit	same	Bars.storyboard Cell.xib CollectionCell.xib Text.storyboard
@@ -504,10 +504,10 @@ outlet	property	other	Backgrounds.storyboard
 outletCollection	appends	same	Controllers.xib Gestures.storyboard Gestures.xib Objects.storyboard
 outletCollection	collectionClass	same	Bars.storyboard OtherScenes.storyboard OutletOrder.storyboard Scenes.storyboard
 outletCollection	property	same	Bars.storyboard Controllers.xib Gestures.storyboard Objects.storyboard
-pageControl	<autoresizingMask>	same	Controls.xib
+pageControl	<autoresizingMask>	same	Controls.xib SizeClasses.storyboard
 pageControl	<currentPageIndicatorTintColor>	same	Controls.storyboard
 pageControl	<frame>	same	Controls.storyboard Controls.xib SizeClasses.storyboard
-pageControl	<heightClass=compact>	told	SizeClasses.storyboard
+pageControl	<heightClass=compact>	same	SizeClasses.storyboard
 pageControl	<pageIndicatorTintColor>	same	Controls.storyboard
 pageControl	contentHorizontalAlignment	same	SizeClasses.storyboard
 pageControl	contentMode	same	Controls.storyboard Controls.xib SizeClasses.storyboard
@@ -571,9 +571,9 @@ preferredSymbolConfiguration	weight	same	Buttons.storyboard Missing.storyboard S
 pressTypeMask	playPause	same	Gestures.storyboard
 pressTypeMask	select	same	Gestures.storyboard
 pressTypeMask	upArrow	same	Gestures.storyboard
-progressView	<autoresizingMask>	same	Controls.xib Scrolls.storyboard
+progressView	<autoresizingMask>	same	Controls.xib Scrolls.storyboard SizeClasses.storyboard
 progressView	<frame>	same	Controls.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
-progressView	<heightClass=compact>	told	SizeClasses.storyboard
+progressView	<heightClass=compact>	same	SizeClasses.storyboard
 progressView	<progressTintColor>	same	Controls.storyboard
 progressView	<trackTintColor>	same	Controls.storyboard
 progressView	contentMode	same	Controls.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
@@ -583,7 +583,7 @@ progressView	progressImage	same	Controls.storyboard
 progressView	progressViewStyle	same	Controls.storyboard
 progressView	trackImage	same	Controls.storyboard
 progressView	translatesAutoresizingMaskIntoConstraints	same	Controls.xib
-progressView	verticalHuggingPriority	other	SizeClasses.storyboard
+progressView	verticalHuggingPriority	same	SizeClasses.storyboard
 range	length	same	Settings.storyboard
 range	location	same	Settings.storyboard
 real	value	same	Settings.storyboard Text.storyboard Values.storyboard Values.xib
@@ -675,7 +675,7 @@ segmentedControl	<accessibilityConfiguration>	same	Pickers.storyboard
 segmentedControl	<autoresizingMask>	same	Pickers.xib
 segmentedControl	<backgroundColor>	same	Pickers.storyboard
 segmentedControl	<frame>	same	Controllers.storyboard Pickers.storyboard Pickers.xib
-segmentedControl	<heightClass=compact>	told	Pickers.storyboard
+segmentedControl	<heightClass=compact>	same	Pickers.storyboard
 segmentedControl	<selectedSegmentTintColor>	same	Pickers.storyboard
 segmentedControl	<tintColor>	same	Pickers.storyboard
 segmentedControl	alpha	unsaid	Pickers.storyboard
@@ -717,15 +717,15 @@ skView	paused	told	Frameworks.storyboard
 skView	preferredFramesPerSecond	told	Frameworks.storyboard
 skView	sceneName	told	Frameworks.storyboard
 skView	shouldCullNonVisibleNodes	told	Frameworks.storyboard
-slider	<autoresizingMask>	same	Controls.xib Scrolls.storyboard
+slider	<autoresizingMask>	same	Controls.xib Scrolls.storyboard SizeClasses.storyboard
 slider	<frame>	same	Controls.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
-slider	<heightClass=compact>	told	SizeClasses.storyboard
+slider	<heightClass=compact>	same	SizeClasses.storyboard
 slider	<maximumTrackTintColor>	same	Controls.storyboard
 slider	<minimumTrackTintColor>	same	Controls.storyboard SizeClasses.storyboard
 slider	<thumbTintColor>	same	Controls.storyboard
-slider	contentHorizontalAlignment	unsaid	SizeClasses.storyboard
+slider	contentHorizontalAlignment	same	SizeClasses.storyboard
 slider	contentMode	same	Controls.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
-slider	contentVerticalAlignment	unsaid	SizeClasses.storyboard
+slider	contentVerticalAlignment	same	SizeClasses.storyboard
 slider	continuous	same	Controls.storyboard
 slider	enabled	same	Controls.storyboard
 slider	horizontalHuggingPriority	same	Controls.storyboard
@@ -751,14 +751,14 @@ splitViewController	presentsWithGesture	same	Controllers.storyboard
 splitViewController	primaryBackgroundStyle	same	Controllers.storyboard
 splitViewController	primaryEdge	same	Controllers.storyboard
 splitViewController	title	same	Controllers.storyboard
-stackView	<autoresizingMask>	same	Controls.xib Scrolls.storyboard
+stackView	<autoresizingMask>	same	Controls.xib Scrolls.storyboard SizeClasses.storyboard
 stackView	<default>	same	SizeClasses.storyboard
 stackView	<directionalLayoutMargins>	same	Stacks.storyboard
 stackView	<frame>	same	Bars.storyboard Controls.xib Scrolls.storyboard SizeClasses.storyboard
 stackView	<heightClass=compact>	same	SizeClasses.storyboard
 stackView	<layoutMargins>	same	Stacks.storyboard
 stackView	<tintColor>	same	TextInputs.storyboard
-stackView	<widthClass=regular-heightClass=regular>	told	SizeClasses.storyboard
+stackView	<widthClass=regular-heightClass=regular>	same	SizeClasses.storyboard
 stackView	<widthClass=regular>	same	SizeClasses.storyboard
 stackView	alignment	same	Stacks.storyboard
 stackView	axis	same	Bars.storyboard Controls.xib Stacks.storyboard
@@ -799,7 +799,7 @@ swipeGestureRecognizer	direction	same	Gestures.storyboard Gestures.xib
 swipeGestureRecognizer	numberOfTouchesRequired	same	Gestures.storyboard
 switch	<autoresizingMask>	same	Controls.xib Details.xib
 switch	<frame>	same	Controllers.storyboard Controls.storyboard Controls.xib Details.xib
-switch	<heightClass=compact>	told	SizeClasses.storyboard
+switch	<heightClass=compact>	same	SizeClasses.storyboard
 switch	<onTintColor>	same	Controls.storyboard
 switch	<thumbTintColor>	same	Controls.storyboard
 switch	<tintColor>	same	Controls.storyboard
@@ -868,7 +868,7 @@ tabBarItem	title	same	Bars.storyboard Bars.xib Controllers.storyboard Tabs.story
 tableView	<autoresizingMask>	same	Backgrounds.storyboard CellIdentifiers.storyboard Controllers.xib Details.xib
 tableView	<backgroundColor>	other	Details.xib
 tableView	<frame>	same	Backgrounds.storyboard CellIdentifiers.storyboard Controllers.xib Details.xib
-tableView	<heightClass=compact>	told	SizeClasses.storyboard
+tableView	<heightClass=compact>	same	SizeClasses.storyboard
 tableView	<layoutMargins>	same	Rows.storyboard
 tableView	<sectionIndexColor>	same	Tables.storyboard
 tableView	<separatorColor>	same	Tables.storyboard
@@ -992,7 +992,7 @@ textInputTraits	smartQuotesType	same	Fields.storyboard TextInputs.storyboard
 textInputTraits	spellCheckingType	same	Fields.storyboard TextInputs.storyboard
 textInputTraits	textContentType	same	Fields.storyboard TextInputs.storyboard
 textView	<attributedText>	same	TextInputs.storyboard
-textView	<autoresizingMask>	same	Details.xib TextInputs.storyboard
+textView	<autoresizingMask>	same	Details.xib SizeClasses.storyboard TextInputs.storyboard
 textView	<backgroundColor>	same	SizeClasses.storyboard TextInputs.storyboard
 textView	<dataDetectorTypes>	same	TextInputs.storyboard
 textView	<fontDescription>	same	Details.xib Fonts.storyboard LayoutGuides.storyboard SafeLayoutGuides.storyboard
@@ -1000,7 +1000,7 @@ textView	<frame>	same	Details.xib Fonts.storyboard LayoutGuides.storyboard SafeL
 textView	<heightClass=compact>	same	SizeClasses.storyboard
 textView	<text>	same	SizeClasses.storyboard TextInputs.storyboard TextInputs.xib
 textView	<textColor>	told	TextInputs.storyboard
-textView	<textInputTraits>	same	Fonts.storyboard LayoutGuides.storyboard
+textView	<textInputTraits>	same	Fonts.storyboard LayoutGuides.storyboard SizeClasses.storyboard
 textView	<tintColor>	same	TextInputs.storyboard
 textView	adjustsFontForContentSizeCategory	same	TextInputs.storyboard
 textView	allowsEditingTextAttributes	same	TextInputs.storyboard TextInputs.xib
@@ -1050,41 +1050,41 @@ value	height	same	Older.storyboard
 value	type	same	Older.storyboard
 value	width	same	Older.storyboard
 variation	<backgroundColor>	same	Details.xib SizeClasses.storyboard VariedCells.storyboard
-variation	<color>	told	SizeClasses.storyboard
-variation	<constraints>	same	Details.xib Holders.storyboard SizeClasses.storyboard
-variation	<currentPageIndicatorTintColor>	told	SizeClasses.storyboard
-variation	<directionalLayoutMargins>	told	SizeClasses.storyboard
+variation	<color>	same	SizeClasses.storyboard
+variation	<constraints>	same	Details.xib Holders.storyboard SizeClasses.storyboard Variations.storyboard
+variation	<currentPageIndicatorTintColor>	same	SizeClasses.storyboard
+variation	<directionalLayoutMargins>	same	SizeClasses.storyboard
 variation	<fontDescription>	same	Fonts.storyboard Objects.storyboard Objects.xib SizeClasses.storyboard
-variation	<layoutMargins>	told	SizeClasses.storyboard
-variation	<maximumTrackTintColor>	told	SizeClasses.storyboard
-variation	<minimumTrackTintColor>	told	SizeClasses.storyboard
-variation	<onTintColor>	told	SizeClasses.storyboard
-variation	<pageIndicatorTintColor>	told	SizeClasses.storyboard
-variation	<progressTintColor>	told	SizeClasses.storyboard
-variation	<sectionIndexColor>	told	SizeClasses.storyboard
-variation	<selectedColor>	told	Pickers.storyboard
-variation	<selectedSegmentTintColor>	told	Pickers.storyboard
-variation	<separatorColor>	told	SizeClasses.storyboard
-variation	<shadowColor>	told	SizeClasses.storyboard
+variation	<layoutMargins>	same	SizeClasses.storyboard
+variation	<maximumTrackTintColor>	same	SizeClasses.storyboard
+variation	<minimumTrackTintColor>	same	SizeClasses.storyboard
+variation	<onTintColor>	same	SizeClasses.storyboard
+variation	<pageIndicatorTintColor>	same	SizeClasses.storyboard
+variation	<progressTintColor>	same	SizeClasses.storyboard
+variation	<sectionIndexColor>	same	SizeClasses.storyboard
+variation	<selectedColor>	same	Pickers.storyboard
+variation	<selectedSegmentTintColor>	same	Pickers.storyboard
+variation	<separatorColor>	same	SizeClasses.storyboard
+variation	<shadowColor>	same	SizeClasses.storyboard
 variation	<subviews>	same	Details.xib Effects.storyboard SizeClasses.storyboard SizeClasses.xib
 variation	<textColor>	same	SizeClasses.storyboard
-variation	<thumbTintColor>	told	SizeClasses.storyboard
+variation	<thumbTintColor>	same	SizeClasses.storyboard
 variation	<tintColor>	same	SizeClasses.storyboard VariedCells.storyboard
-variation	<trackTintColor>	told	SizeClasses.storyboard
+variation	<trackTintColor>	same	SizeClasses.storyboard
 variation	alignment	same	SizeClasses.storyboard
 variation	axis	same	SizeClasses.storyboard
-variation	baselineRelativeArrangement	told	SizeClasses.storyboard
-variation	catalog	told	SizeClasses.storyboard
-variation	constant	same	Bars.storyboard SizeClasses.storyboard SizeClasses.xib
+variation	baselineRelativeArrangement	same	SizeClasses.storyboard
+variation	catalog	same	SizeClasses.storyboard
+variation	constant	same	Bars.storyboard SizeClasses.storyboard SizeClasses.xib Variations.storyboard
 variation	distribution	same	SizeClasses.storyboard
 variation	hidden	same	Bars.storyboard Controllers.xib Effects.storyboard SizeClasses.storyboard
-variation	highlightedImage	told	SizeClasses.storyboard
+variation	highlightedImage	same	SizeClasses.storyboard
 variation	image	same	SizeClasses.storyboard
-variation	insetsLayoutMarginsFromSafeArea	told	SizeClasses.storyboard
-variation	layoutMarginsFollowReadableWidth	told	SizeClasses.storyboard
-variation	preservesSuperviewLayoutMargins	told	SizeClasses.storyboard
-variation	spacing	told	SizeClasses.storyboard
-variation	spacingType	told	SizeClasses.storyboard
+variation	insetsLayoutMarginsFromSafeArea	same	SizeClasses.storyboard
+variation	layoutMarginsFollowReadableWidth	same	SizeClasses.storyboard
+variation	preservesSuperviewLayoutMargins	same	SizeClasses.storyboard
+variation	spacing	same	SizeClasses.storyboard
+variation	spacingType	same	SizeClasses.storyboard
 vibrancyEffect	style	same	Effects.storyboard Effects.xib
 view	<accessibilityConfiguration>	same	Order.storyboard Settings.storyboard SpecialTexts.storyboard
 view	<autoresizingMask>	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
@@ -1095,16 +1095,16 @@ view	<directionalLayoutMargins>	same	Settings.storyboard Values.storyboard Value
 view	<frame>	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
 view	<frameInset>	told	Collections.storyboard
 view	<heightClass=compact-widthClass=regular>	same	SizeClasses.storyboard
-view	<heightClass=compact>	told	SizeClasses.storyboard
+view	<heightClass=compact>	same	SizeClasses.storyboard
 view	<heightClass=regular-widthClass=regular>	same	Details.xib SizeClasses.storyboard
-view	<layoutMargins>	other	SizeClasses.storyboard
+view	<layoutMargins>	same	Settings.storyboard SizeClasses.storyboard Values.storyboard Values.xib
 view	<restorationIdentifier>	same	Settings.storyboard
-view	<simulatedDestinationMetrics>	same	Bars.xib
-view	<simulatedStatusBarMetrics>	unsaid	SizeClasses.xib
+view	<simulatedDestinationMetrics>	same	Bars.xib SizeClasses.xib
+view	<simulatedStatusBarMetrics>	same	SizeClasses.xib
 view	<tintColor>	same	Settings.storyboard
-view	<userInterfaceIdiom=mac>	told	Variations.storyboard
-view	<userInterfaceStyle=dark>	told	Variations.storyboard
-view	<widthClass=compact>	told	SizeClasses.storyboard
+view	<userInterfaceIdiom=mac>	same	Variations.storyboard
+view	<userInterfaceStyle=dark>	same	Variations.storyboard
+view	<widthClass=compact>	same	SizeClasses.storyboard
 view	<widthClass=regular>	same	SizeClasses.storyboard SizeClasses.xib
 view	alpha	same	Details.xib
 view	autoresizesSubviews	same	Settings.storyboard Sizes.storyboard SplitView.storyboard

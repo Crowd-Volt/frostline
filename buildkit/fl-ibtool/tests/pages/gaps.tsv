@@ -44,25 +44,13 @@
 16.4	Controls.xib	value	NSString	NS.bytes	1
 16.4	Controls.xib	value	UISwitch	UIBounds	1
 16.4	Controls.xib	value	UISwitch	UICenter	1
-16.4	Details.xib	extra	UIColor	NSRGB	1
-16.4	Details.xib	extra	UIColor	UIBlue	1
-16.4	Details.xib	extra	UIColor	UIBlue-Double	1
-16.4	Details.xib	extra	UIColor	UIGreen	1
-16.4	Details.xib	extra	UIColor	UIGreen-Double	1
-16.4	Details.xib	extra	UIColor	UIRed	1
-16.4	Details.xib	extra	UIColor	UIRed-Double	1
 16.4	Details.xib	extra	UIView	UIContentStretch	1
-16.4	Details.xib	missing	UIColor	NSWhite	1
 16.4	Details.xib	missing	UIColor	UISystemColorName	1
-16.4	Details.xib	missing	UIColor	UIWhite	1
 16.4	Details.xib	missing	UITextView	UITextViewTextKitCodingFlavor	2
 16.4	Details.xib	order	NSObject	UINibKeyValuePairsKey	1
 16.4	Details.xib	order	UITableViewCellContentView	UISubviews	1
-16.4	Details.xib	order	_UITraitStorageList	UITraitStorages	1
 16.4	Details.xib	told			1
-16.4	Details.xib	value	UIColor	NSColorSpace	1
 16.4	Details.xib	value	UIColor	UIBlue-Double	1
-16.4	Details.xib	value	UIColor	UIColorComponentCount	1
 16.4	Details.xib	value	UIColor	UIGreen-Double	1
 16.4	Details.xib	value	UIColor	UIRed-Double	1
 16.4	Details.xib	value	UIView	UIAutoresizingMask	1
@@ -70,9 +58,7 @@
 16.4	Effects.storyboard	extra	UIColor	UISystemColorName	2
 16.4	Effects.storyboard	extra	_UIVisualEffectContentView	UIViewLayoutGuides	1
 16.4	Effects.storyboard	missing	UIColor	UIAlpha-Double	2
-16.4	Effects.storyboard	missing	_UITraitStorageList	UITraitStorages[]	1
 16.4	Effects.storyboard	order	NSObject	UINibConnectionsKey	1
-16.4	Effects.storyboard	order	_UITraitStorageList	UITraitStorages	1
 16.4	Effects.storyboard	told			1
 16.4	Effects.storyboard	value	UIBlurEffect	UIBlurEffectStyle	2
 16.4	Effects.storyboard	value	UIColor	NSWhite	2
@@ -285,21 +271,15 @@
 16.4	OutletOrder.storyboard	order	NSObject	UINibConnectionsKey	2
 16.4	OutletOrder.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 16.4	OutletOrder.storyboard	shared	UIProxyObject		4
-16.4	Pads.storyboard	value	UILabel	UIBounds	1
-16.4	Pads.storyboard	value	UILabel	UICenter	1
-16.4	Pads.storyboard	value	UIView	UIBounds	1
-16.4	Pads.storyboard	value	UIView	UICenter	1
 16.4	Pickers.storyboard	extra	UISegmentedControl	UISubviews	1
 16.4	Pickers.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
-16.4	Pickers.storyboard	missing	NSObject	UINibTraitStorageListsKey[]	1
 16.4	Pickers.storyboard	missing	UIDatePicker	UIMinuteInterval	1
 16.4	Pickers.storyboard	missing	UIDatePicker	UIViewContentHuggingPriority	1
-16.4	Pickers.storyboard	missing	_UITraitStorageList	UITraitStorages[]	1
 16.4	Pickers.storyboard	order	NSObject	UINibConnectionsKey	4
 16.4	Pickers.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 16.4	Pickers.storyboard	order	UISegmentedControl	UISubviews	2
 16.4	Pickers.storyboard	order	UITableView	UISubviews	2
-16.4	Pickers.storyboard	told			3
+16.4	Pickers.storyboard	told			1
 16.4	Pickers.storyboard	value	UIView	UICenter	1
 16.4	Pickers.storyboard	value	_UIImmutablePasteControlConfiguration	UIPasteControlConfigurationCornerStyle	1
 16.4	Pickers.xib	value	_UIImmutablePasteControlConfiguration	UIPasteControlConfigurationCornerStyle	1
@@ -354,112 +334,7 @@
 16.4	Rows.storyboard	order	NSObject	UINibConnectionsKey	1
 16.4	Scrolls.storyboard	missing	NSObject	UINibObjectsKey[]	1
 16.4	Scrolls.storyboard	order	NSObject	UINibConnectionsKey	1
-16.4	SizeClasses.storyboard	class	UILabel		2
-16.4	SizeClasses.storyboard	class	UILayoutGuide		1
-16.4	SizeClasses.storyboard	class	UITableViewCell		1
-16.4	SizeClasses.storyboard	class	UIView		1
-16.4	SizeClasses.storyboard	extra	NSLayoutConstraint	NSConstant	2
-16.4	SizeClasses.storyboard	extra	NSLayoutConstraint	NSConstantV2	2
-16.4	SizeClasses.storyboard	extra	NSLayoutConstraint	NSSymbolicConstant	1
-16.4	SizeClasses.storyboard	extra	NSSet	objects[]	12
-16.4	SizeClasses.storyboard	extra	UIColor	NSRGB	1
-16.4	SizeClasses.storyboard	extra	UIColor	NSWhite	3
-16.4	SizeClasses.storyboard	extra	UIColor	UIAlpha-Double	1
-16.4	SizeClasses.storyboard	extra	UIColor	UIBlue	1
-16.4	SizeClasses.storyboard	extra	UIColor	UIBlue-Double	1
-16.4	SizeClasses.storyboard	extra	UIColor	UIGreen	1
-16.4	SizeClasses.storyboard	extra	UIColor	UIGreen-Double	1
-16.4	SizeClasses.storyboard	extra	UIColor	UIRed	1
-16.4	SizeClasses.storyboard	extra	UIColor	UIRed-Double	3
-16.4	SizeClasses.storyboard	extra	UIColor	UIWhite	3
-16.4	SizeClasses.storyboard	extra	UIProgressView	UIViewContentHuggingPriority	1
-16.4	SizeClasses.storyboard	extra	UIView	UISubviews	1
-16.4	SizeClasses.storyboard	extra	_UITraitStorageList	UITraitStorages[]	2
-16.4	SizeClasses.storyboard	missing	NSLayoutConstraint	NSConstant	2
-16.4	SizeClasses.storyboard	missing	NSLayoutConstraint	NSConstantV2	2
-16.4	SizeClasses.storyboard	missing	NSLayoutConstraint	NSSymbolicConstant	1
-16.4	SizeClasses.storyboard	missing	NSSet	objects[]	18
-16.4	SizeClasses.storyboard	missing	UIActivityIndicatorView	UIDisableUpdateColorOnTraitCollectionChange	1
-16.4	SizeClasses.storyboard	missing	UIButton	UIBackgroundColor	1
-16.4	SizeClasses.storyboard	missing	UIButton	UITintColor	1
-16.4	SizeClasses.storyboard	missing	UIColor	NSRGB	3
-16.4	SizeClasses.storyboard	missing	UIColor	NSWhite	1
-16.4	SizeClasses.storyboard	missing	UIColor	UIAlpha-Double	1
-16.4	SizeClasses.storyboard	missing	UIColor	UIBlue	3
-16.4	SizeClasses.storyboard	missing	UIColor	UIBlue-Double	4
-16.4	SizeClasses.storyboard	missing	UIColor	UIGreen	3
-16.4	SizeClasses.storyboard	missing	UIColor	UIGreen-Double	3
-16.4	SizeClasses.storyboard	missing	UIColor	UIRed	3
-16.4	SizeClasses.storyboard	missing	UIColor	UIRed-Double	1
-16.4	SizeClasses.storyboard	missing	UIColor	UIWhite	1
-16.4	SizeClasses.storyboard	missing	UIImageView	UIHighlightedImage	1
-16.4	SizeClasses.storyboard	missing	UIPageControl	UICurrentPageIndicatorTintColor	1
-16.4	SizeClasses.storyboard	missing	UIPageControl	UIPageIndicatorTintColor	1
-16.4	SizeClasses.storyboard	missing	UIProgressView	UIProgressProgressTintColor	1
-16.4	SizeClasses.storyboard	missing	UIProgressView	UIProgressTrackTintColor	1
-16.4	SizeClasses.storyboard	missing	UISlider	UIMaximumTintColor	1
-16.4	SizeClasses.storyboard	missing	UISlider	UIThumbTintColor	1
-16.4	SizeClasses.storyboard	missing	UISwitch	UISwitchOnTintColor	1
-16.4	SizeClasses.storyboard	missing	UISwitch	UISwitchThumbTintColor	1
-16.4	SizeClasses.storyboard	missing	UITableView	UISectionIndexColor	1
-16.4	SizeClasses.storyboard	missing	UITableView	UISeparatorColor	1
-16.4	SizeClasses.storyboard	missing	UIView	UIBounds	2
-16.4	SizeClasses.storyboard	missing	UIView	UIHidden	4
-16.4	SizeClasses.storyboard	missing	UIView	UISubviews[]	2
-16.4	SizeClasses.storyboard	missing	UIView	UIViewAutolayoutConstraints	1
-16.4	SizeClasses.storyboard	missing	UIView	UIViewAutolayoutConstraints[]	2
-16.4	SizeClasses.storyboard	missing	UIView	UIViewInsetsLayoutMarginsFromSafeArea	1
-16.4	SizeClasses.storyboard	missing	UIView	UIViewLayoutMarginsFollowReadableWidth	1
-16.4	SizeClasses.storyboard	missing	UIView	UIViewPreservesSpecificSuperviewMargins	1
-16.4	SizeClasses.storyboard	missing	UIView	UIViewPreservesSuperviewMargins	1
-16.4	SizeClasses.storyboard	missing	_UIAttributeTraitStorage	UIRecords[]	1
-16.4	SizeClasses.storyboard	missing	_UITraitStorageList	UITraitStorages[]	50
-16.4	SizeClasses.storyboard	order	_UITraitStorageList	UITraitStorages	4
-16.4	SizeClasses.storyboard	shared	NSLayoutConstraint		2
-16.4	SizeClasses.storyboard	shared	UIImageNibPlaceholder		2
-16.4	SizeClasses.storyboard	shared	UIView		2
-16.4	SizeClasses.storyboard	told			21
-16.4	SizeClasses.storyboard	value	NSLayoutConstraint	NSConstant	11
-16.4	SizeClasses.storyboard	value	NSLayoutConstraint	NSConstantV2	11
-16.4	SizeClasses.storyboard	value	NSLayoutConstraint	NSFirstAttribute	2
-16.4	SizeClasses.storyboard	value	NSLayoutConstraint	NSFirstAttributeV2	2
-16.4	SizeClasses.storyboard	value	NSLayoutConstraint	NSSecondAttribute	6
-16.4	SizeClasses.storyboard	value	NSLayoutConstraint	NSSecondAttributeV2	6
-16.4	SizeClasses.storyboard	value	NSNumber	NS.dblval	3
-16.4	SizeClasses.storyboard	value	NSString	NS.bytes	9
-16.4	SizeClasses.storyboard	value	UIActivityIndicatorView	UIColor	1
-16.4	SizeClasses.storyboard	value	UIColor	NSColorSpace	4
-16.4	SizeClasses.storyboard	value	UIColor	NSRGB	5
-16.4	SizeClasses.storyboard	value	UIColor	UIAlpha	2
-16.4	SizeClasses.storyboard	value	UIColor	UIBlue	5
-16.4	SizeClasses.storyboard	value	UIColor	UIBlue-Double	3
-16.4	SizeClasses.storyboard	value	UIColor	UIColorComponentCount	4
-16.4	SizeClasses.storyboard	value	UIColor	UIGreen	5
-16.4	SizeClasses.storyboard	value	UIColor	UIGreen-Double	5
-16.4	SizeClasses.storyboard	value	UIColor	UIRed	5
-16.4	SizeClasses.storyboard	value	UIFont	NSSize	3
-16.4	SizeClasses.storyboard	value	UIFont	UIFontPointSize	3
-16.4	SizeClasses.storyboard	value	UIImageNibPlaceholder	UIImageHeight	1
-16.4	SizeClasses.storyboard	value	UIImageNibPlaceholder	UIImageWidth	1
-16.4	SizeClasses.storyboard	value	UIImageNibPlaceholder	UISystemSymbolResourceName	1
-16.4	SizeClasses.storyboard	value	UIStackView	UIStackViewAlignment	1
-16.4	SizeClasses.storyboard	value	UIStackView	UIStackViewAxis	1
-16.4	SizeClasses.storyboard	value	UIStackView	UIStackViewDistribution	1
-16.4	SizeClasses.storyboard	value	UIStackView	UIStackViewSpacing	1
-16.4	SizeClasses.storyboard	value	UIView	UICenter	2
-16.4	SizeClasses.storyboard	value	UIView	UIViewLayoutMargins	1
-16.4	SizeClasses.storyboard	value	_NSLayoutConstraintConstant	UISymbolicConstant	1
-16.4	SizeClasses.storyboard	value	_UIAttributeTraitStorageRecord	UIValue	1
-16.4	SizeClasses.xib	extra	NSSet	objects[]	1
-16.4	SizeClasses.xib	missing	NSSet	objects[]	1
-16.4	SizeClasses.xib	missing	UIView	UISubviews[]	1
-16.4	SizeClasses.xib	missing	UIView	UIViewAutolayoutConstraints	1
-16.4	SizeClasses.xib	missing	UIView	UIViewAutolayoutConstraints[]	2
 16.4	SizeClasses.xib	order	NSObject	UINibTopLevelObjectsKey	1
-16.4	SizeClasses.xib	order	_UITraitStorageList	UITraitStorages	1
-16.4	SizeClasses.xib	value	NSLayoutConstraint	NSConstant	2
-16.4	SizeClasses.xib	value	NSLayoutConstraint	NSConstantV2	2
-16.4	Sizes.storyboard	extra	UIView	UIBounds	1
 16.4	Sizes.storyboard	extra	UIView	UICenter	1
 16.4	Sizes.storyboard	missing	UIClassSwapper	UINavigationItem	1
 16.4	Sizes.storyboard	missing	UINavigationBar	UIItems	1
@@ -467,20 +342,17 @@
 16.4	Sizes.storyboard	order	UITableView	UISubviews	1
 16.4	Sizes.storyboard	value	UIView	UIAutoresizingMask	1
 16.4	Sizes.storyboard	value	UIView	UIBounds	33
-16.4	Sizes.storyboard	value	UIView	UICenter	37
+16.4	Sizes.storyboard	value	UIView	UICenter	36
 16.4	SpecialTexts.storyboard	class	NSMutableString		2
 16.4	SpecialTexts.storyboard	value	NSString	NS.bytes	8
-16.4	SplitView.storyboard	extra	UIView	UIBounds	1
 16.4	SplitView.storyboard	extra	UIView	UICenter	1
 16.4	SplitView.storyboard	missing	UIClassSwapper	UINavigationItem	1
 16.4	SplitView.storyboard	missing	UINavigationBar	UIItems	1
 16.4	SplitView.storyboard	order	NSObject	UINibConnectionsKey	1
 16.4	SplitView.storyboard	order	UITableView	UISubviews	1
-16.4	SplitView.storyboard	value	UITableView	UIBounds	1
-16.4	SplitView.storyboard	value	UITableView	UICenter	1
 16.4	SplitView.storyboard	value	UIView	UIAutoresizingMask	1
-16.4	SplitView.storyboard	value	UIView	UIBounds	45
-16.4	SplitView.storyboard	value	UIView	UICenter	49
+16.4	SplitView.storyboard	value	UIView	UIBounds	30
+16.4	SplitView.storyboard	value	UIView	UICenter	33
 16.4	TextInputs.storyboard	order	UITableView	UISubviews	1
 16.4	TextInputs.storyboard	told			2
 16.4	Values.storyboard	extra	NSNumber	NS.dblval	1
@@ -497,20 +369,7 @@
 16.4	Values.storyboard	value	UIColor	UIGreen	1
 16.4	Values.storyboard	value	UIColor	UIRed	1
 16.4	Values.storyboard	value	UIColor	UIWhite-Double	1
-16.4	Variations.storyboard	missing	NSSet	objects[]	3
-16.4	Variations.storyboard	missing	_UIAttributeTraitStorage	UIRecords[]	9
-16.4	Variations.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
-16.4	Variations.storyboard	told			12
-16.4	Variations.storyboard	value	NSNumber	NS.dblval	1
-16.4	Variations.storyboard	value	UIFont	NSSize	1
-16.4	Variations.storyboard	value	UIFont	UIFontPointSize	1
-16.4	VariedCells.storyboard	class	UIFont		2
-16.4	VariedCells.storyboard	class	UILabel		1
-16.4	VariedCells.storyboard	extra	NSSet	objects[]	7
-16.4	VariedCells.storyboard	extra	_UITraitStorageList	UITraitStorages[]	1
-16.4	VariedCells.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
-16.4	VariedCells.storyboard	order	_UITraitStorageList	UITraitStorages	5
-16.4	VariedCells.storyboard	value	NSString	NS.bytes	1
+16.4	VariedCells.storyboard	order	_UITraitStorageList	UITraitStorages	3
 17.0	Backgrounds.storyboard	extra	UIImageView	UIViewDoesNotTranslateAutoresizingMaskIntoConstraints	1
 17.0	Backgrounds.storyboard	missing	NSObject	UINibConnectionsKey[]	1
 17.0	Backgrounds.storyboard	missing	NSObject	UINibObjectsKey[]	5
@@ -533,19 +392,7 @@
 17.0	Base.lproj/Bars.storyboard	order	UIClassSwapper	UIStoryboardSegueTemplates	1
 17.0	Base.lproj/Bars.storyboard	shared	UIProxyObject		4
 17.0	Base.lproj/Bars.xib	order	NSObject	UINibConnectionsKey	1
-17.0	Base.lproj/Buttons.storyboard	extra	UIButton	UITintColor	1
-17.0	Base.lproj/Buttons.storyboard	missing	UIColor	UIAlpha-Double	3
-17.0	Base.lproj/Buttons.storyboard	missing	UIColor	UIBlue-Double	1
-17.0	Base.lproj/Buttons.storyboard	missing	UIColor	UIRed-Double	1
 17.0	Base.lproj/Buttons.storyboard	value	NSString	NS.bytes	1
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	NSRGB	4
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIAlpha	4
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIAlpha-Double	1
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIBlue	1
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIBlue-Double	1
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIGreen	1
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIGreen-Double	2
-17.0	Base.lproj/Buttons.storyboard	value	UIColor	UIRed	1
 17.0	Base.lproj/Controllers.storyboard	class	UIClassSwapper		1
 17.0	Base.lproj/Controllers.storyboard	class	UIPageViewController		1
 17.0	Base.lproj/Controllers.storyboard	missing	NSObject	UINibObjectsKey[]	1
@@ -574,9 +421,7 @@
 17.0	Base.lproj/Effects.storyboard	extra	UIColor	UISystemColorName	2
 17.0	Base.lproj/Effects.storyboard	extra	_UIVisualEffectContentView	UIViewLayoutGuides	1
 17.0	Base.lproj/Effects.storyboard	missing	UIColor	UIAlpha-Double	2
-17.0	Base.lproj/Effects.storyboard	missing	_UITraitStorageList	UITraitStorages[]	1
 17.0	Base.lproj/Effects.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	Base.lproj/Effects.storyboard	order	_UITraitStorageList	UITraitStorages	1
 17.0	Base.lproj/Effects.storyboard	told			1
 17.0	Base.lproj/Effects.storyboard	value	UIBlurEffect	UIBlurEffectStyle	2
 17.0	Base.lproj/Effects.storyboard	value	UIColor	NSWhite	2
@@ -650,16 +495,14 @@
 17.0	Base.lproj/Pickers.storyboard	class	NSString		4
 17.0	Base.lproj/Pickers.storyboard	extra	UISegmentedControl	UISubviews	1
 17.0	Base.lproj/Pickers.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
-17.0	Base.lproj/Pickers.storyboard	missing	NSObject	UINibTraitStorageListsKey[]	1
 17.0	Base.lproj/Pickers.storyboard	missing	UIDatePicker	UIMinuteInterval	1
 17.0	Base.lproj/Pickers.storyboard	missing	UIDatePicker	UIViewContentHuggingPriority	1
-17.0	Base.lproj/Pickers.storyboard	missing	_UITraitStorageList	UITraitStorages[]	1
 17.0	Base.lproj/Pickers.storyboard	order	NSObject	UINibConnectionsKey	4
 17.0	Base.lproj/Pickers.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 17.0	Base.lproj/Pickers.storyboard	order	UISegmentedControl	UISegments	1
 17.0	Base.lproj/Pickers.storyboard	order	UISegmentedControl	UISubviews	1
 17.0	Base.lproj/Pickers.storyboard	order	UITableView	UISubviews	2
-17.0	Base.lproj/Pickers.storyboard	told			3
+17.0	Base.lproj/Pickers.storyboard	told			1
 17.0	Base.lproj/Pickers.storyboard	value	NSLocalizableString	NS.bytes	2
 17.0	Base.lproj/Pickers.storyboard	value	NSString	NS.bytes	4
 17.0	Base.lproj/Pickers.storyboard	value	UIView	UICenter	1
@@ -713,19 +556,7 @@
 17.0	Base.lproj/Text.storyboard	missing	NSNumber	NS.dblval	1
 17.0	Base.lproj/TextInputs.storyboard	order	UITableView	UISubviews	1
 17.0	Base.lproj/TextInputs.storyboard	told			2
-17.0	Buttons.storyboard	extra	UIButton	UITintColor	1
-17.0	Buttons.storyboard	missing	UIColor	UIAlpha-Double	3
-17.0	Buttons.storyboard	missing	UIColor	UIBlue-Double	1
-17.0	Buttons.storyboard	missing	UIColor	UIRed-Double	1
 17.0	Buttons.storyboard	value	NSString	NS.bytes	1
-17.0	Buttons.storyboard	value	UIColor	NSRGB	4
-17.0	Buttons.storyboard	value	UIColor	UIAlpha	4
-17.0	Buttons.storyboard	value	UIColor	UIAlpha-Double	1
-17.0	Buttons.storyboard	value	UIColor	UIBlue	1
-17.0	Buttons.storyboard	value	UIColor	UIBlue-Double	1
-17.0	Buttons.storyboard	value	UIColor	UIGreen	1
-17.0	Buttons.storyboard	value	UIColor	UIGreen-Double	2
-17.0	Buttons.storyboard	value	UIColor	UIRed	1
 17.0	CellIdentifiers.storyboard	missing	NSDictionary	'UpstreamPlaceholder-1'	1
 17.0	CellIdentifiers.storyboard	missing	NSObject	UINibObjectsKey[]	1
 17.0	CellIdentifiers.storyboard	missing	NSObject	UINibTopLevelObjectsKey[]	1
@@ -792,7 +623,6 @@
 17.0	Details.xib	missing	UITextView	UITextViewTextKitCodingFlavor	2
 17.0	Details.xib	order	NSObject	UINibKeyValuePairsKey	1
 17.0	Details.xib	order	UITableViewCellContentView	UISubviews	1
-17.0	Details.xib	order	_UITraitStorageList	UITraitStorages	1
 17.0	Details.xib	told			1
 17.0	Details.xib	value	UIColor	UIBlue-Double	1
 17.0	Details.xib	value	UIColor	UIGreen-Double	1
@@ -801,9 +631,7 @@
 17.0	Effects.storyboard	extra	UIColor	UISystemColorName	2
 17.0	Effects.storyboard	extra	_UIVisualEffectContentView	UIViewLayoutGuides	1
 17.0	Effects.storyboard	missing	UIColor	UIAlpha-Double	2
-17.0	Effects.storyboard	missing	_UITraitStorageList	UITraitStorages[]	1
 17.0	Effects.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	Effects.storyboard	order	_UITraitStorageList	UITraitStorages	1
 17.0	Effects.storyboard	told			1
 17.0	Effects.storyboard	value	UIBlurEffect	UIBlurEffectStyle	2
 17.0	Effects.storyboard	value	UIColor	NSWhite	2
@@ -1027,15 +855,13 @@
 17.0	OutletOrder.storyboard	shared	UIProxyObject		4
 17.0	Pickers.storyboard	extra	UISegmentedControl	UISubviews	1
 17.0	Pickers.storyboard	missing	NSDictionary	'NSParagraphStyle'	1
-17.0	Pickers.storyboard	missing	NSObject	UINibTraitStorageListsKey[]	1
 17.0	Pickers.storyboard	missing	UIDatePicker	UIMinuteInterval	1
 17.0	Pickers.storyboard	missing	UIDatePicker	UIViewContentHuggingPriority	1
-17.0	Pickers.storyboard	missing	_UITraitStorageList	UITraitStorages[]	1
 17.0	Pickers.storyboard	order	NSObject	UINibConnectionsKey	4
 17.0	Pickers.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 17.0	Pickers.storyboard	order	UISegmentedControl	UISubviews	2
 17.0	Pickers.storyboard	order	UITableView	UISubviews	2
-17.0	Pickers.storyboard	told			3
+17.0	Pickers.storyboard	told			1
 17.0	Pickers.storyboard	value	UIView	UICenter	1
 17.0	Pickers.storyboard	value	_UIImmutablePasteControlConfiguration	UIPasteControlConfigurationCornerStyle	1
 17.0	Previews.storyboard	class	UIStoryboardPopoverPresentationSegueTemplate		2
@@ -1101,108 +927,7 @@
 17.0	Settings.storyboard	missing	UIClassSwapper	UIViewControllerInteractionActivityTrackingBaseName	1
 17.0	Settings.storyboard	told			1
 17.0	Settings.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
-17.0	SizeClasses.storyboard	class	UILabel		2
-17.0	SizeClasses.storyboard	class	UILayoutGuide		1
-17.0	SizeClasses.storyboard	class	UITableViewCell		1
-17.0	SizeClasses.storyboard	class	UIView		1
-17.0	SizeClasses.storyboard	extra	NSLayoutConstraint	NSConstant	2
-17.0	SizeClasses.storyboard	extra	NSLayoutConstraint	NSConstantV2	2
-17.0	SizeClasses.storyboard	extra	NSLayoutConstraint	NSSymbolicConstant	1
-17.0	SizeClasses.storyboard	extra	NSSet	objects[]	12
-17.0	SizeClasses.storyboard	extra	UIColor	NSRGB	1
-17.0	SizeClasses.storyboard	extra	UIColor	NSWhite	3
-17.0	SizeClasses.storyboard	extra	UIColor	UIAlpha-Double	1
-17.0	SizeClasses.storyboard	extra	UIColor	UIBlue	1
-17.0	SizeClasses.storyboard	extra	UIColor	UIBlue-Double	1
-17.0	SizeClasses.storyboard	extra	UIColor	UIGreen	1
-17.0	SizeClasses.storyboard	extra	UIColor	UIGreen-Double	1
-17.0	SizeClasses.storyboard	extra	UIColor	UIRed	1
-17.0	SizeClasses.storyboard	extra	UIColor	UIRed-Double	3
-17.0	SizeClasses.storyboard	extra	UIColor	UIWhite	3
-17.0	SizeClasses.storyboard	extra	UIProgressView	UIViewContentHuggingPriority	1
-17.0	SizeClasses.storyboard	extra	UIView	UISubviews	1
-17.0	SizeClasses.storyboard	extra	_UITraitStorageList	UITraitStorages[]	2
-17.0	SizeClasses.storyboard	missing	NSLayoutConstraint	NSConstant	2
-17.0	SizeClasses.storyboard	missing	NSLayoutConstraint	NSConstantV2	2
-17.0	SizeClasses.storyboard	missing	NSLayoutConstraint	NSSymbolicConstant	1
-17.0	SizeClasses.storyboard	missing	NSSet	objects[]	18
-17.0	SizeClasses.storyboard	missing	UIActivityIndicatorView	UIDisableUpdateColorOnTraitCollectionChange	1
-17.0	SizeClasses.storyboard	missing	UIButton	UIBackgroundColor	1
-17.0	SizeClasses.storyboard	missing	UIButton	UITintColor	1
-17.0	SizeClasses.storyboard	missing	UIColor	NSRGB	3
-17.0	SizeClasses.storyboard	missing	UIColor	NSWhite	1
-17.0	SizeClasses.storyboard	missing	UIColor	UIAlpha-Double	1
-17.0	SizeClasses.storyboard	missing	UIColor	UIBlue	3
-17.0	SizeClasses.storyboard	missing	UIColor	UIBlue-Double	4
-17.0	SizeClasses.storyboard	missing	UIColor	UIGreen	3
-17.0	SizeClasses.storyboard	missing	UIColor	UIGreen-Double	3
-17.0	SizeClasses.storyboard	missing	UIColor	UIRed	3
-17.0	SizeClasses.storyboard	missing	UIColor	UIRed-Double	1
-17.0	SizeClasses.storyboard	missing	UIColor	UIWhite	1
-17.0	SizeClasses.storyboard	missing	UIImageView	UIHighlightedImage	1
-17.0	SizeClasses.storyboard	missing	UIPageControl	UICurrentPageIndicatorTintColor	1
-17.0	SizeClasses.storyboard	missing	UIPageControl	UIPageIndicatorTintColor	1
-17.0	SizeClasses.storyboard	missing	UIProgressView	UIProgressProgressTintColor	1
-17.0	SizeClasses.storyboard	missing	UIProgressView	UIProgressTrackTintColor	1
-17.0	SizeClasses.storyboard	missing	UISlider	UIMaximumTintColor	1
-17.0	SizeClasses.storyboard	missing	UISlider	UIThumbTintColor	1
-17.0	SizeClasses.storyboard	missing	UISwitch	UISwitchOnTintColor	1
-17.0	SizeClasses.storyboard	missing	UISwitch	UISwitchThumbTintColor	1
-17.0	SizeClasses.storyboard	missing	UITableView	UISectionIndexColor	1
-17.0	SizeClasses.storyboard	missing	UITableView	UISeparatorColor	1
-17.0	SizeClasses.storyboard	missing	UIView	UIBounds	2
-17.0	SizeClasses.storyboard	missing	UIView	UIHidden	4
-17.0	SizeClasses.storyboard	missing	UIView	UISubviews[]	2
-17.0	SizeClasses.storyboard	missing	UIView	UIViewAutolayoutConstraints	1
-17.0	SizeClasses.storyboard	missing	UIView	UIViewAutolayoutConstraints[]	2
-17.0	SizeClasses.storyboard	missing	UIView	UIViewInsetsLayoutMarginsFromSafeArea	1
-17.0	SizeClasses.storyboard	missing	UIView	UIViewLayoutMarginsFollowReadableWidth	1
-17.0	SizeClasses.storyboard	missing	UIView	UIViewPreservesSpecificSuperviewMargins	1
-17.0	SizeClasses.storyboard	missing	UIView	UIViewPreservesSuperviewMargins	1
-17.0	SizeClasses.storyboard	missing	_UIAttributeTraitStorage	UIRecords[]	1
-17.0	SizeClasses.storyboard	missing	_UITraitStorageList	UITraitStorages[]	50
-17.0	SizeClasses.storyboard	order	_UITraitStorageList	UITraitStorages	4
-17.0	SizeClasses.storyboard	shared	NSLayoutConstraint		2
-17.0	SizeClasses.storyboard	shared	UIImageNibPlaceholder		2
-17.0	SizeClasses.storyboard	shared	UIView		2
-17.0	SizeClasses.storyboard	told			21
-17.0	SizeClasses.storyboard	value	NSLayoutConstraint	NSConstant	11
-17.0	SizeClasses.storyboard	value	NSLayoutConstraint	NSConstantV2	11
-17.0	SizeClasses.storyboard	value	NSLayoutConstraint	NSFirstAttribute	2
-17.0	SizeClasses.storyboard	value	NSLayoutConstraint	NSFirstAttributeV2	2
-17.0	SizeClasses.storyboard	value	NSLayoutConstraint	NSSecondAttribute	6
-17.0	SizeClasses.storyboard	value	NSLayoutConstraint	NSSecondAttributeV2	6
-17.0	SizeClasses.storyboard	value	NSNumber	NS.dblval	3
-17.0	SizeClasses.storyboard	value	NSString	NS.bytes	9
-17.0	SizeClasses.storyboard	value	UIActivityIndicatorView	UIColor	1
-17.0	SizeClasses.storyboard	value	UIColor	NSColorSpace	4
-17.0	SizeClasses.storyboard	value	UIColor	NSRGB	5
-17.0	SizeClasses.storyboard	value	UIColor	UIAlpha	2
-17.0	SizeClasses.storyboard	value	UIColor	UIBlue	5
-17.0	SizeClasses.storyboard	value	UIColor	UIBlue-Double	3
-17.0	SizeClasses.storyboard	value	UIColor	UIColorComponentCount	4
-17.0	SizeClasses.storyboard	value	UIColor	UIGreen	5
-17.0	SizeClasses.storyboard	value	UIColor	UIGreen-Double	5
-17.0	SizeClasses.storyboard	value	UIColor	UIRed	5
-17.0	SizeClasses.storyboard	value	UIFont	NSSize	3
-17.0	SizeClasses.storyboard	value	UIFont	UIFontPointSize	3
-17.0	SizeClasses.storyboard	value	UIImageNibPlaceholder	UIImageHeight	1
-17.0	SizeClasses.storyboard	value	UIImageNibPlaceholder	UIImageWidth	1
-17.0	SizeClasses.storyboard	value	UIImageNibPlaceholder	UISystemSymbolResourceName	1
-17.0	SizeClasses.storyboard	value	UIStackView	UIStackViewAlignment	1
-17.0	SizeClasses.storyboard	value	UIStackView	UIStackViewAxis	1
-17.0	SizeClasses.storyboard	value	UIStackView	UIStackViewDistribution	1
-17.0	SizeClasses.storyboard	value	UIStackView	UIStackViewSpacing	1
-17.0	SizeClasses.storyboard	value	UIView	UICenter	2
-17.0	SizeClasses.storyboard	value	UIView	UIViewLayoutMargins	1
-17.0	SizeClasses.storyboard	value	_NSLayoutConstraintConstant	UISymbolicConstant	1
-17.0	SizeClasses.storyboard	value	_UIAttributeTraitStorageRecord	UIValue	1
-17.0	SizeClasses.xib	extra	NSSet	objects[]	1
-17.0	SizeClasses.xib	extra	_UITraitStorageList	UITraitStorages[]	2
-17.0	SizeClasses.xib	missing	NSSet	objects[]	1
 17.0	SizeClasses.xib	order	NSObject	UINibTopLevelObjectsKey	1
-17.0	SizeClasses.xib	order	_UITraitStorageList	UITraitStorages	1
-17.0	Sizes.storyboard	extra	UIView	UIBounds	1
 17.0	Sizes.storyboard	extra	UIView	UICenter	1
 17.0	Sizes.storyboard	missing	UIClassSwapper	UINavigationItem	1
 17.0	Sizes.storyboard	missing	UINavigationBar	UIItems	1
@@ -1210,20 +935,17 @@
 17.0	Sizes.storyboard	order	UITableView	UISubviews	1
 17.0	Sizes.storyboard	value	UIView	UIAutoresizingMask	1
 17.0	Sizes.storyboard	value	UIView	UIBounds	6
-17.0	Sizes.storyboard	value	UIView	UICenter	7
+17.0	Sizes.storyboard	value	UIView	UICenter	6
 17.0	SpecialTexts.storyboard	class	NSMutableString		2
 17.0	SpecialTexts.storyboard	value	NSString	NS.bytes	8
-17.0	SplitView.storyboard	extra	UIView	UIBounds	1
 17.0	SplitView.storyboard	extra	UIView	UICenter	1
 17.0	SplitView.storyboard	missing	UIClassSwapper	UINavigationItem	1
 17.0	SplitView.storyboard	missing	UINavigationBar	UIItems	1
 17.0	SplitView.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	SplitView.storyboard	order	UITableView	UISubviews	1
-17.0	SplitView.storyboard	value	UITableView	UIBounds	1
-17.0	SplitView.storyboard	value	UITableView	UICenter	1
 17.0	SplitView.storyboard	value	UIView	UIAutoresizingMask	1
-17.0	SplitView.storyboard	value	UIView	UIBounds	44
-17.0	SplitView.storyboard	value	UIView	UICenter	48
+17.0	SplitView.storyboard	value	UIView	UIBounds	30
+17.0	SplitView.storyboard	value	UIView	UICenter	33
 17.0	Stacks.storyboard	missing	NSObject	UINibObjectsKey[]	1
 17.0	Stacks.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Stacks.storyboard	value	UIStackView	UIAutoresizingMask	1
@@ -1293,20 +1015,7 @@
 17.0	Values.xib	value	UIColor	UIGreen-Double	1
 17.0	Values.xib	value	UIColor	UIRed	1
 17.0	Values.xib	value	UIColor	UIRed-Double	1
-17.0	Variations.storyboard	missing	NSSet	objects[]	3
-17.0	Variations.storyboard	missing	_UIAttributeTraitStorage	UIRecords[]	9
-17.0	Variations.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
-17.0	Variations.storyboard	told			12
-17.0	Variations.storyboard	value	NSNumber	NS.dblval	1
-17.0	Variations.storyboard	value	UIFont	NSSize	1
-17.0	Variations.storyboard	value	UIFont	UIFontPointSize	1
-17.0	VariedCells.storyboard	class	UIFont		2
-17.0	VariedCells.storyboard	class	UILabel		1
-17.0	VariedCells.storyboard	extra	NSSet	objects[]	7
-17.0	VariedCells.storyboard	extra	_UITraitStorageList	UITraitStorages[]	1
-17.0	VariedCells.storyboard	missing	_UITraitStorageList	UITraitStorages[]	4
-17.0	VariedCells.storyboard	order	_UITraitStorageList	UITraitStorages	5
-17.0	VariedCells.storyboard	value	NSString	NS.bytes	1
+17.0	VariedCells.storyboard	order	_UITraitStorageList	UITraitStorages	3
 17.0	Versions-old.storyboard	missing	NSMutableDictionary	NSNumber(NS.intval=0)	1
 17.0	Versions-old.storyboard	value	NSString	NS.bytes	1
 17.0	Versions-old.storyboard	value	UISwitch	UIBounds	1
