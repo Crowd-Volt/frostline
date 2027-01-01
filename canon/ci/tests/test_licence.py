@@ -34,6 +34,8 @@ OTHER_LICENCE_DIRS = {
     'buildkit/fl-ibtool/': {'MIT'},
     'buildkit/swb/text_names.py': {'MIT'},
     'buildkit/macros/Sources/SwiftDataMacros/Checks.swift': {'MIT'},
+    'buildkit/macros/Sources/AppIntentsMacros/EntityProperty.swift': {'MIT'},
+    'buildkit/macros/Sources/AppIntentsMacros/UnionValue.swift': {'MIT'},
     'buildkit/swb/kotlin/flb.init.gradle': {'MIT'},
     'buildkit/metal/more_functions.h': {'0BSD'},
 }

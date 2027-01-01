@@ -33,6 +33,13 @@ extension MacroExpansionContext {
     public func say(_ node: some SyntaxProtocol, _ message: String, _ severity: DiagnosticSeverity = .error) {
         diagnose(Diagnostic(node: node, message: FLDiagnostic(message, id: "said", severity: severity)))
     }
+
+    /// What `work` makes. An `FLMacroError` in it is told at `node`, and not at the macro.
+    public func telling<Made>(at node: some SyntaxProtocol, _ work: () throws -> Made) throws -> Made {
+        do { return try work() } catch let wrong as FLMacroError {
+            throw DiagnosticsError(diagnostics: [Diagnostic(node: node, message: FLDiagnostic(wrong.description, id: "said"))])
+        }
+    }
 }
 
 extension AttributeListSyntax {

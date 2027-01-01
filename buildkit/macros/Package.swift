@@ -25,6 +25,7 @@ let package = Package(
             .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
             .product(name: "SwiftDiagnostics", package: "swift-syntax"),
         ]),
+        .executableTarget(name: "AppIntentsMacros", dependencies: syntax),
         .executableTarget(name: "PreviewsMacros", dependencies: syntax),
         // swift-foundation's macros in their Darwin configuration (see Sources/FoundationMacros/Plugin.swift).
         .executableTarget(name: "FoundationMacros", dependencies: syntax, exclude: ["LICENSE.txt"],

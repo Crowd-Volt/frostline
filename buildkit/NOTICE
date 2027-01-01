@@ -145,6 +145,13 @@ swb/asset_symbols.py
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+macros/Sources/AppIntentsMacros/EntityProperty.swift, macros/Sources/AppIntentsMacros/UnionValue.swift
+    which forms of @ComputedProperty, @DeferredProperty and @UnionValue Xcode refuses and its words, how it names a resolver and which systems it names,
+    after crates/paron/src/swift/macros/AppIntentsMacros.swift of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0, changed
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/crates/app-intents
     crates/paron/src/app_intents.rs and crates/paron/src/app_intents/ of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, without the tests. Each file says at its head where it is from and what is changed in it
