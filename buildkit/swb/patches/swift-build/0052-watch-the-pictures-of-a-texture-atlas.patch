@@ -1,0 +1,14 @@
+swift-build: a texture atlas is made again when a picture in its folder changes, as an asset catalog is. Without this only a new, gone or replaced file counts.
+
+diff --git a/Sources/SWBApplePlatform/Specs/GenerateTextureAtlas.xcspec b/Sources/SWBApplePlatform/Specs/GenerateTextureAtlas.xcspec
+index 534b7bb..e2a34d1 100644
+--- a/Sources/SWBApplePlatform/Specs/GenerateTextureAtlas.xcspec
++++ b/Sources/SWBApplePlatform/Specs/GenerateTextureAtlas.xcspec
+@@ -24,6 +24,7 @@
+         ExecDescription = "Generate texture atlas file $(InputFileName)";
+         ProgressDescription = "Generating $(CommandProgressByType) texture atlas files";
+         SynthesizeBuildRule = YES;
++        DeeplyStatInputDirectories = YES;
+         IsGlobalDomainInUI = YES;
+         InputFileTypes = (
+             "folder.skatlas",

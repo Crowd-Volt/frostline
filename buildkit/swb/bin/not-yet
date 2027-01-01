@@ -4,7 +4,7 @@
 name=$(basename "$0")
 case "$name" in
   compileSceneKitShaders) what="SceneKit shader caches (.scncache)";;
-  TextureAtlas|TextureConverter) what="texture atlases";;
+  TextureConverter) what="compressed textures";;
   *) what="$name";;
 esac
 echo "error: $what cannot be built on Linux with this version of flb" >&2

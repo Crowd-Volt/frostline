@@ -1,0 +1,277 @@
+accord: texture atlases of SpriteKit.
+
+`accord texture-atlas X.atlas OUT` makes OUT/X.atlasc, which is what Xcode's TextureAtlas is for.
+
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -18,6 +18,7 @@ pub mod pdf_raster;
+ pub mod svg_raster;
+ pub mod symbols;
+ pub mod symbolset;
++pub mod texture_atlas;
+ pub mod xcode;
+ 
+ pub mod stickers;
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,4 +1,4 @@
+-use accord::{car_read, catalog, compiler, symbols, xcode::XcodeVersion};
++use accord::{car_read, catalog, compiler, symbols, texture_atlas, xcode::XcodeVersion};
+ use clap::Parser;
+ use std::path::{Path, PathBuf};
+ use std::process::ExitCode;
+@@ -139,6 +139,20 @@ enum Command {
+     Diff { want: PathBuf, got: PathBuf },
+     /// Write every decodable image rendition as PNG into `out`
+     Extract { car: PathBuf, out: PathBuf },
++    /// Compile a folder .atlas for SpriteKit into `out`, as Xcode's TextureAtlas does
++    TextureAtlas {
++        atlas: PathBuf,
++        out: PathBuf,
++        /// 1: large pictures of at most 2048 pixels a side, 2: 4096
++        #[arg(short = 's')]
++        size: Option<String>,
++        /// 2 to 5: formats with fewer colours or compressed ones, which are not made here
++        #[arg(short = 'f')]
++        format: Option<String>,
++        /// No warnings
++        #[arg(short = 'g')]
++        quiet: bool,
++    },
+ }
+ 
+ fn main() -> ExitCode {
+@@ -148,6 +162,9 @@ fn main() -> ExitCode {
+         Some(Command::Inspect { car, json }) => return inspect(car, *json),
+         Some(Command::Diff { want, got }) => return diff(want, got),
+         Some(Command::Extract { car, out }) => return extract(car, out),
++        Some(Command::TextureAtlas { atlas, out, size, format, quiet }) => {
++            return texture_atlas(atlas, out, size.as_deref(), format.as_deref(), *quiet)
++        }
+         None => {}
+     }
+ 
+@@ -426,6 +443,25 @@ fn extract(path: &Path, out: &Path) -> ExitCode {
+     ExitCode::SUCCESS
+ }
+ 
++/// The build system gives an option and its value as one word, `-s 2`, so the value can begin with a space.
++fn texture_atlas(atlas: &Path, out: &Path, size: Option<&str>, format: Option<&str>, quiet: bool) -> ExitCode {
++    let longest = if size.map(str::trim) == Some("2") { 4096 } else { 2048 };
++    let fewer = format.is_some_and(|format| format.trim() != "1");
++    match texture_atlas::compile(atlas, out, longest) {
++        Ok(told) => {
++            let other = fewer.then(|| "TEXTURE_ATLAS_FORMAT: the large pictures are PNG files with all colours, other formats are not made here".to_string());
++            for line in told.into_iter().chain(other).filter(|_| !quiet) {
++                eprintln!("{}: warning: {line}", atlas.display());
++            }
++            ExitCode::SUCCESS
++        }
++        Err(e) => {
++            eprintln!("{}: error: {e:#}", atlas.display());
++            ExitCode::from(1)
++        }
++    }
++}
++
+ fn inspect(path: &Path, json: bool) -> ExitCode {
+     let car = match read_car(path) {
+         Ok(car) => car,
+diff --git a/src/texture_atlas.rs b/src/texture_atlas.rs
+new file mode 100644
+--- /dev/null
++++ b/src/texture_atlas.rs
+@@ -0,0 +1,191 @@
++//! Texture atlases of SpriteKit: a folder `Coins.atlas` of pictures becomes `Coins.atlasc`, a few large pictures and a list with the place of each small one.
++//!
++//! The list and the names are as Xcode's `TextureAtlas` writes them. Where a picture lies in the large one is that tool's own choice, and here another: an app
++//! reads the place from the list.
++
++use anyhow::{bail, Context, Result};
++use image::{Rgba, RgbaImage};
++use plist::{Dictionary, Value};
++use std::collections::{BTreeMap, HashSet};
++use std::path::{Path, PathBuf};
++
++/// The ends of names that have large pictures of their own, for a scale and a kind of device. The last one that fits counts.
++const ENDS: [&str; 7] = ["@2x", "@3x", "~ipad", "~iphone", "@2x~ipad", "@2x~iphone", "@3x~iphone"];
++/// Empty lines around each picture, so that none shows a part of the next one when it is drawn larger.
++const GAP: u32 = 2;
++
++struct Sprite {
++    name: String,
++    image: RgbaImage,
++    /// Left, top, width and height of the part that is not empty.
++    shown: [u32; 4],
++}
++
++/// Writes the atlas of the folder `source` into `into`, with large pictures of at most `longest` pixels a side. Returns what a person should know.
++pub fn compile(source: &Path, into: &Path, longest: u32) -> Result<Vec<String>> {
++    let atlas = encoded(&source.file_stem().unwrap_or_default().to_string_lossy());
++    let mut told = Vec::new();
++    let mut seen = HashSet::new();
++    let mut groups: BTreeMap<&str, Vec<Sprite>> = BTreeMap::new();
++    for path in files(source)? {
++        let label = path.strip_prefix(source).unwrap_or(&path).display().to_string();
++        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
++        let lower = name.to_lowercase();
++        let Some(stem) = lower.strip_suffix(".png").or_else(|| lower.strip_suffix(".jpg")) else {
++            told.push(format!("{label} is not in the atlas: only .png and .jpg files are, as in Xcode"));
++            continue;
++        };
++        if !seen.insert(stem.to_string()) {
++            told.push(format!("{label}: another picture of the atlas has this name, and an app finds only one of them"));
++        }
++        let image = crate::color::open(&path).with_context(|| label.clone())?.image.to_rgba8();
++        let shown = shown(&image);
++        if shown[2].max(shown[3]) > longest {
++            bail!("{label} is {} x {} pixels without its empty edges, and a picture of an atlas has at most {longest} (TEXTURE_ATLAS_MAXIMUM_SIZE)", shown[2], shown[3]);
++        }
++        let end = ENDS.into_iter().rfind(|end| stem.ends_with(end)).unwrap_or("");
++        groups.entry(end).or_default().push(Sprite { name: encoded(&name).replace(';', "%3B"), image, shown });
++    }
++
++    let folder = into.join(format!("{atlas}.atlasc"));
++    if folder.exists() {
++        std::fs::remove_dir_all(&folder)?; // it can have more pictures from the last time
++    }
++    std::fs::create_dir_all(&folder)?;
++    let mut list = Vec::new();
++    for (end, sprites) in &groups {
++        for (size, places) in pages(sprites, longest) {
++            let mut large = RgbaImage::new(size[0], size[1]);
++            let mut small = Vec::new();
++            for (index, at) in places {
++                draw(&sprites[index], at, &mut large);
++                small.push(entry(&sprites[index], at));
++            }
++            // Xcode begins at 1 again for each end. iOS then takes Coins.1@2x.png for Coins.1.png, and a picture that is only in the latter shows a part of another one.
++            let path = format!("{atlas}.{}{end}.png", list.len() + 1);
++            large.save(folder.join(&path))?;
++            list.push(dictionary([("path", path.into()), ("size", pair(size).into()), ("subimages", Value::Array(small))]));
++        }
++    }
++    let list = dictionary([("format", "APPL".into()), ("images", Value::Array(list)), ("version", Value::Integer(1.into()))]);
++    list.to_file_xml(folder.join(format!("{atlas}.plist")))?;
++    Ok(told)
++}
++
++/// The files of a folder and of those in it, without hidden ones.
++fn files(folder: &Path) -> Result<Vec<PathBuf>> {
++    let mut found = Vec::new();
++    for entry in std::fs::read_dir(folder).with_context(|| folder.display().to_string())? {
++        let entry = entry?;
++        if entry.file_name().to_string_lossy().starts_with('.') {
++            continue;
++        }
++        let path = entry.path();
++        if path.is_dir() {
++            found.extend(files(&path)?);
++        } else {
++            found.push(path);
++        }
++    }
++    found.sort();
++    Ok(found)
++}
++
++/// The part that is not empty. A picture that shows nothing keeps one pixel.
++fn shown(image: &RgbaImage) -> [u32; 4] {
++    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
++    for (x, y, _) in image.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 0) {
++        (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
++    }
++    if left == u32::MAX {
++        return [0, 0, 1, 1];
++    }
++    [left, top, right - left + 1, bottom - top + 1]
++}
++
++/// The large pictures: their size, and which sprite is where. In rows, the highest first, about as wide as high.
++fn pages(sprites: &[Sprite], longest: u32) -> Vec<([u32; 2], Vec<(usize, [u32; 2])>)> {
++    // One that is nearly as long as the limit leaves no room for the empty lines at the edges.
++    let edge = if sprites.iter().all(|one| one.shown[2].max(one.shown[3]) + 2 * GAP <= longest) { GAP } else { 0 };
++    let mut order: Vec<usize> = (0..sprites.len()).collect();
++    order.sort_by_key(|&index| (std::cmp::Reverse((sprites[index].shown[3], sprites[index].shown[2])), index));
++    let area: u64 = sprites.iter().map(|one| u64::from(one.shown[2] + GAP) * u64::from(one.shown[3] + GAP)).sum();
++    let wide = ((area as f64).sqrt() as u32 + 2 * GAP).min(longest);
++    let mut out: Vec<([u32; 2], Vec<(usize, [u32; 2])>)> = vec![Default::default()];
++    let (mut x, mut y, mut below) = (edge, edge, edge);
++    for index in order {
++        let [_, _, width, height] = sprites[index].shown;
++        if x > edge && x + width + edge > wide {
++            (x, y) = (edge, below);
++        }
++        if y > edge && y + height + edge > longest {
++            out.push(Default::default());
++            (x, y, below) = (edge, edge, edge);
++        }
++        let (size, places) = out.last_mut().unwrap();
++        places.push((index, [x, y]));
++        *size = [size[0].max(x + width + edge), size[1].max(y + height + edge)];
++        (x, below) = (x + width + GAP, below.max(y + height + GAP));
++    }
++    out.iter_mut().for_each(|(_, places)| places.sort_unstable());
++    out
++}
++
++/// Draws a sprite at `at`. One without empty edges gets its outer lines once more around it, so that two of them side by side have no gap when they are drawn larger.
++fn draw(sprite: &Sprite, [left, top]: [u32; 2], large: &mut RgbaImage) {
++    let [x, y, width, height] = sprite.shown;
++    let more = i64::from(sprite.image.dimensions() == (width, height));
++    for row in -more..i64::from(height) + more {
++        for column in -more..i64::from(width) + more {
++            let (to_x, to_y) = (i64::from(left) + column, i64::from(top) + row);
++            if to_x < 0 || to_y < 0 || to_x >= i64::from(large.width()) || to_y >= i64::from(large.height()) {
++                continue;
++            }
++            let from = (x + column.clamp(0, i64::from(width) - 1) as u32, y + row.clamp(0, i64::from(height) - 1) as u32);
++            large.put_pixel(to_x as u32, to_y as u32, stored(*sprite.image.get_pixel(from.0, from.1)));
++        }
++    }
++}
++
++/// A colour as Xcode leaves it: multiplied by its alpha and divided again.
++fn stored(Rgba([red, green, blue, alpha]): Rgba<u8>) -> Rgba<u8> {
++    if alpha == 0 {
++        return Rgba([0; 4]);
++    }
++    let there_and_back = |value: u8| {
++        let (value, alpha) = (u32::from(value), u32::from(alpha));
++        let multiplied = (value * alpha + 127) / 255;
++        ((multiplied * 255 + alpha / 2) / alpha).min(255) as u8
++    };
++    Rgba([there_and_back(red), there_and_back(green), there_and_back(blue), alpha])
++}
++
++/// What the list says of a sprite: the empty edges to the left and below, its whole size, and its place.
++fn entry(sprite: &Sprite, at: [u32; 2]) -> Value {
++    let ([left, top, width, height], image) = (sprite.shown, &sprite.image);
++    let opaque = (top..top + height).all(|y| (left..left + width).all(|x| image.get_pixel(x, y)[3] == 255));
++    dictionary([
++        ("aliases", Value::Array(Vec::new())),
++        ("isFullyOpaque", opaque.into()),
++        ("name", sprite.name.clone().into()),
++        ("spriteOffset", pair([left, image.height() - top - height]).into()),
++        ("spriteSourceSize", pair([image.width(), image.height()]).into()),
++        ("textureRect", format!("{{{}, {}}}", pair(at), pair([width, height])).into()),
++        ("textureRotated", false.into()),
++    ])
++}
++
++fn dictionary<const N: usize>(entries: [(&str, Value); N]) -> Value {
++    Value::Dictionary(entries.into_iter().map(|(key, value)| (key.to_string(), value)).collect::<Dictionary>())
++}
++
++fn pair([a, b]: [u32; 2]) -> String {
++    format!("{{{a}, {b}}}")
++}
++
++/// A name as it stands in a URL, which is how `TextureAtlas` writes it.
++fn encoded(name: &str) -> String {
++    name.bytes()
++        .map(|byte| if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") })
++        .collect()
++}

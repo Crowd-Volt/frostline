@@ -1,5 +1,4 @@
 # Programs that are called by more than one name: the other name, and the program beside it. setup.sh makes the links in the kit.
-swb/bin/TextureAtlas not-yet
 swb/bin/TextureConverter not-yet
 swb/bin/appintentsmetadataprocessor ../appintents/processor.py
 swb/bin/appintentsnltrainingprocessor ../appintents/processor.py
