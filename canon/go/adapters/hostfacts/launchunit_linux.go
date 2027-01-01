@@ -227,9 +227,12 @@ func kill(ctx context.Context, group string, within time.Duration) error {
 	return err
 }
 
+const lookAgain = 250 * time.Millisecond
+
 // waitEmpty returns once cgroup.events says `populated 0` (the kernel raises POLLPRI on the file when that changes), after
 // within, or when ctx ends; it reports whether the cgroup is empty (frostline_unit.wait_empty). A cgroup removed while it is
-// watched is empty.
+// watched is empty. The event is late when another came just before it, and lost when systemd removes the cgroup meanwhile: the file
+// is read again every lookAgain all the same.
 func waitEmpty(ctx context.Context, group string, within time.Duration) (bool, error) {
 	fd, err := unix.Open(filepath.Join(group, "cgroup.events"), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -250,7 +253,7 @@ func waitEmpty(ctx context.Context, group string, within time.Duration) (bool, e
 		if left <= 0 {
 			return false, nil
 		}
-		if _, err := waitFD(ctx, fd, unix.POLLPRI, left); err != nil {
+		if _, err := waitFD(ctx, fd, unix.POLLPRI, min(left, lookAgain)); err != nil {
 			return false, err
 		}
 	}

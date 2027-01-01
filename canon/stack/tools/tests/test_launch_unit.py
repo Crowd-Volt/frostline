@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -60,6 +61,20 @@ class WaitEmpty(unittest.TestCase):
             events.write_text("populated 1\nfrozen 0\n")
             self.assertFalse(FUN.wait_empty(Path(d), 0.2))
         self.assertTrue(FUN.wait_empty(Path(d), 0.2), "a removed cgroup holds nothing")
+
+    def test_an_event_that_never_comes_is_not_waited_for(self) -> None:
+        """a cgroup that is removed right after its last process ended loses the event, and `down` took 60 s"""
+        with tempfile.TemporaryDirectory() as d:
+            events = Path(d, "cgroup.events")  # a plain file: it never raises POLLPRI
+            events.write_text("populated 1\nfrozen 0\n")
+            emptied = threading.Timer(
+                0.1, events.write_text, ("populated 0\nfrozen 0\n",)
+            )
+            emptied.start()
+            began = time.monotonic()
+            self.assertTrue(FUN.wait_empty(Path(d), 10))
+            self.assertLess(time.monotonic() - began, 5)
+            emptied.join()
 
 
 class HelperScopes(unittest.TestCase):

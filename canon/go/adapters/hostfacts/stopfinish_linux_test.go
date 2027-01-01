@@ -857,6 +857,23 @@ func TestTheUnitWaitIsTheCgroupsEvent(t *testing.T) {
 	}
 }
 
+// A cgroup that is removed right after its last process ended loses its event: a plain file, which never raises one, stands for it.
+// The wait ran to its bound, 60 s of a down.
+func TestTheUnitWaitOutlivesALostEvent(t *testing.T) {
+	dir := t.TempDir()
+	events := filepath.Join(dir, "cgroup.events")
+	mustWrite(t, events, "populated 1\nfrozen 0\n")
+	emptied := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() { emptied <- os.WriteFile(events, []byte("populated 0\nfrozen 0\n"), 0o600) })
+	start := time.Now()
+	if empty, err := waitEmpty(t.Context(), dir, 10*time.Second); err != nil || !empty || time.Since(start) > 5*time.Second {
+		t.Fatalf("empty %v %v after %v", empty, err, time.Since(start))
+	}
+	if err := <-emptied; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A run file the teardown reads that is a FIFO (a device can write in its run) is refused at once: the core is never held in an
 // open or a read it cannot cancel.
 func TestARunFileThatIsAFIFOIsRefusedNotWaitedOn(t *testing.T) {
