@@ -30,6 +30,7 @@ import (
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/lookcall"
+	"frostline/cli/newer"
 	"frostline/cli/recordanalyze"
 	"frostline/cli/refusal"
 	"frostline/cli/remote"
@@ -561,6 +562,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			return app.refuse(verb, parsed.JSON, render.ClientPublication, "the service returned no screenshot artifact", nextstep.Frostline("status"), 125)
 		}
 		shot.write(app, reply.Code, parsed.JSON)
+	}
+	if verb == "up" && reply.Code == 0 && app.remote == nil && !dispatchOnly {
+		newer.Say(app.stderr, local.StateDir(), configuredKit())
 	}
 	return reply.Code
 }

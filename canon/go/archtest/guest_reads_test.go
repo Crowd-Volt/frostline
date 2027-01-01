@@ -428,6 +428,7 @@ func commandReadHelper(file, function string) bool {
 		"cli/callerio/output_sync.go:syncOutput",                     // host: the folders above the caller's own output directory, to sync them
 		"cli/callerio/transfer.go:installedState",                    // host: reads installed host configuration
 		"cmd/frostline/extension_linux.go:openExtension",             // host: opens the caller's extension file without following links
+		"cli/newer/newer.go:readHostFile",                            // host: the account's note of the newest release, and the installed kit's record
 		"cli/local/namespace.go:ReadKitFile",                         // host: reads fixed metadata names in the installed kit
 		"cmd/frostline/routes.go:configuredKit",                      // host: reads installed host configuration
 		"cmd/frostline/routes.go:serviceUser",                        // host: reads installed host configuration

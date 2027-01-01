@@ -4,6 +4,8 @@ Move to the newest release in one command, and roll back if it's worse.
 
 **To move to the newest release**, run `frostline down --all` in each account that uses Frostline, then `frostline update`. It says which version comes and how much it downloads, and asks once. Off a terminal (an agent, a script) it changes nothing without `--yes`: the kit is the whole machine's, so a person decides it. Then it checks the release against the release key that the kit you run carries, and upgrades in place; `frostline update --rollback` goes back. On the newest release already, it says so and changes nothing. An update while a device is still up is refused before the download and names the device.
 A kit that is no release (your own build) and one newer than the newest release stay as they are.
+**Nothing updates by itself.** Once a day the clean-up job asks GitHub which release is the newest, and the next `frostline up` says so in one
+line, once a day, when it is newer than this machine's. The word `off` in `/etc/frostline/update-look` turns the look off.
 Up to 0.3.0, `frostline update` asks for `--from`: run the install line again there (`curl -fsSL https://frostline.sh | bash`). It does the same.
 
 ```
