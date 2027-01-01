@@ -99,18 +99,21 @@ def kernel_limits_check(root: str = '/proc/sys') -> dict[str, Any]:
     """The floors in force now. The installer persists them, but a line another file loads later (a runner image's
     /etc/sysctl.conf) lowers one again at the next boot: this is where that shows."""
     low = {}
+    hosts = False   # in an unprivileged container these belong to the machine around it: the kernel shows them as somebody else's files
     for key, floor in KERNEL_FLOORS.items():
+        path = Path(root, *key.split('.'))
         try:
-            value = int(Path(root, *key.split('.')).read_text())
+            value, owner = int(path.read_text()), path.stat().st_uid
         except (OSError, ValueError):
             continue
         if value < floor:
             low[key] = (value, floor)
+            hosts = hosts or owner != 0
     if not low:
         return _check('kernel limits', 'ok', 'inotify, map count and pid floors met')
     raised = ' '.join(f'{key}={floor}' for key, (_, floor) in low.items())
     return _check('kernel limits', 'warn', ', '.join(f'{key} is {value} (needs {floor})' for key, (value, floor) in low.items()),
-                  f'sudo sysctl -w {raised}   (and raise or remove the lower line in /etc/sysctl.conf or /etc/sysctl.d, or it returns at boot)')
+                  ('on the machine that runs this container: ' if hosts else '') + f'sudo sysctl -w {raised}   (and raise or remove the lower line in /etc/sysctl.conf or /etc/sysctl.d, or it returns at boot)')
 
 
 def cpu_features(cpuinfo='/proc/cpuinfo'):

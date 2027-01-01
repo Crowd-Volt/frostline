@@ -2426,6 +2426,10 @@ mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
 # ---- 3. kernel settings ----------------------------------------------------------------------------------------------
 SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=(); floors=()
 SYSCTL_DIRS=(/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d); SYSCTL_CONF=/etc/sysctl.conf
+PROC_SYS=/proc/sys; HOSTSET=()
+# hosts_own KEY: a setting of the machine around this container. Root in an unprivileged container (Incus, LXD) cannot write it, and
+# the kernel shows it there as somebody else's file.
+hosts_own() { local u; u=$(stat -c %u -- "$PROC_SYS/${1//.//}" 2>/dev/null) && [ "$u" != 0 ]; }
 chk() {
   local k=$1 min=$2 cur
   cur=$(sysctl -n "$k" 2>/dev/null) || cur=0
@@ -2435,6 +2439,7 @@ chk() {
   else
     want+=("$k")
     floors+=("$k = $min")
+    ! hosts_own "$k" || HOSTSET+=("$k=$min")
   fi
 }
 chk fs.inotify.max_user_watches 262144
@@ -2445,6 +2450,11 @@ chk fs.inotify.max_user_watches 262144
 chk fs.inotify.max_user_instances 8192
 chk vm.max_map_count 1048576
 chk kernel.pid_max 4194304
+# file leases have to be off before an account sees the store (frostline_store.py leases_off). Said here, before iOS is downloaded.
+if hosts_own fs.leases-enable && [ "$(sysctl -n fs.leases-enable 2>/dev/null)" != 0 ]; then HOSTSET+=(fs.leases-enable=0); fi
+if [ ${#HOSTSET[@]} -gt 0 ]; then
+  bad "host settings" "this container cannot change ${HOSTSET[*]}. Run this on the machine that runs the container, then install again: printf '%s\\n' ${HOSTSET[*]} | sudo tee /etc/sysctl.d/60-frostline.conf && sudo sysctl -p /etc/sysctl.d/60-frostline.conf"
+fi
 
 sysctl_config() {
   local input=$SYSCTL_FILE
