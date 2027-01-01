@@ -1,0 +1,232 @@
+== Journal 2.mom
+ is a NSManagedObjectModel
+.NSConfigurations/Texts = {Tag}
+.NSEntities/Entry is a NSEntityDescription
+.NSEntities/Entry.NSClassNameForEntity = 'Entry'
+.NSEntities/Entry.NSCompoundIndexes = []
+.NSEntities/Entry.NSEntityName = 'Entry'
+.NSEntities/Entry.NSFetchIndexDescriptions[0] is a NSFetchIndexDescription
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSIndexElements[0] is a NSFetchIndexElementDescription
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSIndexElements[0].NSAscending = False
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSIndexElements[0].NSFetchIndexDescription = the NSFetchIndexDescription Entry.byCreated
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSIndexElements[0].NSFetchIndexElementType = 0
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSIndexElements[0].NSPropertyName = 'created'
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSIndexName = 'byCreated'
+.NSEntities/Entry.NSFetchIndexDescriptions[0].NSPartialIndexPredicate = None
+.NSEntities/Entry.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Entry.NSProperties/created is a NSAttributeDescription
+.NSEntities/Entry.NSProperties/created.NSAttributeType = 900
+.NSEntities/Entry.NSProperties/created.NSAttributeValueClassName = 'NSDate'
+.NSEntities/Entry.NSProperties/created.NSDefaultValue = None
+.NSEntities/Entry.NSProperties/created.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/created.NSFlagsKey = 0
+.NSEntities/Entry.NSProperties/created.NSPropertyName = 'created'
+.NSEntities/Entry.NSProperties/created.NSRenamingIdentifier = 'date'
+.NSEntities/Entry.NSProperties/created.NSValueTransformerName = None
+.NSEntities/Entry.NSProperties/created._P = 241
+.NSEntities/Entry.NSProperties/price is a NSAttributeDescription
+.NSEntities/Entry.NSProperties/price.NSAttributeType = 400
+.NSEntities/Entry.NSProperties/price.NSAttributeValueClassName = 'NSDecimalNumber'
+.NSEntities/Entry.NSProperties/price.NSDefaultValue is a NSDecimalNumberPlaceholder
+.NSEntities/Entry.NSProperties/price.NSDefaultValue.NS.compact = True
+.NSEntities/Entry.NSProperties/price.NSDefaultValue.NS.exponent = -1
+.NSEntities/Entry.NSProperties/price.NSDefaultValue.NS.length = 1
+.NSEntities/Entry.NSProperties/price.NSDefaultValue.NS.mantissa = b'\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+.NSEntities/Entry.NSProperties/price.NSDefaultValue.NS.mantissa.bo = 1
+.NSEntities/Entry.NSProperties/price.NSDefaultValue.NS.negative = False
+.NSEntities/Entry.NSProperties/price.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/price.NSFlagsKey = 0
+.NSEntities/Entry.NSProperties/price.NSIsOptional = True
+.NSEntities/Entry.NSProperties/price.NSPropertyName = 'price'
+.NSEntities/Entry.NSProperties/price.NSRenamingIdentifier = 'price'
+.NSEntities/Entry.NSProperties/price.NSValueTransformerName = None
+.NSEntities/Entry.NSProperties/price._P = 243
+.NSEntities/Entry.NSProperties/rating is a NSAttributeDescription
+.NSEntities/Entry.NSProperties/rating.NSAttributeType = 100
+.NSEntities/Entry.NSProperties/rating.NSAttributeValueClassName = 'NSNumber'
+.NSEntities/Entry.NSProperties/rating.NSDefaultValue = 3
+.NSEntities/Entry.NSProperties/rating.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/rating.NSFlagsKey = 0
+.NSEntities/Entry.NSProperties/rating.NSIsOptional = True
+.NSEntities/Entry.NSProperties/rating.NSPropertyName = 'rating'
+.NSEntities/Entry.NSProperties/rating.NSRenamingIdentifier = 'rating'
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0] is a NSComparisonPredicate
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSLeftExpression is a NSSelfExpression
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSLeftExpression.NSExpressionType = 1
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSPredicateOperator.NSModifier = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSPredicateOperator.NSOperatorType = 3
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSPredicateOperator.NSOptions = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSPredicateOperator.NSVariant = 3
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSRightExpression.NSConstantValue = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[0].NSRightExpression.NSExpressionType = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1] is a NSComparisonPredicate
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSLeftExpression is a NSSelfExpression
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSLeftExpression.NSExpressionType = 1
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSPredicateOperator.NSModifier = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSPredicateOperator.NSOperatorType = 1
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSPredicateOperator.NSOptions = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSPredicateOperator.NSVariant = 1
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSRightExpression.NSConstantValue = 5
+.NSEntities/Entry.NSProperties/rating.NSValidationPredicates[1].NSRightExpression.NSExpressionType = 0
+.NSEntities/Entry.NSProperties/rating.NSValidationWarnings[0] = 1620
+.NSEntities/Entry.NSProperties/rating.NSValidationWarnings[1] = 1610
+.NSEntities/Entry.NSProperties/rating.NSValueTransformerName = None
+.NSEntities/Entry.NSProperties/rating._P = 195
+.NSEntities/Entry.NSProperties/tags is a NSRelationshipDescription
+.NSEntities/Entry.NSProperties/tags.NSDeleteRule = 1
+.NSEntities/Entry.NSProperties/tags.NSDestinationEntity = the NSEntityDescription Tag
+.NSEntities/Entry.NSProperties/tags.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/tags.NSInverseRelationship = the NSRelationshipDescription Tag.entries
+.NSEntities/Entry.NSProperties/tags.NSIsOptional = True
+.NSEntities/Entry.NSProperties/tags.NSMaxCount = 0
+.NSEntities/Entry.NSProperties/tags.NSMinCount = 0
+.NSEntities/Entry.NSProperties/tags.NSPropertyName = 'tags'
+.NSEntities/Entry.NSProperties/tags.NSRenamingIdentifier = 'tags'
+.NSEntities/Entry.NSProperties/tags._NSDestinationEntityName = 'Tag'
+.NSEntities/Entry.NSProperties/tags._NSInverseRelationshipName = 'entries'
+.NSEntities/Entry.NSProperties/tags._P = 243
+.NSEntities/Entry.NSProperties/title is a NSAttributeDescription
+.NSEntities/Entry.NSProperties/title.NSAttributeType = 700
+.NSEntities/Entry.NSProperties/title.NSAttributeValueClassName = 'NSString'
+.NSEntities/Entry.NSProperties/title.NSDefaultValue = 'Untitled'
+.NSEntities/Entry.NSProperties/title.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/title.NSFlagsKey = 0
+.NSEntities/Entry.NSProperties/title.NSPropertyName = 'title'
+.NSEntities/Entry.NSProperties/title.NSRenamingIdentifier = 'title'
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0] is a NSComparisonPredicate
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression is a NSKeyPathExpression
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSArguments[0] is a NSKeyPathSpecifierExpression
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSArguments[0].NSExpressionType = 10
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSArguments[0].NSKeyPath = 'length'
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSExpressionType = 3
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSOperand is a NSSelfExpression
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSOperand.NSExpressionType = 1
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSLeftExpression.NSSelectorName = 'valueForKey:'
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSPredicateOperator is a NSComparisonPredicateOperator
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSPredicateOperator.NSModifier = 0
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSPredicateOperator.NSOperatorType = 3
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSPredicateOperator.NSOptions = 0
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSPredicateOperator.NSVariant = 3
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSRightExpression.NSConstantValue = 1
+.NSEntities/Entry.NSProperties/title.NSValidationPredicates[0].NSRightExpression.NSExpressionType = 0
+.NSEntities/Entry.NSProperties/title.NSValidationWarnings[0] = 1670
+.NSEntities/Entry.NSProperties/title.NSValueTransformerName = None
+.NSEntities/Entry.NSProperties/title._P = 193
+.NSEntities/Entry.NSRenamingIdentifier = 'Entry'
+.NSEntities/Entry.NSSubentities/Photo = the NSEntityDescription Photo
+.NSEntities/Entry.NSSuperentity = None
+.NSEntities/Entry.NSUserInfo = {}
+.NSEntities/Entry.NSVersionHashModifier = None
+.NSEntities/Photo is a NSEntityDescription
+.NSEntities/Photo.NSClassNameForEntity = 'Photo'
+.NSEntities/Photo.NSEntityName = 'Photo'
+.NSEntities/Photo.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Photo.NSProperties/image is a NSAttributeDescription
+.NSEntities/Photo.NSProperties/image.NSAttributeType = 1000
+.NSEntities/Photo.NSProperties/image.NSAttributeValueClassName = 'NSData'
+.NSEntities/Photo.NSProperties/image.NSDefaultValue = None
+.NSEntities/Photo.NSProperties/image.NSEntity = the NSEntityDescription Photo
+.NSEntities/Photo.NSProperties/image.NSFlagsKey = 4
+.NSEntities/Photo.NSProperties/image.NSIsOptional = True
+.NSEntities/Photo.NSProperties/image.NSPropertyName = 'image'
+.NSEntities/Photo.NSProperties/image.NSRenamingIdentifier = 'image'
+.NSEntities/Photo.NSProperties/image.NSValueTransformerName = None
+.NSEntities/Photo.NSProperties/image._P = 243
+.NSEntities/Photo.NSRenamingIdentifier = 'Photo'
+.NSEntities/Photo.NSSubentities = {}
+.NSEntities/Photo.NSSuperentity = the NSEntityDescription Entry
+.NSEntities/Photo.NSUserInfo = {}
+.NSEntities/Photo.NSVersionHashModifier = None
+.NSEntities/Tag is a NSEntityDescription
+.NSEntities/Tag.NSClassNameForEntity = 'Tag'
+.NSEntities/Tag.NSEntityName = 'Tag'
+.NSEntities/Tag.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Tag.NSProperties/entries is a NSRelationshipDescription
+.NSEntities/Tag.NSProperties/entries.NSDeleteRule = 1
+.NSEntities/Tag.NSProperties/entries.NSDestinationEntity = the NSEntityDescription Entry
+.NSEntities/Tag.NSProperties/entries.NSEntity = the NSEntityDescription Tag
+.NSEntities/Tag.NSProperties/entries.NSInverseRelationship = the NSRelationshipDescription Entry.tags
+.NSEntities/Tag.NSProperties/entries.NSIsOptional = True
+.NSEntities/Tag.NSProperties/entries.NSMaxCount = 0
+.NSEntities/Tag.NSProperties/entries.NSMinCount = 0
+.NSEntities/Tag.NSProperties/entries.NSPropertyName = 'entries'
+.NSEntities/Tag.NSProperties/entries.NSRenamingIdentifier = 'entries'
+.NSEntities/Tag.NSProperties/entries._NSDestinationEntityName = 'Entry'
+.NSEntities/Tag.NSProperties/entries._NSInverseRelationshipName = 'tags'
+.NSEntities/Tag.NSProperties/entries._P = 243
+.NSEntities/Tag.NSProperties/name is a NSAttributeDescription
+.NSEntities/Tag.NSProperties/name.NSAttributeType = 700
+.NSEntities/Tag.NSProperties/name.NSAttributeValueClassName = 'NSString'
+.NSEntities/Tag.NSProperties/name.NSDefaultValue = None
+.NSEntities/Tag.NSProperties/name.NSEntity = the NSEntityDescription Tag
+.NSEntities/Tag.NSProperties/name.NSFlagsKey = 0
+.NSEntities/Tag.NSProperties/name.NSPropertyName = 'name'
+.NSEntities/Tag.NSProperties/name.NSRenamingIdentifier = 'name'
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0] is a NSComparisonPredicate
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSLeftExpression is a NSSelfExpression
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSLeftExpression.NSExpressionType = 1
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSPredicateOperator is a NSMatchingPredicateOperator
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSPredicateOperator.NSFlags = 0
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSPredicateOperator.NSModifier = 0
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSPredicateOperator.NSOperatorType = 6
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSRightExpression is a NSConstantValueExpression
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSRightExpression.NSConstantValue = '[a-z]+'
+.NSEntities/Tag.NSProperties/name.NSValidationPredicates[0].NSRightExpression.NSExpressionType = 0
+.NSEntities/Tag.NSProperties/name.NSValidationWarnings[0] = 1680
+.NSEntities/Tag.NSProperties/name.NSValueTransformerName = None
+.NSEntities/Tag.NSProperties/name._P = 193
+.NSEntities/Tag.NSRenamingIdentifier = 'Tag'
+.NSEntities/Tag.NSSubentities = {}
+.NSEntities/Tag.NSSuperentity = None
+.NSEntities/Tag.NSUniqueTuples[0][0] = 'name'
+.NSEntities/Tag.NSUserInfo = {}
+.NSEntities/Tag.NSVersionHashModifier = None
+.NSFetchRequestTemplates = None
+.NSVersionIdentifiers = {2}
+== Journal.mom
+ is a NSManagedObjectModel
+.NSEntities/Entry is a NSEntityDescription
+.NSEntities/Entry.NSClassNameForEntity = 'Entry'
+.NSEntities/Entry.NSEntityName = 'Entry'
+.NSEntities/Entry.NSManagedObjectModel = the NSManagedObjectModel 
+.NSEntities/Entry.NSProperties/date is a NSAttributeDescription
+.NSEntities/Entry.NSProperties/date.NSAttributeType = 900
+.NSEntities/Entry.NSProperties/date.NSAttributeValueClassName = 'NSDate'
+.NSEntities/Entry.NSProperties/date.NSDefaultValue = None
+.NSEntities/Entry.NSProperties/date.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/date.NSFlagsKey = 0
+.NSEntities/Entry.NSProperties/date.NSPropertyName = 'date'
+.NSEntities/Entry.NSProperties/date.NSRenamingIdentifier = 'date'
+.NSEntities/Entry.NSProperties/date.NSValueTransformerName = None
+.NSEntities/Entry.NSProperties/date._P = 241
+.NSEntities/Entry.NSProperties/title is a NSAttributeDescription
+.NSEntities/Entry.NSProperties/title.NSAttributeType = 700
+.NSEntities/Entry.NSProperties/title.NSAttributeValueClassName = 'NSString'
+.NSEntities/Entry.NSProperties/title.NSDefaultValue = 'Untitled'
+.NSEntities/Entry.NSProperties/title.NSEntity = the NSEntityDescription Entry
+.NSEntities/Entry.NSProperties/title.NSFlagsKey = 0
+.NSEntities/Entry.NSProperties/title.NSPropertyName = 'title'
+.NSEntities/Entry.NSProperties/title.NSRenamingIdentifier = 'title'
+.NSEntities/Entry.NSProperties/title.NSValueTransformerName = None
+.NSEntities/Entry.NSProperties/title._P = 241
+.NSEntities/Entry.NSRenamingIdentifier = 'Entry'
+.NSEntities/Entry.NSSubentities = {}
+.NSEntities/Entry.NSSuperentity = None
+.NSEntities/Entry.NSUserInfo = {}
+.NSEntities/Entry.NSVersionHashModifier = None
+.NSFetchRequestTemplates = None
+.NSVersionIdentifiers = {1}
+== VersionInfo.plist
+NSManagedObjectModel_CurrentVersionName  = Journal 2
+NSManagedObjectModel_VersionChecksums Journal 2 = fNYfJ/KFU9dZa/swfBiZL0ILa5aZB9Ri1UaiDTi5O4Y=
+NSManagedObjectModel_VersionChecksums Journal = l26lj1ECb1XTtl82YuqqjwlSolDOC/lW/vqm71anc7U=
+NSManagedObjectModel_VersionHashes Journal 2/Entry = bad8f874a42f191219d2877d1aa15554fa1e3bc803fe5849cd8ad4ac9b03f9be
+NSManagedObjectModel_VersionHashes Journal 2/Photo = ca8bd52fe99bc2a95d2226d48f9442c8ec605a85593a44d0a7e38061163df488
+NSManagedObjectModel_VersionHashes Journal 2/Tag = 6cd847990af5ab351bcf864baf862191ed14503f65c95c95ca68aee5fb7c0395
+NSManagedObjectModel_VersionHashes Journal/Entry = 32de8243b007a13ffd28f92bf8a9730d3015c667a439c110ad920fc2e6ec9b8d

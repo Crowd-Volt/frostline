@@ -16,3 +16,4 @@ app-intents = { path = "../app-intents" }
 base64 = "0.22"
 libc = "0.2"
 serde_json = "1"
+unicode-normalization = "0.1"

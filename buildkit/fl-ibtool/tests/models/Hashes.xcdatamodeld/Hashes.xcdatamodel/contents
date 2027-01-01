@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="24000" systemVersion="24A000" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
+    <!-- The order of names, and what else is in a hash. -->
+    <entity name="fin" representedClassName="Last" syncable="YES">
+        <attribute name="fin" optional="YES" attributeType="String"/>
+        <attribute name="élan" optional="YES" attributeType="String"/>
+        <attribute name="eau" optional="YES" attributeType="String" versionHashModifier="deux"/>
+        <attribute name="a9" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="a10" attributeType="Integer 32" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="_a" optional="YES" attributeType="Date" preserveAfterDeletion="YES"/>
+        <attribute name="Z" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES"/>
+        <attribute name="日" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES" preserveAfterDeletion="YES"/>
+        <attribute name="ａ" optional="YES" transient="YES" attributeType="String"/>
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="fin"/>
+                <constraint value="a9"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="élan"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="eau"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="fin"/>
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="École" representedClassName="School" versionHashModifier="trois" syncable="YES">
+        <relationship name="twin" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="École" inverseName="twin" inverseEntity="École"/>
+        <relationship name="next" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="École" inverseName="back" inverseEntity="École"/>
+        <relationship name="back" optional="YES" toMany="YES" minCount="1" maxCount="7" deletionRule="Nullify" ordered="YES" destinationEntity="École" inverseName="next" inverseEntity="École"/>
+    </entity>
+    <!-- Low has the relationships of High, whose inverses are in the destination, above, below and beside it. -->
+    <entity name="High" representedClassName="High" isAbstract="YES" versionHashModifier="un" syncable="YES">
+        <relationship name="toAbove" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Goal" inverseName="fromTop" inverseEntity="Top"/>
+        <relationship name="toBelow" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Goal" inverseName="fromBottom" inverseEntity="Bottom"/>
+        <relationship name="toBeside" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Goal" inverseName="fromSide" inverseEntity="Side"/>
+        <relationship name="toItself" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Goal" inverseName="fromGoal" inverseEntity="Goal"/>
+        <relationship name="toSameName" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Goal" inverseName="shared" inverseEntity="Side"/>
+        <relationship name="own" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="High" inverseName="own" inverseEntity="High"/>
+    </entity>
+    <entity name="Low" representedClassName="Low" parentEntity="High" versionHashModifier="deux" syncable="YES">
+        <attribute name="count" optional="YES" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+    </entity>
+    <entity name="Lowest" representedClassName="Lowest" parentEntity="Low" syncable="YES"/>
+    <entity name="Top" representedClassName="Top" syncable="YES">
+        <relationship name="fromTop" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="High" inverseName="toAbove" inverseEntity="High"/>
+    </entity>
+    <entity name="Goal" representedClassName="Goal" parentEntity="Top" syncable="YES">
+        <relationship name="fromGoal" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="High" inverseName="toItself" inverseEntity="High"/>
+        <relationship name="shared" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Goal" inverseName="shared" inverseEntity="Goal"/>
+    </entity>
+    <entity name="Bottom" representedClassName="Bottom" parentEntity="Goal" syncable="YES">
+        <relationship name="fromBottom" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="High" inverseName="toBelow" inverseEntity="High"/>
+    </entity>
+    <entity name="Side" representedClassName="Side" parentEntity="Top" syncable="YES">
+        <relationship name="fromSide" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="High" inverseName="toBeside" inverseEntity="High"/>
+        <relationship name="shared" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="High" inverseName="toSameName" inverseEntity="High"/>
+    </entity>
+</model>

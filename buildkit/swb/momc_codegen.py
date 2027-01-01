@@ -6,6 +6,7 @@ import os
 import plistlib
 import re
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -13,7 +14,7 @@ SCALARS = {'Integer 16': ('Int16', 'int16_t'), 'Integer 32': ('Int32', 'int32_t'
            'Boolean': ('Bool', 'BOOL'), 'Date': ('TimeInterval', 'NSTimeInterval')}
 OBJECTS = {**dict.fromkeys(SCALARS, ('NSNumber', 'NSNumber')), 'Decimal': ('NSDecimalNumber', 'NSDecimalNumber'), 'String': ('String', 'NSString'), 'Date': ('Date', 'NSDate'),
            'Binary': ('Data', 'NSData'), 'UUID': ('UUID', 'NSUUID'), 'URI': ('URL', 'NSURL'),
-           'Composite': ('[String: Any]', 'NSDictionary<NSString *, id>')}
+           'Composite': ('[String: Any]', 'NSDictionary <NSString *, id>')}
 HEAD = '// Written by flb from the Core Data model. Changes here are lost.\n'
 
 
@@ -30,10 +31,19 @@ def model_file(path):
 
 
 def class_of(entity):
-    """The class of its objects. An entity whose class nobody named and nobody writes has the general one."""
-    if entity is None or not entity.get('representedClassName') and entity.get('codeGenerationType') not in ('class', 'category'):
-        return 'NSManagedObject'
-    return (entity.get('representedClassName') or entity.get('name')).rpartition('.')[2]
+    """The class of its objects. An entity whose class nobody named has the general one."""
+    return bare(entity is not None and entity.get('representedClassName') or 'NSManagedObject')
+
+
+def bare(name):
+    """The name of a class without its module"""
+    return name.rpartition('.')[2]
+
+
+def value_class(attribute, language):
+    """The class of an attribute that is no plain number: 0 in Swift, 1 in Objective-C. Only a transformable one has the class that its author chose."""
+    kind = attribute.get('attributeType')
+    return bare(attribute.get('customClassName') or 'NSObject') if kind == 'Transformable' else OBJECTS.get(kind, ('NSObject', 'NSObject'))[language]
 
 
 def scalar(attribute):
@@ -50,7 +60,8 @@ class Model:
     def __init__(self, path):
         self.root = ET.parse(path).getroot()
         self.entities = {one.get('name'): one for one in self.root.findall('entity')}
-        self.chosen = [one for one in self.entities.values() if one.get('codeGenerationType') in ('class', 'category')]
+        self.chosen = [one for one in self.entities.values() if one.get('codeGenerationType') in ('class', 'category') and one.get('representedClassName')]      # Xcode writes none without a name
+        self.parents = {one.get('parentEntity') for one in self.entities.values()}
 
     def files(self):
         language = self.root.get('sourceLanguage', 'Swift')
@@ -71,13 +82,14 @@ class Model:
 
     # ------------------------------------------------------------ Swift
     def swift(self, entity, name, parent):
-        body, more = [], []
+        body, more, named = [], [], set()       # the classes of others as the model names them, with their module
         for kind, key, one, many, ordered in self.properties(entity):
             if kind == 'attribute':
-                type_ = one.get('attributeType')
-                text = one.get('customClassName') or 'NSObject' if type_ == 'Transformable' else OBJECTS.get(type_, ('NSObject',))[0]
-                body.append('@NSManaged nonisolated public var %s: %s' % (key, SCALARS[type_][0] if scalar(one) else text + '?'))
+                named |= {one.get('customClassName') or ''} if one.get('attributeType') == 'Transformable' else set()
+                body.append('@NSManaged nonisolated public var %s: %s' % (key, SCALARS[one.get('attributeType')][0] if scalar(one) else value_class(one, 0) + '?'))
             else:
+                target = self.entities.get(one.get('destinationEntity'))
+                named |= {target.get('representedClassName') or ''} if target is not None else set()
                 other, all_ = class_of(self.entities.get(one.get('destinationEntity'))), 'NSOrderedSet' if ordered else 'NSSet'
                 body.append('@NSManaged nonisolated public var %s: %s?' % (key, all_ if many else other))
                 if many:
@@ -98,7 +110,8 @@ class Model:
                  '        NSFetchRequest<%s>(entityName: "%s")' % (name, entity.get('name')), '    }', '', *('    ' + line for line in body), '}', *more]
         if parent == 'NSManagedObject':
             lines += ['', 'extension %s: Identifiable {}' % name]
-        made = {name + '+CoreDataProperties.swift': head % foundation + '\n'.join(lines) + '\n'}
+        modules = ''.join('import %s\n' % one for one in sorted({one.rpartition('.')[0] for one in named} - {''}))
+        made = {name + '+CoreDataProperties.swift': head % foundation + (modules and modules + '\n') + '\n'.join(lines) + '\n'}
         if entity.get('codeGenerationType') == 'class':
             # A class "of the app's own module" is looked for as Module.Name, which is the name that Swift gives it by itself.
             plain = '' if '.' in entity.get('representedClassName', '') else '@objc(%s)\n' % name
@@ -115,27 +128,33 @@ class Model:
             if kind == 'attribute' and scalar(one):
                 declared.append('@property (%snonatomic) %s %s;' % (only, SCALARS[type_][1], key))
             else:
-                other = class_of(self.entities.get(one.get('destinationEntity'))) if kind == 'relationship' else \
-                    one.get('customClassName') or 'NSObject' if type_ == 'Transformable' else OBJECTS.get(type_, ('', 'NSObject'))[1]
-                others |= {other} if re.fullmatch(r'(?!NS)\w+', other) else set()
+                other = class_of(self.entities.get(one.get('destinationEntity'))) if kind == 'relationship' else value_class(one, 1)
+                # Xcode also writes what is no name, such as [String], and then its own header does not compile.
+                others |= {other} if (kind == 'relationship' or type_ not in OBJECTS) and re.fullmatch(r'\w+', other) else set()
                 all_, word = 'NSOrderedSet<%s *>' % other if ordered else 'NSSet<%s *>' % other, capital(key)
                 declared.append('@property (%s) %s *%s;' % (how, all_ if many else other, key))
                 if many:
                     accessors += ['- (void)add%sObject:(%s *)value;' % (word, other), '- (void)remove%sObject:(%s *)value;' % (word, other),
                                  '- (void)add%s:(%s *)values;' % (word, all_), '- (void)remove%s:(%s *)values;' % (word, all_)]
                 if many and ordered:
-                    accessors += ['- (void)insertObject:(%s *)value in%sAtIndex:(NSUInteger)index;' % (other, word), '- (void)removeObjectFrom%sAtIndex:(NSUInteger)index;' % word,
-                                 '- (void)insert%s:(NSArray<%s *> *)values atIndexes:(NSIndexSet *)indexes;' % (word, other), '- (void)remove%sAtIndexes:(NSIndexSet *)indexes;' % word,
-                                 '- (void)replaceObjectIn%sAtIndex:(NSUInteger)index withObject:(%s *)value;' % (word, other),
+                    accessors += ['- (void)insertObject:(%s *)value in%sAtIndex:(NSUInteger)idx;' % (other, word), '- (void)removeObjectFrom%sAtIndex:(NSUInteger)idx;' % word,
+                                 '- (void)insert%s:(NSArray<%s *> *)value atIndexes:(NSIndexSet *)indexes;' % (word, other), '- (void)remove%sAtIndexes:(NSIndexSet *)indexes;' % word,
+                                 '- (void)replaceObjectIn%sAtIndex:(NSUInteger)idx withObject:(%s *)value;' % (word, other),
                                  '- (void)replace%sAtIndexes:(NSIndexSet *)indexes with%s:(NSArray<%s *> *)values;' % (word, word, other)]
         properties, made = name + '+CoreDataProperties', {}
         if own:
-            above = '' if parent == 'NSManagedObject' else '#import "%s%s.h"\n' % (parent, '+CoreDataClass' if any(class_of(one) == parent and one.get('codeGenerationType') == 'class' for one in self.chosen) else '')
-            made[name + '+CoreDataClass.h'] = '%s#import <Foundation/Foundation.h>\n#import <CoreData/CoreData.h>\n%s\n@interface %s : %s\n@end\n\n#import "%s.h"\n' % (HEAD, above, name, parent, properties)
+            # Those that the header knows: itself, and the classes above it, whose headers it has.
+            known, up = {'NSManagedObject'}, entity
+            while up is not None and class_of(up) not in known:
+                known.add(class_of(up))
+                up = self.entities.get(up.get('parentEntity'))
+            ahead = '\n@class %s;\n' % ', '.join(sorted(others - known)) if others - known else ''
+            above = '#import <CoreData/CoreData.h>\n' if parent == 'NSManagedObject' else '#import "%s%s.h"\n' % (parent, '+CoreDataClass' if any(class_of(one) == parent and one.get('codeGenerationType') == 'class' for one in self.chosen) else '')
+            made[name + '+CoreDataClass.h'] = '%s#import <Foundation/Foundation.h>\n%s%s\n@interface %s : %s\n@end\n\n#import "%s.h"\n' % (HEAD, above, ahead, name, parent, properties)
             made[name + '+CoreDataClass.m'] = '%s#import "%s+CoreDataClass.h"\n\n@implementation %s\n@end\n' % (HEAD, name, name)
         request = '+ (NSFetchRequest<%s *> *)fetchRequest' % name
-        made[properties + '.h'] = '%s#import "%s.h"\n%s\nNS_ASSUME_NONNULL_BEGIN\n\n@interface %s (CoreDataProperties)\n%s NS_SWIFT_NAME(fetchRequest());\n%s\n@end\n%s\nNS_ASSUME_NONNULL_END\n' % (
-            HEAD, name + '+CoreDataClass' if own else name, ''.join('@class %s;\n' % one for one in sorted(others - {name})), name, request, '\n'.join(declared),
+        made[properties + '.h'] = '%s#import "%s.h"\n\nNS_ASSUME_NONNULL_BEGIN\n\n@interface %s (CoreDataProperties)\n%s%s;\n%s\n@end\n%s\nNS_ASSUME_NONNULL_END\n' % (
+            HEAD, name + '+CoreDataClass' if own else name, name, request, '' if entity.get('name') in self.parents else ' NS_SWIFT_NAME(fetchRequest())', '\n'.join(declared),
             # Core Data makes these methods while the app runs. In a category of their own nobody misses their implementation.
             '\n@interface %s (CoreDataGeneratedAccessors)\n%s\n@end\n' % (name, '\n'.join(accessors)) if accessors else '')
         made[properties + '.m'] = '%s#import "%s.h"\n\n@implementation %s (CoreDataProperties)\n%s {\n    return [NSFetchRequest fetchRequestWithEntityName:@"%s"];\n}\n%s\n@end\n' % (
@@ -155,7 +174,8 @@ def main(words):
     made = model.files()
     whole = Path(source).stem + '+CoreDataModel'
     if made and model.root.get('sourceLanguage', 'Swift') == 'Swift':        # one more file that swift-build expects of Xcode's momc
-        made[whole + '.swift'] = HEAD
+        word = re.sub('[^A-Za-z]', '', unicodedata.normalize('NFD', whole[:-len('+CoreDataModel')]))
+        made[whole + '.swift'] = HEAD + 'public import Foundation\npublic import CoreData\n\npublic typealias %sFoundationFrameworkSet = NSSet\npublic typealias %sCoreDataFrameworkManagedObject = NSManagedObject\n' % (word, word)
     elif made:                                                               # and the header of all classes, that an app of Objective-C may import
         heads = [class_of(one) + ('+CoreDataClass' if one.get('codeGenerationType') == 'class' else '+CoreDataProperties') for one in model.chosen]
         made[whole + '.h'] = HEAD + '#import <Foundation/Foundation.h>\n#import <CoreData/CoreData.h>\n\n' + ''.join('#import "%s.h"\n' % one for one in heads)
