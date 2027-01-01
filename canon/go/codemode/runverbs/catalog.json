@@ -144,6 +144,7 @@
   "agent-device",
   "_device-hub",
   "appium",
+  "simctl",
   "view",
   "record analyze",
   "team",

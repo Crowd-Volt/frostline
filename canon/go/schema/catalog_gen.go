@@ -1907,6 +1907,7 @@ var operationWords = map[string]bool{
 	"scene":           true,
 	"serve":           true,
 	"setup":           true,
+	"simctl":          true,
 	"state":           true,
 	"status":          true,
 	"swipe":           true,

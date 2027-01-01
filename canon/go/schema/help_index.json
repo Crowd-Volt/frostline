@@ -27,6 +27,7 @@
     "app remove": "remove an added app",
     "agent-device": "serve an agent-device client (preview)",
     "appium": "serve WebDriverAgent for Appium (preview)",
+    "simctl": "Apple's simctl for build scripts",
     "artifacts": "files your runs kept",
     "artifacts list": "list kept files",
     "artifacts read": "read a byte range",
