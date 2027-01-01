@@ -2,10 +2,13 @@
 # Install everything that builds iOS simulator apps on arm64 Linux into ONE folder, the kit. Run it again at any time: a part that is
 # current is left alone (the key it was built from lies beside it, lib/built.sh).
 #
-# usage: setup.sh (--from-xip Xcode.xip | --sdk PATH/iPhoneSimulator.sdk) [--tests PATH] [--prefix DIR] [--jobs N] [--accept-sdk-notice] [--no-apt] [--no-checks]
+# usage: setup.sh (--from-xip Xcode.xip [--iphone] | --sdk PATH/iPhoneSimulator.sdk [--iphone-sdk PATH/iPhoneOS.sdk]) [--tests PATH] [--prefix DIR]
+#                 [--jobs N] [--accept-sdk-notice] [--no-apt] [--no-checks]
 #   --from-xip  the Xcode download that you fetched from Apple yourself. Only the simulator SDK and the XCTest files are taken out of it, into DIR-sdk
 #               beside the kit. The file is read on this machine and sent nowhere. The sums inside it are checked, Apple's own signature on it is not.
+#   --iphone    take the SDK of an iPhone out of it too: `flb ipa` makes apps for a real iPhone with it
 #   --sdk       an iPhoneSimulator.sdk folder that you copied from your own Mac. The kit links to it and copies nothing.
+#   --iphone-sdk  the same for an iPhoneOS.sdk folder. It can be given later, when the kit stands already
 #   --tests     what `flb test` needs beside the SDK: the folder iPhoneSimulator.platform of the same Xcode, or its folders Developer/Library and
 #               Developer/usr in a folder of their own. The kit links to it. From a .xip, or an SDK that lies in its platform's folder, it comes by itself.
 #   --prefix    the kit's folder (default ~/buildkit-tc)
@@ -22,7 +25,7 @@ set -euo pipefail
 trap 'echo "setup.sh: failed at line $LINENO: $BASH_COMMAND" >&2; [ -z "${INSTALLING:-}" ] || rm -f "$PREFIX/READY"' ERR
 
 HERE=$(cd "$(dirname "$0")" && pwd); BUILDKIT=$(cd "$HERE/.." && pwd)
-PREFIX=$HOME/buildkit-tc SDK_IN= XIP= TESTS_IN= JOBS=4 NO_APT=0 CHECKS=1 KEYS=0 ACCEPTED=0
+PREFIX=$HOME/buildkit-tc SDK_IN= XIP= TESTS_IN= JOBS=4 NO_APT=0 CHECKS=1 KEYS=0 ACCEPTED=0 IPHONE=0 IPHONE_IN=
 usage() { sed -n '2,/^set /p' "$0" | sed -n 's/^# \{0,1\}//p'; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -30,6 +33,8 @@ while [ $# -gt 0 ]; do
     --sdk) SDK_IN=$2; shift 2;;
     --from-xip) XIP=$2; shift 2;;
     --tests) TESTS_IN=$2; shift 2;;
+    --iphone) IPHONE=1; shift;;
+    --iphone-sdk) IPHONE_IN=$2; shift 2;;
     --jobs) JOBS=$2; shift 2;;
     --accept-sdk-notice) ACCEPTED=1; shift;;
     --no-apt) NO_APT=1; shift;;
@@ -67,7 +72,7 @@ if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" 
 
 # ---------------------------------------------------------------- Apple's SDK
 sdk_version() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/SDKSettings.json"))["Version"])' "$1" 2>/dev/null; }
-is_simulator_sdk() { grep -q '"CanonicalName" *: *"iphonesimulator' "$1/SDKSettings.json" 2>/dev/null; }
+is_sdk() { grep -q "\"CanonicalName\" *: *\"$2" "$1/SDKSettings.json" 2>/dev/null; }          # is_sdk FOLDER iphonesimulator|iphoneos
 sdk_notice() {
   cat >&2 <<'NOTE'
 
@@ -86,18 +91,26 @@ NOTE
   case "$answer" in [Yy]|[Yy][Ee][Ss]) ;; *) echo "setup.sh: stopped, nothing was installed" >&2; exit 2;; esac
 }
 if [ -n "$XIP" ] && [ -n "$SDK_IN" ]; then echo "setup.sh: give --from-xip or --sdk, not both" >&2; exit 2; fi
+[ "$IPHONE" = 0 ] || [ -n "$XIP" ] || { echo "setup.sh: --iphone goes with --from-xip Xcode.xip; a folder is given with --iphone-sdk PATH/iPhoneOS.sdk" >&2; exit 2; }
 if [ -z "$XIP$SDK_IN" ] && [ -e "$PREFIX/sdk/default/SDK/SDKSettings.json" ]; then SDK_IN=$(realpath "$PREFIX/sdk/default/SDK"); ACCEPTED=before; fi
+if [ "$IPHONE" = 0 ] && [ -z "$IPHONE_IN" ] && [ -e "$PREFIX/sdk/iphone/SDK/SDKSettings.json" ]; then IPHONE_IN=$(realpath "$PREFIX/sdk/iphone/SDK"); fi
 [ -n "$XIP$SDK_IN" ] || { echo "setup.sh: give --from-xip Xcode.xip or --sdk PATH/iPhoneSimulator.sdk (docs: buildkit/README.md, \"Apple's SDK\")" >&2; exit 2; }
 [ -z "$XIP" ] || [ -f "$XIP" ] || { echo "setup.sh: no such file: $XIP" >&2; exit 2; }
 if [ -n "$SDK_IN" ]; then
   SDK_IN=$(realpath "$SDK_IN")
-  is_simulator_sdk "$SDK_IN" || { echo "setup.sh: not an iOS simulator SDK: $SDK_IN" >&2; exit 2; }
+  is_sdk "$SDK_IN" iphonesimulator || { echo "setup.sh: not an iOS simulator SDK: $SDK_IN" >&2; exit 2; }
+fi
+if [ -n "$IPHONE_IN" ]; then
+  is_sdk "$IPHONE_IN" iphoneos || { echo "setup.sh: not the SDK of an iPhone (iPhoneOS.sdk): $IPHONE_IN" >&2; exit 2; }
+  IPHONE_IN=$(realpath "$IPHONE_IN")
 fi
 sdk_notice
 if [ -n "$XIP" ]; then
-  echo "setup.sh: taking the simulator SDK out of $(basename "$XIP") (several minutes)"
-  python3 -I "$HERE/lib/xip_sdk.py" "$XIP" "$PREFIX-sdk"
+  echo "setup.sh: taking the $([ "$IPHONE" = 0 ] && echo "simulator SDK" || echo "SDKs of the simulator and of the iPhone") out of $(basename "$XIP") (several minutes)"
+  wanted=(iPhoneSimulator); [ "$IPHONE" = 0 ] || wanted+=(iPhoneOS)
+  python3 -I "$HERE/lib/xip_sdk.py" "$XIP" "$PREFIX-sdk" "${wanted[@]}"
   SDK_IN=$(realpath "$PREFIX-sdk/iPhoneSimulator.sdk")
+  [ "$IPHONE" = 0 ] || IPHONE_IN=$(realpath "$PREFIX-sdk/iPhoneOS.sdk")
 fi
 test_files() { python3 -I -B "$BUILDKIT/swb/testfiles.py" "$1"; }       # the folder that holds them, or what is missing
 if [ -n "$TESTS_IN" ]; then
@@ -107,16 +120,16 @@ else
     [ ! -d "$near/Library/Frameworks/XCTest.framework" ] || { TESTS_IN=$(test_files "$near") || echo "setup.sh: warning: the kit will not run tests" >&2; break; }
   done
 fi
-SDK_VERSION=$(sdk_version "$SDK_IN")
-[[ "$SDK_VERSION" =~ ^[0-9]+([.][0-9]+)+$ ]] || { echo "setup.sh: $SDK_IN/SDKSettings.json names no version" >&2; exit 2; }
-PAIRED=
-for pair in "${SDKS_SUPPORTED[@]}"; do [ "${pair%%=*}" != "$SDK_VERSION" ] || PAIRED=$pair; done
-if [ -z "$PAIRED" ]; then
-  case "$SDK_VERSION" in
-    27.*) echo "setup.sh: warning: Swift $SWIFT_VER was not tried with the iOS $SDK_VERSION SDK (tried: ${SDKS_SUPPORTED[*]%%=*})" >&2;;
-    *) echo "setup.sh: Swift $SWIFT_VER needs an iOS 27 SDK, this one is $SDK_VERSION (tried: ${SDKS_SUPPORTED[*]%%=*})" >&2; exit 2;;
+fits() {  # fits SDK VERSION: whether this Swift can use it
+  [[ "$2" =~ ^[0-9]+([.][0-9]+)+$ ]] || { echo "setup.sh: $1/SDKSettings.json names no version" >&2; exit 2; }
+  local pair; for pair in "${SDKS_SUPPORTED[@]}"; do [ "${pair%%=*}" != "$2" ] || return 0; done
+  case "$2" in
+    27.*) echo "setup.sh: warning: Swift $SWIFT_VER was not tried with the iOS $2 SDK (tried: ${SDKS_SUPPORTED[*]%%=*})" >&2;;
+    *) echo "setup.sh: Swift $SWIFT_VER needs an iOS 27 SDK, this one is $2 (tried: ${SDKS_SUPPORTED[*]%%=*})" >&2; exit 2;;
   esac
-fi
+}
+SDK_VERSION=$(sdk_version "$SDK_IN"); fits "$SDK_IN" "$SDK_VERSION"
+IPHONE_VERSION=; [ -z "$IPHONE_IN" ] || { IPHONE_VERSION=$(sdk_version "$IPHONE_IN"); fits "$IPHONE_IN" "$IPHONE_VERSION"; }
 
 # ---------------------------------------------------------------- the kit's folder, held by one installer at a time
 mkdir -p "$(dirname "$PREFIX")"
@@ -326,32 +339,33 @@ metal_compiler() {  # with Ubuntu's clang 19, whose plugins the phone's compiler
 }
 
 # ---------------------------------------------------------------- made from the user's SDK, in the kit only
-register_sdk() {
-  local d=$PREFIX/sdk/iphonesimulator$SDK_VERSION target=arm64-apple-ios$SDK_VERSION-simulator key rt=$DL/$(basename "$COMPILER_RT_URL") build
-  build=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1] + "/System/Library/CoreServices/SystemVersion.plist", "rb"))["ProductBuildVersion"])' "$SDK_IN")
-  mkdir -p "$d"; ln -sfn "$SDK_IN" "$d/SDK"; ln -sfn "$(basename "$d")" "$PREFIX/sdk/default"
-  [ -z "$TESTS_IN" ] || ln -sfn "$TESTS_IN" "$d/tests"
-  say "SDK $SDK_VERSION ($build): the helper functions clang calls, from LLVM's compiler-rt"
-  local profile=$d/libclang_rt.profile_iossim.a resources
-  key=rt-$COMPILER_RT_SHA-$build-$SWIFT_SHA-$(sum "$HERE/builtins-runtime.py")
-  if ! built_from "$d/libclang_rt.iossim.a" "$key"; then
-    forget_built "$d/libclang_rt.iossim.a"
-    python3 -I "$HERE/builtins-runtime.py" --kit "$PREFIX" --sdk "$SDK_IN" --source "$rt" --archive "$d/libclang_rt.iossim.a" --profile "$profile" >"$LOG/builtins.log" 2>&1 \
-      || { tail -20 "$LOG/builtins.log" >&2; exit 1; }
-    record_built "$d/libclang_rt.iossim.a" "$key"
+register_sdk() {  # register_sdk SDK VERSION PLATFORM RUNTIME NAME: one of the two, as swb/platforms.py has them. The kit finds it at sdk/NAME
+  local sdk=$1 version=$2 platform=$3 runtime=$4 name=$5 key rt=$DL/$(basename "$COMPILER_RT_URL") build
+  local d=$PREFIX/sdk/$platform$version
+  build=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1] + "/System/Library/CoreServices/SystemVersion.plist", "rb"))["ProductBuildVersion"])' "$sdk")
+  mkdir -p "$d"; ln -sfn "$sdk" "$d/SDK"; ln -sfn "$(basename "$d")" "$PREFIX/sdk/$name"
+  if [ "$name" = default ] && [ -n "$TESTS_IN" ]; then ln -sfn "$TESTS_IN" "$d/tests"; fi
+  say "$platform SDK $version ($build): the helper functions clang calls, from LLVM's compiler-rt"
+  local profile=$d/libclang_rt.profile_$runtime.a resources
+  key=rt-$COMPILER_RT_SHA-$build-$SWIFT_SHA-$(sum "$HERE/builtins-runtime.py" "$BUILDKIT/swb/platforms.py")
+  if ! built_from "$d/libclang_rt.$runtime.a" "$key"; then
+    forget_built "$d/libclang_rt.$runtime.a"
+    python3 -I "$HERE/builtins-runtime.py" --kit "$PREFIX" --sdk "$sdk" --source "$rt" --archive "$d/libclang_rt.$runtime.a" --profile "$profile" >"$LOG/builtins-$runtime.log" 2>&1 \
+      || { tail -20 "$LOG/builtins-$runtime.log" >&2; exit 1; }
+    record_built "$d/libclang_rt.$runtime.a" "$key"
   fi
   # clang takes the one for profiling (-fprofile-instr-generate, code coverage) from its own folder.
   for resources in "$("$PREFIX/swift/usr/bin/clang" -print-resource-dir)" "$PREFIX/darwin-resource"; do
-    mkdir -p "$resources/lib/darwin"; ln -sfn "$PREFIX/sdk/default/$(basename "$profile")" "$resources/lib/darwin/"
+    mkdir -p "$resources/lib/darwin"; ln -sfn "$PREFIX/sdk/$name/$(basename "$profile")" "$resources/lib/darwin/"
   done
-  local out=$PREFIX/darwin-resource/iphonesimulator/prebuilt-modules/$SDK_VERSION
+  local out=$PREFIX/darwin-resource/$platform/prebuilt-modules/$version
   key=modules-$build-$SWIFT_SHA-$(printf %s "$PREFIX" | sha256sum | cut -c1-12)-$(sum "$HERE/lib/prebuild-modules.py")
   if ! built_from "$out" "$key"; then
-    forget_built "$out"; rm -rf "$out"; say "SDK $SDK_VERSION: its Swift modules, compiled once (minutes)"
-    "${NICE[@]}" python3 -I "$HERE/lib/prebuild-modules.py" "$PREFIX" "$d/SDK" --jobs "$JOBS" >"$LOG/modules.log" 2>&1 || { tail -30 "$LOG/modules.log" >&2; exit 1; }
+    forget_built "$out"; rm -rf "$out"; say "$platform SDK $version: its Swift modules, compiled once (minutes)"
+    "${NICE[@]}" python3 -I "$HERE/lib/prebuild-modules.py" "$PREFIX" "$d/SDK" --jobs "$JOBS" >"$LOG/modules-$runtime.log" 2>&1 || { tail -30 "$LOG/modules-$runtime.log" >&2; exit 1; }
     record_built "$out" "$key"
   fi
-  out=$PREFIX/darwin-resource/iphonesimulator/CxxStdlib.swiftmodule
+  out=$PREFIX/darwin-resource/$platform/CxxStdlib.swiftmodule
   key=cxx-$SWIFT_COMMIT-$build-$SWIFT_SHA-$(printf %s "$CXX_FLAGS" | cat - "$HERE/lib/cxx-modules.py" | sha256sum | cut -c1-16)
   if ! built_from "$out" "$key"; then
     forget_built "$out"; rm -rf "$out"; say "Swift's modules for C++"
@@ -359,7 +373,7 @@ register_sdk() {
     rm -rf "$src"; git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --no-checkout --branch "swift-$SWIFT_VER-RELEASE" https://github.com/swiftlang/swift "$src"
     [ "$(git -C "$src" rev-parse HEAD)" = "$SWIFT_COMMIT" ] || { echo "setup.sh: Swift's $SWIFT_VER is another commit than the pinned one" >&2; exit 1; }
     git -C "$src" sparse-checkout set --no-cone /stdlib/public/Cxx/ /utils/availability-macros.def; git -C "$src" checkout -q
-    "${NICE[@]}" python3 -I "$HERE/lib/cxx-modules.py" "$PREFIX" "$d/SDK" "$src" "$CXX_FLAGS" >"$LOG/cxx.log" 2>&1 || { tail -30 "$LOG/cxx.log" >&2; exit 1; }
+    "${NICE[@]}" python3 -I "$HERE/lib/cxx-modules.py" "$PREFIX" "$d/SDK" "$src" "$CXX_FLAGS" >"$LOG/cxx-$runtime.log" 2>&1 || { tail -30 "$LOG/cxx-$runtime.log" >&2; exit 1; }
     rm -rf "$src"; record_built "$out" "$key"
   fi
   out=$PREFIX/on-phone
@@ -381,6 +395,10 @@ checks() {  # the app that `flb new` writes, and three projects of ours
     say "sample app: $app"
     FLB_CACHE=$work/cache "${NICE[@]}" "$PREFIX/bin/flb" build "$work/$app" --jobs "$JOBS" >"$LOG/sample-$app.log" 2>&1 || { tail -40 "$LOG/sample-$app.log" >&2; rm -rf "$work"; exit 1; }
   done
+  if [ -n "$IPHONE_IN" ]; then
+    say "sample app for a real iPhone: Counter"
+    FLB_CACHE=$work/cache "${NICE[@]}" "$PREFIX/bin/flb" ipa "$work/Counter" --jobs "$JOBS" >"$LOG/sample-ipa.log" 2>&1 || { tail -40 "$LOG/sample-ipa.log" >&2; rm -rf "$work"; exit 1; }
+  fi
   rm -rf "$work"
 }
 
@@ -402,7 +420,8 @@ rm -rf "$PREFIX/.rust" "$PREFIX/.cargo-home"
 macro_plugins
 metal_compiler
 engine
-register_sdk
+register_sdk "$SDK_IN" "$SDK_VERSION" iphonesimulator iossim default
+[ -z "$IPHONE_IN" ] || register_sdk "$IPHONE_IN" "$IPHONE_VERSION" iphoneos ios iphone
 printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s fl-ibtool-%s macros-%s metal-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
   "$(printf %s "$ENGINE_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$ACCORD_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$IBTOOL_KEY" | sha256sum | cut -c1-12)" \
   "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$METAL_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \

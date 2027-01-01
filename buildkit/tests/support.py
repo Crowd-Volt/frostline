@@ -57,8 +57,8 @@ class Case(unittest.TestCase):
         path.write_bytes(content.encode() if isinstance(content, str) else content)
         return path
 
-    def kit(self):
-        """A kit in the test's folder: our scripts, and an SDK that is nothing but its description"""
+    def kit(self, iphone=False):
+        """A kit in the test's folder: our scripts, and an SDK that is nothing but its description, with IPHONE that of an iPhone too"""
         kit = self.dir / 'kit'
         shutil.copytree(ROOT / 'swb', kit / 'swb', symlinks=True, ignore=shutil.ignore_patterns('patches', '__pycache__'))
         shutil.copytree(ROOT / 'toolchain/lib', kit / 'lib', ignore=shutil.ignore_patterns('__pycache__'))
@@ -66,16 +66,16 @@ class Case(unittest.TestCase):
             (kit / name).symlink_to(real)
         (kit / 'bin').mkdir()
         (kit / 'RELEASE').write_text('999.0.0\n')                  # never older than a Frostline on the machine that runs the tests
-        sdk = self.sdk('iPhoneSimulator.sdk')
-        (kit / 'sdk/iphonesimulator27.3').mkdir(parents=True)
-        (kit / 'sdk/iphonesimulator27.3/SDK').symlink_to(sdk)
-        (kit / 'sdk/default').symlink_to('iphonesimulator27.3')
+        for name, platform, link in (('iPhoneSimulator', 'iphonesimulator', 'default'), ('iPhoneOS', 'iphoneos', 'iphone'))[:1 + iphone]:
+            (kit / 'sdk' / (platform + '27.3')).mkdir(parents=True)
+            (kit / 'sdk' / (platform + '27.3') / 'SDK').symlink_to(self.sdk(name + '.sdk', name))
+            (kit / 'sdk' / link).symlink_to(platform + '27.3')
         return kit
 
-    def sdk(self, name):
+    def sdk(self, name, platform='iPhoneSimulator'):
         import plistlib
-        sdk = self.dir / 'Platforms/iPhoneSimulator.platform/Developer/SDKs' / name
-        self.file(sdk / 'SDKSettings.json', json.dumps({'CanonicalName': 'iphonesimulator27.3', 'Version': '27.3'}))
+        sdk = self.dir / ('Platforms/%s.platform/Developer/SDKs' % platform) / name
+        self.file(sdk / 'SDKSettings.json', json.dumps({'CanonicalName': platform.lower() + '27.3', 'Version': '27.3'}))
         self.file(sdk / 'System/Library/CoreServices/SystemVersion.plist', plistlib.dumps({'ProductBuildVersion': '24A1'}))
         return sdk
 

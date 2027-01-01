@@ -1,4 +1,4 @@
-"""The simulator SDK out of an Xcode download: toolchain/lib/xip_sdk.py, with archives that are made here."""
+"""The SDKs of iOS out of an Xcode download: toolchain/lib/xip_sdk.py, with archives that are made here."""
 import hashlib
 import json
 import lzma
@@ -12,7 +12,7 @@ import zlib
 from support import ROOT, Case, load, unittest
 
 xip_sdk = load('toolchain/lib/xip_sdk.py')
-IN = './Xcode.app/' + xip_sdk.SDK
+IN, IPHONE = ('./Xcode.app/' + xip_sdk.SDK % (one, one) for one in ('iPhoneSimulator', 'iPhoneOS'))
 SETTINGS = json.dumps({'CanonicalName': 'iphonesimulator27.3', 'Version': '27.3'}).encode()
 
 
@@ -45,17 +45,17 @@ def xip(entries, chunk=300, damage=lambda content: content, table=lambda text: t
 
 
 class Xip(Case):
-    def take(self, entries, **how):
+    def take(self, entries, wanted=('iPhoneSimulator',), **how):
         self.file('Xcode.xip', xip(entries, **how))
-        return xip_sdk.install(str(self.dir / 'Xcode.xip'), str(self.dir / 'out'))
+        return xip_sdk.install(str(self.dir / 'Xcode.xip'), str(self.dir / 'out'), wanted)
 
     def test_only_the_sdk_is_taken(self):
         made = self.take([folder('./Xcode.app'), entry('./Xcode.app/Contents/Info.plist', b'x' * 900), folder(IN[:-1]), entry(IN + 'SDKSettings.json', SETTINGS),
                           entry(IN + 'usr/include/a.h', b'int a;\n'), entry(IN + 'usr/bin/tool', b'#!', stat.S_IFREG | 0o755), link(IN + 'usr/include/b.h', 'a.h'),
-                          entry('./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/SDKSettings.json', b'{}'),
+                          entry(IPHONE + 'SDKSettings.json', b'{}'),
                           entry(IN.replace('iPhoneSimulator.sdk/', 'iPhoneSimulator.sdk-other'), b'')])
         sdk = self.dir / 'out/iPhoneSimulator.sdk'
-        self.assertEqual(made, {'sdk': 'iphonesimulator27.3', 'version': '27.3', 'files': 4, 'xip': 'Xcode.xip'})
+        self.assertEqual(made, [{'sdk': 'iphonesimulator27.3', 'version': '27.3', 'files': 4, 'xip': 'Xcode.xip'}])
         self.assertEqual(sorted(str(one.relative_to(sdk)) for one in sdk.rglob('*') if not one.is_dir()), ['SDKSettings.json', 'usr/bin/tool', 'usr/include/a.h', 'usr/include/b.h'])
         self.assertEqual(os.readlink(sdk / 'usr/include/b.h'), 'a.h')
         self.assertEqual([oct((sdk / one).stat().st_mode & 0o777) for one in ('usr/bin/tool', 'usr/include/a.h')], ['0o755', '0o644'])
@@ -68,13 +68,37 @@ class Xip(Case):
         tests = self.dir / 'out/tests'
         self.assertEqual(sorted(str(one.relative_to(tests)) for one in tests.rglob('*') if not one.is_dir()),
                          ['Library/Frameworks/XCTest.framework/XCTest', 'Library/Frameworks/XCTest.framework/a', 'usr/lib/libXCTestSwiftSupport.dylib'])
-        self.assertEqual(made['files'], 1, 'those of the SDK')
+        self.assertEqual(made[0]['files'], 1, 'those of the SDK')
         self.assertEqual([xip_sdk.stays('tests/usr/lib/a', target) for target in ('../b', '../../../iPhoneSimulator.sdk/b', '../../../../b')], [True, False, False])
         with self.assertRaisesRegex(xip_sdk.Refused, 'leads out'):
             self.take([sdk, link(top + 'usr/lib/a', '../../../iPhoneSimulator.sdk/SDKSettings.json')])
         self.assertTrue((tests / 'usr/lib/libXCTestSwiftSupport.dylib').is_file())
         self.take([sdk])
         self.assertFalse(tests.exists(), 'they would be of another Xcode than the SDK')
+        self.take([entry(IPHONE + 'SDKSettings.json', SETTINGS.replace(b'simulator', b'os')), entry(top + 'usr/lib/a', b'no')], ('iPhoneOS',))
+        self.assertFalse(tests.exists(), 'nobody asked for the simulator')
+
+    def test_that_of_the_iphone_too(self):
+        """Both come out of one reading of the file, and a link of one cannot lead into the other"""
+        whole = [entry(IN + 'SDKSettings.json', SETTINGS), entry(IN + 'usr/a.h', b'1'), entry(IPHONE + 'SDKSettings.json', SETTINGS.replace(b'simulator', b'os')), entry(IPHONE + 'usr/a.h', b'2')]
+        made = self.take([*whole, link(IPHONE + 'usr/b.h', 'a.h')], ('iPhoneSimulator', 'iPhoneOS'))
+        self.assertEqual([(one['sdk'], one['files']) for one in made], [('iphonesimulator27.3', 2), ('iphoneos27.3', 3)])
+        self.assertEqual([(self.dir / 'out' / one).read_bytes() for one in ('iPhoneSimulator.sdk/usr/a.h', 'iPhoneOS.sdk/usr/a.h', 'iPhoneOS.sdk/usr/b.h')], [b'1', b'2', b'2'])
+        with self.assertRaisesRegex(xip_sdk.Refused, 'leads out of the SDK'):
+            self.take([*whole, link(IPHONE + 'usr/b.h', '../../iPhoneSimulator.sdk/usr/a.h')], ('iPhoneSimulator', 'iPhoneOS'))
+        with self.assertRaisesRegex(xip_sdk.Refused, 'no SDK for an iPhone in this archive'):
+            self.take(whole[:2], ('iPhoneSimulator', 'iPhoneOS'))
+        self.assertTrue((self.dir / 'out/iPhoneOS.sdk/usr/b.h').is_file(), 'the ones from before stay')
+
+    def test_setup_takes_the_ones_that_it_was_asked_for(self):
+        old = SETTINGS.replace(b'27.3', b'26.5')                # too old for this Swift, so that setup.sh ends there
+        self.file('Xcode.xip', xip([entry(IN + 'SDKSettings.json', old), entry(IPHONE + 'SDKSettings.json', old.replace(b'simulator', b'os'))]))
+        self.file('bin/uname', '#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo aarch64\n').chmod(0o755)
+        for more, taken in (([], ['iPhoneSimulator.sdk']), (['--iphone'], ['iPhoneOS.sdk', 'iPhoneSimulator.sdk'])):
+            done = self.run_tool('bash', ROOT / 'toolchain/setup.sh', '--from-xip', self.dir / 'Xcode.xip', '--prefix', self.dir / 'kit', '--accept-sdk-notice', *more, code=2,
+                                 env={'HOME': str(self.dir), 'PATH': '%s:%s' % (self.dir / 'bin', os.environ['PATH'])})
+            self.assertIn('needs an iOS 27 SDK, this one is 26.5', done.stderr)
+            self.assertEqual(sorted(one for one in os.listdir(self.dir / 'kit-sdk') if one.endswith('.sdk')), taken)
 
     def test_one_file_with_several_names(self):
         self.take([entry(IN + 'SDKSettings.json', SETTINGS), entry(IN + 'a', inode=7, links=2), entry(IN + 'b', b'bytes', inode=7, links=2), entry(IN + 'empty')])
