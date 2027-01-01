@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"frostline/api/https"
@@ -561,6 +562,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			return app.refuse(verb, parsed.JSON, render.ClientPublication, "the service returned no screenshot artifact", nextstep.Frostline("status"), 125)
 		}
 		shot.write(app, reply.Code, parsed.JSON)
+	}
+	if verb == "up" && reply.Code == 0 && app.remote == nil && !dispatchOnly {
+		sayNewerRelease(app.stderr, local.StateDir(), configuredKit(), time.Now())
 	}
 	return reply.Code
 }
