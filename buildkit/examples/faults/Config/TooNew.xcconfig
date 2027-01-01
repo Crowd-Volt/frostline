@@ -1,0 +1,3 @@
+// The fault: made for a newer iOS than that of the phone
+#include "App.xcconfig"
+IPHONEOS_DEPLOYMENT_TARGET[config=Release] = 27.3

@@ -140,8 +140,8 @@ def find(path, name):
     raise Failed('The %s named "%s" does not contain a scheme named "%s". These are there: %s' % (kind(path), Path(path).stem, name, ', '.join(names(path)) or 'none'))
 
 
-def configured(folder, name):
-    """The configuration that the scheme NAME runs. FOLDER is a project, a workspace, or a folder that has them, or has them in its folder ios. None when nothing there has a file of
+def configured(folder, name, action='build'):
+    """The configuration that the scheme NAME runs, or that ACTION of xcodebuild takes. FOLDER is a project, a workspace, or a folder that has them, or has them in its folder ios. None when nothing there has a file of
     that name: the build itself says then what is missing."""
     folder = Path(folder)
     places = [folder] if folder.suffix in ('.xcodeproj', '.xcworkspace') else [one for each in (folder, folder / 'ios') for ending in ('*.xcworkspace', '*.xcodeproj') for one in sorted(each.glob(ending))]
@@ -151,7 +151,7 @@ def configured(folder, name):
         except ValueError:
             continue
         if file:
-            return Scheme(name, one, file).configuration()
+            return Scheme(name, one, file).configuration(action)
     return None
 
 

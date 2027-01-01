@@ -1,0 +1,3 @@
+// The fault: asks for the camera without saying what for
+#include "App.xcconfig"
+INFOPLIST_FILE[config=Mended] = Apps/$(TARGET_NAME)/Camera.plist

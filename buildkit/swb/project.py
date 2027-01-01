@@ -23,6 +23,7 @@ import case_names
 import filetypes
 import packages
 import pbx
+import platforms
 import schemes
 import scripts
 import syncgroups
@@ -106,6 +107,8 @@ def xcconfig(path, seen=(), read=None):
 
 
 class Converter:
+    sdk = 'iphonesimulator'             # or iphoneos (platforms.py)
+
     def __init__(self, xcodeproj):
         self.p = pbx.Project(xcodeproj)
         self.o = self.p.o
@@ -205,8 +208,8 @@ class Converter:
                 if isinstance(value, list) and all(isinstance(word, str) for word in value):  # swift-build takes a list's elements as whole words; Xcode joins them and reads the words again
                     value = ' '.join(value)
                 plain = key.partition('[')[0]
-                if plain == 'SDKROOT' and value == 'iphoneos':
-                    value = 'iphonesimulator'                   # as `xcodebuild -sdk iphonesimulator`; it is the one SDK here
+                if plain == 'SDKROOT' and value in IOS:
+                    value = self.sdk                            # as `xcodebuild -sdk iphonesimulator`; it is the one SDK of this build
                 if plain in PATHS:
                     value = in_disk_case(value, self.p.folder)
                 elif plain in PATH_LISTS and '$' not in value:
@@ -578,7 +581,8 @@ def selected(objects, products, wanted):
     return found, left
 
 
-def convert(path, work, sdk, devroot, locked=False, ios=None):
+def convert(path, work, sdk, devroot, locked=False, ios=None, platform=platforms.SIMULATOR):
+    Converter.sdk = platform.name
     listed = opened(path)
     for one in listed:
         one.leave_out_other_platforms()
@@ -592,7 +596,7 @@ def convert(path, work, sdk, devroot, locked=False, ios=None):
         listed[0].folders.packages += workspace.packages(path)
         own = Path(path, workspace.LOCK)
         lock = own.read_bytes() if own.is_file() else lock
-    package_objects, products = packages.resolve(projects, work, sdk, devroot, lock, locked=locked)
+    package_objects, products = packages.resolve(projects, work, sdk, devroot, lock, 'arm64-apple-ios' + platform.end, locked=locked)
     package_objects = packages.for_ios(package_objects, ios) if ios else package_objects
     objects = [one for project, tree in zip(projects, trees) for one in project.objects(tree, products, known)] + package_objects
     whole = pif('workspace', {'guid': 'WORKSPACE-' + listed[0].p.id, 'name': os.path.basename(path), 'path': path if path.endswith('.xcworkspace') else path + '/project.xcworkspace',
@@ -609,7 +613,7 @@ def main():
     parser.add_argument('--ios')
     parser.add_argument('--locked', action='store_true')
     given = parser.parse_args()
-    objects, products = convert(given.project, given.packages, given.sdk, given.devroot, given.locked, given.ios)
+    objects, products = convert(given.project, given.packages, given.sdk, given.devroot, given.locked, given.ios, platforms.of(given.sdk))
     asked = json.loads(Path(given.wanted).read_text())
     targets, left = selected(objects, products, asked['targets'])
     at = next((number for number, one in enumerate(targets) if one['name'] == asked['main']), None)

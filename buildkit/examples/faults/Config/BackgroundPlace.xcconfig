@@ -1,0 +1,4 @@
+// The fault: follows the place in the background without saying so
+#include "App.xcconfig"
+INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = Shows where you walked
+INFOPLIST_FILE[config=Mended] = Apps/$(TARGET_NAME)/Background.plist

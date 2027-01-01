@@ -1,0 +1,4 @@
+// The fault: a framework that is linked and not in the app
+#include "App.xcconfig"
+EXCLUDED_SOURCE_FILE_NAMES[config=Release] = Helper.framework
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks

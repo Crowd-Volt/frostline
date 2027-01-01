@@ -121,9 +121,10 @@ def submodules(folder):
 
 
 class Project:
-    base = os.environ                   # what a build gets
+    base = os.environ       # what a build gets
     looked, words, settings = False, (), ()
-    own_work, own_log, own_settings, swift_words = 'xcode', 'build.log', (), ()     # `flb dev` builds in a folder of its own, with more settings, and a folder of Swift files with more words for the compiler
+    own_work, own_log, own_settings, swift_words = 'xcode', 'build.log', (), ()     # `flb dev` has a folder and settings of its own
+    sdk, end = 'iphonesimulator', '-simulator'      # commands/ipa.py: iphoneos
 
     def __init__(self, path, options):
         self.options, self.path, given = options, Path(path).resolve(), vars(options).get
@@ -175,7 +176,7 @@ class Project:
         if '--only' in self.words:
             return None
         made = json.loads((work / 'product.json').read_text())['name']
-        app = self.derived / 'Build/Products' / (self.config + '-iphonesimulator') / made
+        app = self.derived / 'Build/Products' / ('%s-%s' % (self.config, self.sdk)) / made
         if app.suffix != '.app' or not app.is_dir():
             raise Fail('%s was built, but it is no app%s' % (name, ': %s' % app if made else ''))
         return app
@@ -312,7 +313,7 @@ class Project:
         said = subprocess.run([swift, 'package', '--package-path', self.root, '--scratch-path', scratch, 'dump-package'], stdout=subprocess.PIPE, env=self.environment())
         if said.returncode:
             raise Fail(ours('advice').unread(self.root))
-        described = json.loads(said.stdout)
+        self.described = described = json.loads(said.stdout)
         ours('ahead').package(self.options.ios, described)
         programs = [one['name'] for one in described['products'] if 'executable' in one['type']] or [one['name'] for one in described['targets'] if one['type'] == 'executable']
         if self.options.target:
@@ -322,8 +323,8 @@ class Project:
         name = programs[0]
         info = self.info(name)
         run([BKIT, 'spm', '-c', self.config.lower(), '--package-path', self.root, '--scratch-path', scratch, '-j', self.jobs, '--product', name,
-             *self.entitlements(info, '--target-linker'), *versions(info, '--target-linker')], self.work / 'build.log', env=self.environment(info))
-        made = list(scratch.glob('arm64-apple-ios*-simulator/%s/%s' % (self.config.lower(), name)))
+             *self.entitlements(info, '--target-linker'), *self.versions(info, '--target-linker')], self.work / 'build.log', env=self.environment(info))
+        made = list(scratch.glob('arm64-apple-ios*%s/%s/%s' % (self.end, self.config.lower(), name)))
         if len(made) != 1:
             raise Fail('SwiftPM built no %s' % name)
         app = self.bundle(made[0], name, info)
@@ -361,7 +362,7 @@ class Project:
             made.unlink(missing_ok=True)
         run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, '-Onone' if self.config == 'Debug' else '-O', *self.swift_words, '-incremental',
              '-output-file-map', self.work / 'outputs.json', '-j%s' % self.jobs, *sources, *linked[1:],
-             *versions(info), '-o', made], self.work / self.own_log, env=self.environment(info))
+             *self.versions(info), '-o', made], self.work / self.own_log, env=self.environment(info))
         for path, value in (('sources.json', now), ('linked.json', linked)):
             (self.work / path).write_text(json.dumps(value))
         return self.sign(self.bundle(made, name, info))
@@ -402,7 +403,7 @@ class Project:
         if self.options.ios:
             env.update(FLB_IOS=self.options.ios)
         if info:
-            env.setdefault('BKIT_TARGET', 'arm64-apple-ios%s-simulator' % info['MinimumOSVersion'])
+            env.setdefault('BKIT_TARGET', 'arm64-apple-ios%s%s' % (info['MinimumOSVersion'], self.end))
         if self.kind == 'package':
             env.update(SWIFT_EXEC_MANIFEST=str(KIT / 'swb/manifest-swiftc'))
         return env
@@ -459,7 +460,7 @@ class Project:
             return {}
         partial, names = self.work / 'catalog.plist', {one.name for catalog in found for one in catalog.iterdir()}
         options = [word for option, folder in (('--app-icon', 'AppIcon.appiconset'), ('--accent-color', 'AccentColor.colorset')) if folder in names for word in (option, folder.split('.')[0])]
-        run([KIT / 'swb/bin/actool', '--compile', app, '--platform', 'iphonesimulator', '--minimum-deployment-target', '26.0', '--target-device', 'iphone',
+        run([KIT / 'swb/bin/actool', '--compile', app, '--platform', self.sdk, '--minimum-deployment-target', '26.0', '--target-device', 'iphone',
              '--target-device', 'ipad', '--output-partial-info-plist', partial, *options, *found], self.work / 'catalog.log', env=dict(os.environ, ACCORD=str(KIT / 'bin/accord')))
         return plistlib.loads(partial.read_bytes()) if partial.is_file() else {}
 
@@ -467,17 +468,16 @@ class Project:
         run([BKIT, 'sign', app], self.work / 'sign.log')
         return app
 
+    def versions(self, info, option='-Xlinker'):
+        """The compiler would write the oldest iOS that the app allows as the SDK's version too, by which iOS chooses between old and new behaviour."""
+        return [part for word in ('-platform_version', 'ios-simulator', info['MinimumOSVersion'], sdk_version()) for part in (option, word)]
+
 
 def sdk_version():
     settings = read_json(KIT / 'sdk/default/SDK/SDKSettings.json')
     if not settings:
         raise Fail('the kit %s has no SDK; run toolchain/setup.sh' % KIT)
     return settings['Version']
-
-
-def versions(info, option='-Xlinker'):
-    """The compiler would write the oldest iOS that the app allows as the SDK's version too. iOS reads that number to choose between old and new behaviour."""
-    return [part for word in ('-platform_version', 'ios-simulator', info['MinimumOSVersion'], sdk_version()) for part in (option, word)]
 
 
 # ---------------------------------------------------------------- the phone
@@ -616,7 +616,7 @@ def build(options, kind=None, project=None):
     began = time.monotonic()
     project = checked(project or (kind or Project)(options.path, options))
     app = project.build()
-    if app:
+    if app and project.end:                 # Frostline opens it itself
         readable(app)
     return project, app, time.monotonic() - began
 

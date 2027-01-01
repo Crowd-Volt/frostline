@@ -10,11 +10,12 @@ import re
 USAGE, DATA, NO_INPUT, SOFTWARE = 64, 65, 66, 70
 ON_A_MAC = 'do that on a Mac or on a macOS runner'
 SIMULATOR = "-destination 'generic/platform=iOS Simulator'"
+AN_IPA = '`flb ipa PATH` makes an .ipa for a real iPhone, signed for nobody'
 ACTIONS = ('build', 'clean', 'test', 'build-for-testing', 'test-without-building')
 TESTS = ('test', 'build-for-testing', 'test-without-building')
 REFUSED_ACTIONS = {
-    'archive': 'archive makes an app for a real iPhone or a Mac, and these tools build for the iOS simulator only: build here with the action build and %s, and archive on a Mac or on a macOS runner' % SIMULATOR,
-    'install': 'install makes an app for a real iPhone or a Mac, and these tools build for the iOS simulator only: use the action build and %s' % SIMULATOR,
+    'archive': 'archive makes an app for a real iPhone or a Mac, and no archive is made here. For the simulator build with the action build and %s; %s; archive on a Mac or on a macOS runner' % (SIMULATOR, AN_IPA),
+    'install': 'install makes an app for a real iPhone or a Mac, and is not done here. For the simulator use the action build and %s; %s' % (SIMULATOR, AN_IPA),
     'installsrc': 'installsrc is not done here: copy the folder of the project',
     'analyze': 'analyze is not done here, because Xcode\'s analyzer is not a part of these tools: leave the action out, or ' + ON_A_MAC,
     'docbuild': 'docbuild is not done here, because docc is not a part of these tools: leave the step out, or ' + ON_A_MAC}
@@ -41,9 +42,9 @@ FULFILLED = {'-skipPackagePluginValidation', '-skipMacroValidation', '-skipPacka
 IDLE = {'-showBuildTimingSummary', '-disablePackageRepositoryCache', '-run-tests-until-failure', '-includeScreenshots', '-mergeImport'}
 SETUP = {'-runFirstLaunch', '-checkFirstLaunchStatus', '-license', '-downloadAllPlatforms', '-prepareDeviceSupport'}
 REFUSED = {
-    '-exportArchive': '-exportArchive makes a file for the App Store or for a real iPhone, and these tools make neither: ' + ON_A_MAC,
+    '-exportArchive': '-exportArchive makes a file for the App Store or for a real iPhone, and is not done here. %s; for the App Store %s' % (AN_IPA, ON_A_MAC),
     '-exportNotarizedApp': '-exportNotarizedApp is for apps of a Mac: ' + ON_A_MAC,
-    '-create-xcframework': '-create-xcframework is not done here, because the parts for a real iPhone cannot be built: ' + ON_A_MAC,
+    '-create-xcframework': '-create-xcframework is not done here: ' + ON_A_MAC,
     '-exportLocalizations': '-exportLocalizations is not done here: ' + ON_A_MAC, '-importLocalizations': '-importLocalizations is not done here: ' + ON_A_MAC,
     '-alltargets': '-alltargets is not done here: name the targets with -target, or a scheme that builds them with -scheme',
     '-dry-run': '-dry-run is not done here: -showBuildSettings says what a build would take', '-n': '-n is not done here: -showBuildSettings says what a build would take',
@@ -178,7 +179,7 @@ class Line:
                 raise Refused("-destination '%s': these tools build for arm64 only: leave arch= out" % one, SOFTWARE)
             named = True
         if not named and not self.has('-xctestrun'):                # the products say what they are for
-            raise Refused('the line names neither -sdk nor -destination, so xcodebuild builds it for a real iPhone, and these tools build for the iOS simulator only: add -sdk iphonesimulator', SOFTWARE)
+            raise Refused('the line names neither -sdk nor -destination, so xcodebuild builds it for a real iPhone. A line builds for the iOS simulator only here: add -sdk iphonesimulator. ' + AN_IPA, SOFTWARE)
 
     def processor(self):
         archs = [self.one('-arch')] if self.has('-arch') else (self.value('ARCHS') or 'arm64').split()

@@ -1,0 +1,2 @@
+// The fault: writes a program into memory and runs it
+#include "App.xcconfig"

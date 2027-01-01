@@ -9,6 +9,7 @@ flb dev Hello          # the same, and then each edit that you save goes to the 
 flb test MyApp         # run the unit tests and UI tests of a project of yours
 flb build MyApp        # only build it; the last line is the path of the .app
 flb xcodebuild -scheme MyApp -sdk iphonesimulator build    # or keep the line that your project has for a Mac
+flb ipa MyApp          # an .ipa for a real iPhone, signed for nobody
 ```
 
 It builds Xcode projects and workspaces, with pods and packages, and apps of React Native, Expo, Flutter and Kotlin Multiplatform. This is alpha
@@ -123,6 +124,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **Resources** | asset catalogs with app icons, storyboards and xibs, Core Data models, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md); how near storyboards come to Xcode's: [docs/storyboards.md](docs/storyboards.md) |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 | **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
+| **For an iPhone** | an `.ipa` that you sign yourself: [docs/iphone.md](docs/iphone.md) |
 | **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |
 | **Scripts and CI** | lines of `xcodebuild` as they are, and an action for GitHub's runners: [docs/xcodebuild.md](docs/xcodebuild.md) |
 
@@ -130,7 +132,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 
 Build such an app with Xcode for now. A phone here starts that build too ([Getting started](../docs/getting-started.md#4-your-app)).
 
-- **Builds for a real iPhone and for the App Store.** `flb` makes apps for the simulator alone.
+- **Builds for the App Store.** An app for a real iPhone is made, but signed for nobody: [docs/iphone.md](docs/iphone.md).
 - **These stop the build with a message that says so:** SceneKit's shader caches (`.scncache`), and whatever the compiler for
   storyboards and xibs does not know yet. A storyboard whose names would lie outside the build folder is refused.
 - **Some Metal functions are left out**, and every build ends with their names. The app starts without them: [which ones](docs/resources.md#metal).

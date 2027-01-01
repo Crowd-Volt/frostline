@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -B
-"""Build targets of an Xcode project for the iOS simulator with swift-build, the engine inside Xcode.
+"""Build targets of an Xcode project for the iOS simulator, or for a real iPhone when SDK is the iPhone's, with swift-build, the engine inside Xcode.
 
   build.py [OPTION]... PROJECT TARGET WORK CONFIGURATION [NAME=VALUE]...     (called by `bkit swb`, which sets SDK, SDK_VERSION and IOSSIM_RT)
 
@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE))
 import kept  # noqa: E402
 import left_out  # noqa: E402
 import listen  # noqa: E402
+import platforms  # noqa: E402
 import previews  # noqa: E402
 import store  # noqa: E402
 import testfiles  # noqa: E402
@@ -62,6 +63,9 @@ LIKE_APPLE = '-Xcc -fclang-abi-compat=4.0 -Xcc -fno-strict-return -Xcc -fno-assu
 SETTING = re.compile(r'([^=\[]+(?:\[[^\]]*\])*)=(.*)', re.S)         # NAME=VALUE or NAME[sdk=iphonesimulator*]=VALUE
 
 MARK = 'made-by-flb'                                                  # in a folder of the caller's: what lies in its Build is ours
+# what an iPhone's platform has other than the simulator's, as Xcode's own description of it says
+IPHONE_PROPERTIES = {'DEBUG_INFORMATION_FORMAT': 'dwarf-with-dsym', 'TARGETED_DEVICE_FAMILY': '1', 'PLIST_FILE_OUTPUT_FORMAT': 'binary', 'STRINGS_FILE_OUTPUT_ENCODING': 'binary',
+                     'INFOPLIST_OUTPUT_FORMAT': 'binary', 'ARCHS': '$(ARCHS_STANDARD)', 'SDKROOT': 'iphoneos', 'CODE_SIGN_CONTEXT_CLASS': 'XCiPhoneOSCodeSignContext'}
 
 
 def say(text):
@@ -109,8 +113,9 @@ class Build:
         self.sdk, self.version = Path(os.environ['SDK']), os.environ['SDK_VERSION']
         self.derived = Path(data).resolve() if data else self.work / 'dd'
         self.devroot, self.data = self.work / 'devroot', self.derived / 'Build'
-        self.platform = self.devroot / 'Platforms/iPhoneSimulator.platform'
-        self.tests = testfiles.of_kit(KIT, 'iphonesimulator' + self.version)            # Xcode's own test files, when the kit has them
+        self.on = platforms.of(self.sdk)
+        self.platform = self.devroot / 'Platforms' / (self.on.folder + '.platform')
+        self.tests = testfiles.of_kit(KIT, self.on.name + self.version)            # Xcode's own test files, when the kit has them
         self.env = {name: value for name, value in os.environ.items() if not SESSION.match(name)}
         self.env.update(
             PATH=os.pathsep.join([str(FRONTS), str(SWIFT), os.environ['PATH']]), FL_SDK=str(self.sdk), FL_DEVELOPER_DIR=str(self.devroot),
@@ -166,7 +171,7 @@ class Build:
                 shutil.rmtree(self.work / 'packages')
             link(self.work / 'packages/umbrella/.build', packages)
         done = subprocess.run([sys.executable, '-I', '-B', str(HERE / 'project.py'), str(self.project), str(self.work / 'project.pif.json'), '--packages', str(self.work / 'packages'), '--sdk', str(self.sdk),
-                               '--devroot', str(self.devroot), '--wanted', str(self.work / 'wanted.json'), '--products', str(self.data / 'Products' / (self.config + '-iphonesimulator')), *['--locked'] * self.locked,
+                               '--devroot', str(self.devroot), '--wanted', str(self.work / 'wanted.json'), '--products', str(self.data / 'Products' / ('%s-%s' % (self.config, self.on.name))), *['--locked'] * self.locked,
                                *(['--ios', os.environ['FLB_IOS']] if os.environ.get('FLB_IOS') else [])], env=self.env, stdout=sys.stderr)
         self.source_packages()
         return done.returncode
@@ -213,6 +218,7 @@ class Build:
     def settings_of(self, project, identity, name):
         """The build settings of one target. Nothing but its settings is read: a script that asks for them can make the files that the rest of the project needs."""
         import project as reader
+        reader.Converter.sdk = self.on.name
         folder = self.work / 'actions' / hashlib.sha256(('%s %s %s' % (project, identity, name)).encode()).hexdigest()[:12]
         try:
             objects, target = reader.alone(project or str(self.project), identity, name, os.environ.get('FLB_IOS') or None)
@@ -238,17 +244,17 @@ class Build:
     def platform_folder(self):
         """swift-build finds a platform by an Info.plist that comes with Xcode. This one is our own; the SDK in it is a link."""
         build = plistlib.loads((self.sdk / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())['ProductBuildVersion']
-        for name in ('iPhoneSimulator.sdk', 'iPhoneSimulator%s.sdk' % self.version):
+        for name in ('%s.sdk' % self.on.folder, '%s%s.sdk' % (self.on.folder, self.version)):
             link(self.platform / 'Developer/SDKs' / name, self.sdk)
         write(self.platform / 'version.plist', plistlib.dumps({'ProductBuildVersion': build}))
         write(self.platform / 'Info.plist', plistlib.dumps({
-            'Type': 'Platform', 'Name': 'iphonesimulator', 'Identifier': 'com.apple.platform.iphonesimulator', 'Version': self.version, 'Description': 'iOS Simulator',
-            'FamilyName': 'iOS', 'FamilyDisplayName': 'iOS', 'FamilyIdentifier': 'ios', 'FamilyPlatforms': {'Device': 'iphoneos', 'Simulator': 'iphonesimulator'},
+            'Type': 'Platform', 'Name': self.on.name, 'Identifier': 'com.apple.platform.' + self.on.name, 'Version': self.version, 'Description': self.on.calls,
+            'FamilyName': 'iOS', 'FamilyDisplayName': 'iOS', 'FamilyIdentifier': self.on.family, 'FamilyPlatforms': {'Device': 'iphoneos', 'Simulator': 'iphonesimulator'},
             'IsDeploymentPlatform': True,
             'DefaultProperties': {'DEFAULT_COMPILER': 'com.apple.compilers.llvm.clang.1_0', 'DEPLOYMENT_TARGET_SETTING_NAME': 'IPHONEOS_DEPLOYMENT_TARGET',
-                                  'COMPRESS_PNG_FILES': 'NO', 'STRIP_PNG_TEXT': 'NO', **(testfiles.SETTINGS if self.tests else {'NO_XCTEST': 'YES'})},
+                                  'COMPRESS_PNG_FILES': 'NO', 'STRIP_PNG_TEXT': 'NO', **(testfiles.SETTINGS if self.tests else {'NO_XCTEST': 'YES'}), **(IPHONE_PROPERTIES if self.on is platforms.IPHONE else {})},
             # what every product's Info.plist gets
-            'AdditionalInfo': {'CFBundleSupportedPlatforms': ['iPhoneSimulator'], 'DTPlatformName': 'iphonesimulator', 'DTPlatformVersion': self.version,
+            'AdditionalInfo': {'CFBundleSupportedPlatforms': [self.on.folder], 'DTPlatformName': self.on.name, 'DTPlatformVersion': self.version,
                                'DTPlatformBuild': '$(PLATFORM_PRODUCT_BUILD_VERSION)', 'DTSDKBuild': '$(SDK_PRODUCT_BUILD_VERSION)', 'DTSDKName': '$(SDK_NAME)', 'DTCompiler': '$(GCC_VERSION)',
                                'DTXcode': '$(XCODE_VERSION_ACTUAL)', 'DTXcodeBuild': '$(XCODE_PRODUCT_BUILD_VERSION)', 'MinimumOSVersion': '$($(DEPLOYMENT_TARGET_SETTING_NAME))'}}))
         for name in ('Library', 'usr/lib'):                                             # as in Xcode's own platform, where every build can see them
@@ -261,7 +267,7 @@ class Build:
     def helpers(self):
         """Small libraries and programs that Xcode has and the open toolchain has not, compiled from our own sources with the user's SDK: the parts of Swift for
         older versions of iOS (compat/), and the empty program of a sticker pack (stubs/)"""
-        clang = [str(SWIFT / 'clang'), '-target', 'arm64-apple-ios13.0-simulator', '-isysroot', str(self.sdk)]
+        clang = [str(SWIFT / 'clang'), '-target', 'arm64-apple-ios13.0' + self.on.end, '-isysroot', str(self.sdk)]
         library, stub = self.work / 'helpers/libflswiftcompat.a', self.platform / 'Library/Application Support/MessagesApplicationExtensionStub/MessagesApplicationExtensionStub'
         if not library.is_file():
             library.parent.mkdir(parents=True, exist_ok=True)
@@ -285,7 +291,7 @@ class Build:
 
     # ------------------------------------------------------------ settings
     def settings(self):
-        """The file with the settings that differ from Xcode's. All that touch compiling are for the simulator alone: macros and the programs of build plugins
+        """The file with the settings that differ from Xcode's. All that touch compiling are for the app's platform alone: macros and the programs of build plugins
         are made for this machine, with swift-build's own defaults."""
         project = self.work / 'project.pif.json'
         overlay = previews.overlay(previews.roots_of(json.loads(project.read_text())), self.work / 'previews') if project.is_file() and self.only is None else None
@@ -293,7 +299,7 @@ class Build:
         darwin, xcode = KIT / 'darwin-resource', self.xcode()
         plugins = ' '.join('-load-plugin-executable %s#%s' % (one, one.name) for one in sorted((KIT / 'macros/bin').glob('*Macros')))
         plain = {
-            'SDKROOT': 'iphonesimulator',
+            'SDKROOT': self.on.name,
             'SWIFT_EXEC': SWIFT / 'swiftc', 'ASSETCATALOG_EXEC': FRONTS / 'actool', 'IBC_EXEC': FRONTS / 'ibtool', 'CODESIGN': FRONTS / 'codesign',
             'FL_CPP_EXEC': SWIFT / 'clang',                     # the preprocessor for Info.plist files (engine patch 0032)
             'FL_DTRACE_EXEC': FRONTS / 'dtrace',                # for the .d files of a project (engine patch 0050)
@@ -319,7 +325,7 @@ class Build:
         # The store of compiled files is for C++, and for C that imports no modules. Tests look for files beside __FILE__, which the store writes in another way.
         page = '"%s%s"' % (store.PAGE, self.work / 'store/page')
         plain.update(FL_STORE_C_=page, FL_STORE_C_NO=page, FL_STORE_IN_xctest='"%s%s"' % (store.PAGE, store.NONE))
-        simulator = {
+        app = {
             'ARCHS': 'arm64', 'ONLY_ACTIVE_ARCH': 'YES', 'CODE_SIGN_IDENTITY': '-', 'ALTERNATE_LINKER': 'lld', 'MODULE_VERIFIER_KIND': 'builtin',
             'CC': KIT / 'c-family/bin/clang', 'CPLUSPLUS': KIT / 'c-family/bin/clang++',
             'OTHER_CFLAGS': '$(inherited) -resource-dir %s %s $(FL_STORE_C_$(CLANG_ENABLE_MODULES)) $(FL_STORE_IN_$(WRAPPER_EXTENSION)) %s' % (resources, other_case, before_15),
@@ -330,26 +336,39 @@ class Build:
                                                                                     ' -vfsoverlay "%s"' % overlay if overlay else ''),
             # -L: libswiftCxx.a and libswiftCxxStdlib.a, which Swift that reads C++ asks for. -lc++: Apple's toolchain adds it to every program by itself
             'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++ $(FL_TESTS_IN_$(WRAPPER_EXTENSION)) $(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'
-                             % (self.sdk / 'System/Library/SubFrameworks', darwin / 'iphonesimulator', os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),
+                             % (self.sdk / 'System/Library/SubFrameworks', darwin / self.on.name, os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),
             'OTHER_LDRFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER))',
             # clang takes a prefix header that is compiled as a module of the same name for a module of C++20. Included as text it is the same code.
             'GCC_PRECOMPILE_PREFIX_HEADER': 'NO'}
+        if self.on is platforms.IPHONE:
+            app.update(self.for_an_iphone(app))
         # What the caller sets goes on top. But where ours are put behind the project's (flags for the compilers), his take the project's place and ours stay behind them.
         behind, on_top = [], []
         for name, value in self.more:
-            ours = {**plain, **simulator}.get(name.partition('[')[0])
-            if ours is not None and name.partition('[')[0] in simulator and not adds(ours):
+            ours = {**plain, **app}.get(name.partition('[')[0])
+            if ours is not None and name.partition('[')[0] in app and not adds(ours):
                 if value != ours:
                     print('warning: the setting %s=%s has no effect; these tools build with %s' % (name, value, ours), file=sys.stderr)
                 continue
             if '\n' in value or '\r' in value:                  # a line of an .xcconfig cannot hold it, and what follows would be a setting of its own
                 raise ValueError('the setting %s holds a line break, which these tools cannot give to the engine' % name)
             (behind if adds(ours) else on_top).append((name, plain_value(value)))
-        given = {'commandLineConfigPath': self.settings_file(lines(plain.items()) + lines(('%s[sdk=iphonesimulator*]' % name, value) for name, value in simulator.items()) + lines(on_top))}
+        given = {'commandLineConfigPath': self.settings_file(lines(plain.items()) + lines(('%s[sdk=%s*]' % (name, self.on.name), value) for name, value in app.items()) + lines(on_top))}
         if behind or self.xcconfigs:
             files = [Path(one).resolve() for one in self.xcconfigs]
             given['environmentConfigPath'] = self.settings_file(''.join('#include "%s"\n' % one for one in files) + lines(behind) + ''.join('// %s\n' % one for one in self.contents(files)))
         return given
+
+    def for_an_iphone(self, app):
+        """What of the settings APP is different for a real iPhone. The app is signed for nobody (ad hoc) and says in its signature what the project's entitlements claim, no more: that
+        is for a machine that runs an iPhone's own software and takes such an app. Whoever has a certificate of Apple's signs it again."""
+        return {
+            # The linker takes the newer form of its tables by itself where every iOS that the app allows reads it (13.4).
+            # Swift links the frameworks of packages without the name of the SDK, and the linker would then write the oldest iOS that the app allows as its version.
+            'OTHER_LDFLAGS': app['OTHER_LDFLAGS'].replace(' -Xlinker -fixup_chains', ' $(FL_SDK_$(LINKER_DRIVER))'),
+            'FL_SDK_swiftc': '-Xclang-linker -isysroot -Xclang-linker %s' % self.sdk, 'FL_SDK_clang': '',
+            'AD_HOC_CODE_SIGNING_ALLOWED': 'YES', 'PROVISIONING_PROFILE_REQUIRED': 'NO', 'CODE_SIGN_STYLE': 'Manual', 'PROVISIONING_PROFILE_SPECIFIER': '', 'PROVISIONING_PROFILE': '',
+            'PBXCP_BITCODE_STRIP_TOOL': FRONTS / 'bitcode_strip'}
 
     def settings_file(self, text):
         """The path of a file with TEXT. swift-build knows the file by its name and reads it once, so the name changes with the content."""
@@ -366,18 +385,14 @@ class Build:
         return ['%s %s' % (hashlib.sha256(Path(one).read_bytes()).hexdigest(), one) for one in read]
 
     def xcode(self):
-        """(version, build) of the Xcode that the SDK comes in, as an app's Info.plist names it"""
-        known = dict(re.findall(r'([0-9.]+)=(\S+)', (KIT / 'sdks.txt').read_text())) if (KIT / 'sdks.txt').is_file() else {}
-        numbers = (self.version.split('.') + ['0', '0'])[:3]
-        version, _, build = known.get(self.version, '').partition(':')
-        return version or '%s%s%s' % tuple(numbers), build
+        return platforms.xcode(self.version, KIT)
 
     # ------------------------------------------------------------ the engine
     def engine(self, settings, targets, what='build', folder=None):
         """(exit status, what it said) of a build of TARGETS, identifiers, or of a question for their settings (WHAT). FOLDER: where the project for it lies"""
         folder, scheme = folder or self.work, self.scheme or None
         parameters = {'action': 'build', 'configurationName': self.config, 'overrides': settings,
-                      'activeRunDestination': {'platform': 'iphonesimulator', 'sdk': 'iphonesimulator', 'sdkVariant': None, 'targetArchitecture': 'arm64', 'supportedArchitectures': ['arm64'],
+                      'activeRunDestination': {'platform': self.on.name, 'sdk': self.on.name, 'sdkVariant': None, 'targetArchitecture': 'arm64', 'supportedArchitectures': ['arm64'],
                                                'disableOnlyActiveArch': False, 'hostTargetedPlatform': None}}
         request = folder / 'request.json'
         write(request, json.dumps({

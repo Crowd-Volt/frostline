@@ -6,11 +6,11 @@
                                                     that SDK, as CMake's files for iOS ask; `xcrun` knows which there is
   xcodebuild -list [-project FILE]                  the targets, configurations and schemes of a project, as Flutter's tool asks for them to see whether it can be read
   xcodebuild -resolvePackageDependencies            nothing: the packages come when the app is built
-  xcodebuild build -scheme NAME [-sdk iphonesimulator] [-destination 'generic/platform=iOS Simulator'] [-configuration NAME]
+  xcodebuild build -scheme NAME [-sdk iphonesimulator|iphoneos] [-destination 'generic/platform=iOS Simulator'|'generic/platform=iOS'] [-configuration NAME]
              [-derivedDataPath FOLDER] [NAME=VALUE]...
       in the folder of a Swift package: its product NAME, as Expo builds its package expo-modules-jsi. A dynamic library becomes a framework in
-      Products/CONFIGURATION-iphonesimulator/PackageFrameworks, with its module beside that folder and its header for Objective-C in
-      Intermediates.noindex/GeneratedModuleMaps-iphonesimulator. The settings go on top of the kit's, SYMROOT and OBJROOT say other places for the two folders."""
+      Products/CONFIGURATION-SDK/PackageFrameworks, with its module beside that folder and its header for Objective-C in
+      Intermediates.noindex/GeneratedModuleMaps-SDK. The settings go on top of the kit's, SYMROOT and OBJROOT say other places for the two folders."""
 import json
 import os
 import re
@@ -21,6 +21,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / 'swb'))
 import listen  # noqa: E402
+import platforms  # noqa: E402
 import schemes  # noqa: E402
 
 WITH_VALUE = {'-scheme', '-sdk', '-destination', '-configuration', '-derivedDataPath'}
@@ -107,8 +108,12 @@ def package(words):
             stop('%s cannot be done on Linux with this version of flb' % word)
     if 'build' not in words or '-scheme' not in given or not (package / 'Package.swift').is_file():
         stop('only one scheme of a Swift package can be built, in the folder of that package')
-    if given.get('-sdk', 'iphonesimulator') != 'iphonesimulator' or given.get('-destination', 'generic/platform=iOS Simulator') != 'generic/platform=iOS Simulator':
-        stop('%s %s: only the simulator of iOS can be built for' % (given.get('-sdk', ''), given.get('-destination', '')))
+    on = next((one for one in (platforms.SIMULATOR, platforms.IPHONE) if given.get('-sdk', one.name) == one.name and given.get('-destination', 'generic/platform=' + one.calls) == 'generic/platform=' + one.calls), None)
+    if not on:
+        stop('%s %s: only iOS can be built for, an iPhone or the simulator' % (given.get('-sdk', ''), given.get('-destination', '')))
+    sdk = KIT / 'sdk' / ('iphone' if on is platforms.IPHONE else 'default') / 'SDK'
+    if not sdk.is_dir():
+        stop('-sdk %s: that SDK is not on this machine; setup.sh takes it (buildkit/README.md)' % on.name)
     data, config = Path(given.get('-derivedDataPath') or package / '.build/DerivedData').resolve(), given.get('-configuration', 'Debug')
     work, project = data / 'flb', data / 'UsesPackage.xcodeproj'
     project.mkdir(parents=True, exist_ok=True)
@@ -118,7 +123,7 @@ def package(words):
     if 'BUILD_LIBRARY_FOR_DISTRIBUTION=YES' in settings and re.search(r'interoperabilityMode\(\s*\.Cxx', (package / 'Package.swift').read_text(errors='replace')):
         settings.append('OTHER_SWIFT_FLAGS=$(inherited) -enable-experimental-feature AssumeResilientCxxTypes')
     try:
-        listen.run([KIT / 'bin/bkit', 'swb', project, 'UsesPackage', work, config, *settings], data / 'build.log')
+        listen.run([KIT / 'bin/bkit', 'swb', project, 'UsesPackage', work, config, *settings], data / 'build.log', env=dict(os.environ, BKIT_SDK=str(sdk)))
     except listen.Fail as failure:
         stop(str(failure))
     names = {SETTING.fullmatch(one)[1] for one in settings}

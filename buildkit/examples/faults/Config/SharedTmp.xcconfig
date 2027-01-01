@@ -1,0 +1,2 @@
+// The fault: writes to /tmp
+#include "App.xcconfig"

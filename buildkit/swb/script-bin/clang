@@ -1,7 +1,8 @@
 #!/usr/bin/env -S python3 -I -B
 """clang, clang++, cc and c++ for the scripts of a project. Xcode's compile for the SDK in $SDKROOT; the open ones compile for this machine.
 
-  - What the command itself says decides: a target, or the oldest iOS it is for (-mios-simulator-version-min=...), or an Apple processor (-arch).
+  - What the command itself says decides: a target, or the oldest iOS it is for (-mios-simulator-version-min=..., in a build for an iPhone also -miphoneos-version-min=...), or an
+    Apple processor (-arch).
   - Then the options do. Some only a linker of Linux has: Rust links the programs of its own build that way. Some only Apple's has: a script of Expo makes an empty
     library with them while pods are installed.
   - Else a script of a build compiles for the app. A script that takes $SDKROOT out of its environment gets a program for this machine, as on a Mac.
@@ -13,8 +14,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
+sys.path.insert(0, str(KIT / 'swb'))
+import platforms  # noqa: E402
+
 NAME = 'clang++' if sys.argv[0].endswith('++') else 'clang'
-OLDEST = '-miphonesimulator-version-min=', '-mios-simulator-version-min='
+OLDEST = {platforms.SIMULATOR: ('-miphonesimulator-version-min=', '-mios-simulator-version-min='), platforms.IPHONE: ('-miphoneos-version-min=', '-mios-version-min=')}
 OF_LINUX = re.compile(r'(-Wl,(.*,)?)?(--as-needed|--no-as-needed|-z|--eh-frame-hdr|--gc-sections|--version-script|-soname|-Bstatic|-Bdynamic|--start-group|--hash-style|--dynamic-linker)([,=].*)?'
                       r'|-lgcc(_s)?|-static-libgcc|-fuse-ld=(bfd|gold|mold)')
 OF_APPLE = {'-dynamiclib', '-bundle', '-install_name', '-framework'}
@@ -24,8 +28,9 @@ NO_LINK = {'-c', '-S', '-E', '-M', '-MM', '-fsyntax-only', '-dumpmachine', '--ve
 def told(words, env):
     """None for a program for this machine, else the words for the kit's clang"""
     after = dict(zip(words, words[1:]))
+    on = platforms.of(env['SDKROOT']) if env.get('SDKROOT') and (Path(env['SDKROOT']) / 'SDKSettings.json').is_file() else platforms.SIMULATOR
     target = after.get('-target') or after.get('--target') or next((word.partition('=')[2] for word in words if word.startswith('--target=')), None)
-    oldest = next((word.partition('=')[2] for word in words if word.startswith(OLDEST)), None)
+    oldest, wants = next(((word.partition('=')[2], one) for one in dict.fromkeys((platforms.SIMULATOR, on)) for word in words if word.startswith(OLDEST[one])), (None, on))
     says_nothing = not target and not oldest and '-arch' not in words
     if target and '-apple-' not in target or says_nothing and (not env.get('SDKROOT') and not OF_APPLE & set(words) or any(map(OF_LINUX.fullmatch, words))):
         return None
@@ -38,10 +43,11 @@ def told(words, env):
         while '-arch' in words:                                 # the same one twice, as React Native's script for glog says it
             at = words.index('-arch')
             words = words[:at] + words[at + 2:]
-        target = '%s-apple-ios%s-simulator' % (processor, oldest or env.get('IPHONEOS_DEPLOYMENT_TARGET', ''))
+        target = '%s-apple-ios%s%s' % (processor, oldest or env.get('IPHONEOS_DEPLOYMENT_TARGET', ''), wants.end)
         more += ['-target', target]
-    if '-isysroot' not in words and target.endswith('-simulator'):
-        more += ['-isysroot', env.get('SDKROOT') or str((KIT / 'sdk/default/SDK').resolve())]
+    if '-isysroot' not in words and (target.endswith('-simulator') or on is platforms.IPHONE and '-apple-ios' in target):
+        simulator = target.endswith('-simulator')
+        more += ['-isysroot', env['SDKROOT'] if env.get('SDKROOT') and simulator == (on is platforms.SIMULATOR) else str((KIT / 'sdk/default/SDK').resolve())]
     if not NO_LINK & set(words):
         more += ['-fuse-ld=lld', '--ld-path=%s' % (KIT / 'swb/bin/ld64')]
     return [*more, *words]

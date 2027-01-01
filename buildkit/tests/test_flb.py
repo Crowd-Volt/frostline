@@ -105,7 +105,7 @@ def add(commands):
 class Building(Command):
     def test_a_package_says_which_sdk_it_was_built_with(self):
         with unittest.mock.patch.object(flb, 'sdk_version', lambda: '27.3'):
-            words = flb.versions({'MinimumOSVersion': '26.0'}, '--target-linker')
+            words = self.project({}).versions({'MinimumOSVersion': '26.0'}, '--target-linker')
         self.assertEqual(words[::2], ['--target-linker'] * 4)
         self.assertEqual(words[1::2], ['-platform_version', 'ios-simulator', '26.0', '27.3'])
 

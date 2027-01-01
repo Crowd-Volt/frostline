@@ -13,6 +13,7 @@ from test_project import FRAMEWORK, ProjectCase, phases
 sys.path.insert(0, str(ROOT / 'swb'))
 import packages                     # noqa: E402
 import pbx                          # noqa: E402
+import platforms                    # noqa: E402
 import project                      # noqa: E402
 import scripts                      # noqa: E402
 import workspace                    # noqa: E402
@@ -88,11 +89,11 @@ class Workspaces(ProjectCase):
         self.file(self.dir / 'App.xcworkspace' / workspace.LOCK, 'the workspace')
         self.file('App.xcodeproj/' + packages.LOCK, 'the project')
         asked = []
-        with unittest.mock.patch.object(packages, 'resolve', lambda projects, work, sdk, devroot, lock, locked: asked.append((packages.asked_for(projects)[0], lock)) or ([], {})):
+        with unittest.mock.patch.object(packages, 'resolve', lambda projects, work, sdk, devroot, lock, triple, locked: asked.append((packages.asked_for(projects)[0], lock, triple)) or ([], {})):
             self.convert(path)
-            project.convert(str(self.dir / 'App.xcodeproj'), 'w', 's', 'd')
-        self.assertEqual(asked[0], ({'core': ('.package(path: "%s")' % (self.dir / 'Core'), str(self.dir / 'Core'))}, b'the workspace'))
-        self.assertEqual(asked[1], ({}, b'the project'))
+            project.convert(str(self.dir / 'App.xcodeproj'), 'w', 's', 'd', platform=platforms.IPHONE)
+        self.assertEqual(asked[0], ({'core': ('.package(path: "%s")' % (self.dir / 'Core'), str(self.dir / 'Core'))}, b'the workspace', 'arm64-apple-ios-simulator'))
+        self.assertEqual(asked[1], ({}, b'the project', 'arm64-apple-ios'))
 
     def test_the_packages_are_asked_for_again_when_the_workspace_has_other_versions(self):
         self.project({'P': {'packageReferences': ['A']}, 'A': test_packages.AskedFor.REMOTE})
@@ -387,11 +388,20 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         shutil.rmtree(self.dir / 'data')
         call('-derivedDataPath', self.dir / 'data', 'SYMROOT=/a', 'OBJROOT=/b')
         self.assertFalse((self.dir / 'data/Build').exists())
-        for more in (['archive'], ['-project', 'x'], ['-destination', 'generic/platform=iOS'], ['-sdk', 'iphoneos']):
+        for more in (['archive'], ['-project', 'x'], ['-destination', 'generic/platform=iOS'], ['-sdk', 'iphoneos'], ['-sdk', 'macosx']):
             with self.subTest(more):
                 self.assertIn('error: xcodebuild: ', call(*more, code=65))
         self.stand_in(bkit, 'print("a.swift:1:1: error: no such thing"); sys.exit(1)')
         self.assertIn('no such thing', call(code=65))
+        # for a real iPhone, as Expo asks for it in a build for one
+        words = [*words[:3], '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS']
+        self.assertIn('that SDK is not on this machine; setup.sh takes it', call(code=65))
+        (kit / 'sdk/iphone').symlink_to(self.sdk('iPhoneOS.sdk', 'iPhoneOS').parent.parent.parent)
+        (kit / 'sdk/iphone/SDK').symlink_to(self.sdk('iPhoneOS.sdk', 'iPhoneOS'))
+        self.stand_in(bkit, "import os; os.makedirs(sys.argv[4] + '/dd/Build/Products/x', exist_ok=True); os.makedirs(sys.argv[4] + '/dd/Build/Intermediates.noindex', exist_ok=True); print(os.environ['BKIT_SDK'], file=open(sys.argv[0] + '.sdk', 'w'))")
+        call('-derivedDataPath', self.dir / 'other')
+        with open(str(bkit) + '.sdk') as said:
+            self.assertEqual(said.read().strip(), str(kit / 'sdk/iphone/SDK'))
         self.assertIn('in the folder of that package', self.run_tool(kit / 'swb/bin/xcodebuild', *words, code=65, cwd=self.dir).stderr)
 
 

@@ -113,6 +113,27 @@ class Building(support.Case):
         (self.tools / 'sdk/iphonesimulator27.3/tests').rename(self.dir / 'gone')
         self.assertEqual((properties().get('NO_XCTEST'), (developer / 'Library').is_symlink()), ('YES', False))
 
+    def test_for_a_real_iphone(self):
+        sdk = self.sdk('iPhoneOS.sdk', 'iPhoneOS')
+        with unittest.mock.patch.dict(os.environ, SDK=str(sdk)):
+            given, one = self.settings()[1], self.one()
+            one.platform_folder()
+            one.helpers()
+        self.assertEqual(given['SDKROOT'], 'iphoneos')
+        self.assertEqual([name for name in given if 'iphonesimulator' in name], [], 'a setting for the simulator would do nothing')
+        self.assertEqual((given['AD_HOC_CODE_SIGNING_ALLOWED[sdk=iphoneos*]'], given['CODE_SIGN_IDENTITY[sdk=iphoneos*]']), ('YES', '-'))
+        link = given['OTHER_LDFLAGS[sdk=iphoneos*]']
+        self.assertNotIn('-fixup_chains', link, 'iOS before 13.4 reads none')
+        self.assertIn(' $(FL_SDK_$(LINKER_DRIVER)) ', link)
+        self.assertEqual(given['FL_SDK_swiftc[sdk=iphoneos*]'], '-Xclang-linker -isysroot -Xclang-linker %s' % sdk, 'the oldest iOS would become the version of the SDK')
+        folder = self.dir / 'work/devroot/Platforms/iPhoneOS.platform'
+        info = plistlib.loads((folder / 'Info.plist').read_bytes())
+        self.assertEqual((info['Name'], info['Description'], info['FamilyIdentifier'], info['AdditionalInfo']['CFBundleSupportedPlatforms']), ('iphoneos', 'iOS', 'iphoneos', ['iPhoneOS']))
+        self.assertEqual(info['DefaultProperties']['CODE_SIGN_CONTEXT_CLASS'], 'XCiPhoneOSCodeSignContext')
+        self.assertTrue((folder / 'Developer/SDKs/iPhoneOS27.3.sdk/SDKSettings.json').is_file())
+        targets = {words[words.index('-target') + 1] for words in self.said(self.tools / 'swift/usr/bin/clang') if '-target' in words}
+        self.assertEqual({one for one in targets if one.endswith('-simulator')}, set())
+
     def test_what_scripts_of_bash_read_first(self):
         own = {'BASH_ENV': '/mine.bash'}
         with unittest.mock.patch.dict(os.environ, own):

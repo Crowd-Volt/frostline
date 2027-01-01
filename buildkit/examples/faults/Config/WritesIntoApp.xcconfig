@@ -1,0 +1,2 @@
+// The fault: keeps a file in its own bundle
+#include "App.xcconfig"
