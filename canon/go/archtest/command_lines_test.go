@@ -45,6 +45,7 @@ var hostPrograms = map[string]string{
 	"adapters/hostfacts/pause_linux.go":      "systemctl (freeze, thaw: device pause and device resume; show ActiveState of a unit that refuses either)",
 	"cli/rn/expo_metro.go":                   "the Expo project's own Metro (node)",
 	"cli/rn/push_build.go":                   "the project's exporter (npx), its Hermes compiler (perhaps under qemu-x86_64) and node",
+	"cli/suite/coverage.go":                  "llvm-profdata and llvm-cov of the caller's PATH, on the results and the products",
 	"cli/rn/push_native.go":                  "git ls-files of the caller's own project",
 	"cli/team/owner_units.go":                "systemctl",
 	"codemode/run/worker_linux.go":           "systemd-run, prlimit, setpriv and env -i, then the kit's verified Code Mode worker",

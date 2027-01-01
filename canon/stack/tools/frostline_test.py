@@ -1264,6 +1264,8 @@ def configure(cfg, skip_file):
         e['FROSTLINE_XCT_SWIFT_PART'] = cfg['swift_part']
     if cfg.get('ui_target'):
         e['FROSTLINE_XCT_SCREENS'] = '@RUN@/' + SCREENS   # xctconfig2.m, 3.
+    if cfg.get('profiles'):   # the app of a UI test gets both from xctconfig2.m
+        e['LLVM_PROFILE_FILE'] = e['__XPC_LLVM_PROFILE_FILE'] = f'@RUN@/{PROFILES}/%m%c.profraw'
     if cfg.get('only_identifiers'):
         identifiers = cfg['only_identifiers']
         if not isinstance(identifiers, list) or not all(isinstance(x, str) and x and not any(c in x for c in '\r\n\0') for x in identifiers):
@@ -1283,6 +1285,57 @@ SCREENS = 'xct-screens'     # in the run's folder: N.png and N.txt, what was on 
 SCREEN = re.compile(r'^frostline-xctconfig screen (\d{1,3}) of -\[.+\]$', re.M)   # the test's own name for itself has no module: whose it is, its place among the tests' lines says
 SCREEN_MAX = {'.png': 16 << 20, '.txt': 1 << 20}   # of one file
 SCREENS_MAX = 64 << 20                             # of all of a run's
+
+
+# Code coverage. The program itself counts in a file that it maps (%c), so a process that is killed, as the app of a UI test always is, has told all that it did. One
+# file for each program or library (%m): a later start of the same one goes on counting in it.
+PROFILES = 'profiles'             # in the run's folder
+PROFILE = re.compile(r'[0-9_]{1,40}\.profraw')
+PROFILES_MAX, PROFILES_MOST = 192 << 20, 400   # of all starts of one run, below what the core hands back
+
+
+def counts_lines(products: Path) -> bool:
+    """whether a program or library in PRODUCTS was built to count the lines that run (CLANG_COVERAGE_MAPPING): its load commands name the map"""
+    for folder, _, names in os.walk(products):
+        for name in names:
+            path = Path(folder) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open('rb') as f:
+                if f.read(4) in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+                    f.seek(0)
+                    with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                        if image.find(b'__llvm_covmap') >= 0:
+                            return True
+    return False
+
+
+def keep_profiles(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any]], out: Path) -> None:
+    """The counts that the programs of a run wrote, as coverage-N.profraw of OUT. What is left out is said: coverage that lacks a part looks like lines that no test reached."""
+    import frostline_runs as FRU
+    kept, left, missed = 0, PROFILES_MAX, 0
+    for it in iterations:
+        folder = Path(it.get('app_run') or '') / PROFILES
+        try:   # the test may write here too: names of ours alone, and each file is read as its logs are
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            names = sorted(name for name in os.listdir(fd) if PROFILE.fullmatch(name))
+        finally:
+            os.close(fd)
+        for name in names:
+            data = FRU.read_guest_file(folder / name, left + 1)
+            if not data or len(data) > left or kept == PROFILES_MOST:
+                missed += 1
+                continue
+            kept, left = kept + 1, left - len(data)
+            with open(out / f'coverage-{kept}.profraw', 'xb') as f:
+                f.write(data)
+    summary['profiles'] = kept
+    said = f'the coverage is not whole: {missed} files of counts could not be kept (the most of one run: {PROFILES_MAX >> 20} MB)' if missed else '' if kept else 'no program of this run wrote its counts: there is no code coverage'
+    if said:
+        summary['note'] = '. '.join(filter(None, (summary.get('note'), said[0].upper() + said[1:] if summary.get('note') else said)))
 
 
 def screens(iterations: Iterable[Mapping[str, Any]]) -> Iterator[tuple[tuple[str, str], str, bytes]]:
@@ -1725,6 +1778,7 @@ def test_session_after(
 
 
 TEST_EVIDENCE_PICTURES = re.compile(r'failed-[0-9A-Za-z_.-]{1,130}\.(?:png|txt)')   # keep_screens
+TEST_EVIDENCE_PROFILES = re.compile(r'coverage-[0-9]{1,3}\.profraw')   # keep_profiles
 TEST_EVIDENCE_FILES = {'summary.json': 8 << 20, 'junit.xml': 8 << 20, 'test.log': 1 << 20}
 
 
@@ -1748,6 +1802,7 @@ def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
         return
     secrets = gather_secrets(cfg, None)
     kept = {p.name: SCREEN_MAX[p.suffix] for p in sorted(source.iterdir()) if TEST_EVIDENCE_PICTURES.fullmatch(p.name)}
+    kept |= {p.name: PROFILES_MAX for p in source.iterdir() if TEST_EVIDENCE_PROFILES.fullmatch(p.name)}
     for name, cap in (TEST_EVIDENCE_FILES | kept).items():
         try:
             fd = os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -1763,7 +1818,7 @@ def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
                     continue
                 handle.seek(info.st_size - cap)
                 head = f'[{info.st_size - cap} earlier bytes omitted]\n'.encode()
-            body = handle.read(cap) if name.endswith('.png') else scrub_bytes(head + handle.read(cap), secrets, redact_ip_email=False)
+            body = handle.read(cap) if name.endswith(('.png', '.profraw')) else scrub_bytes(head + handle.read(cap), secrets, redact_ip_email=False)
         fd = os.open(dest / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as handle:
             handle.write(body)

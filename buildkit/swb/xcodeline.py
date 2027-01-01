@@ -23,7 +23,7 @@ REFUSED_ACTIONS = {
 TAKEN = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-sdk', '-arch', '-destination', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-xcconfig', '-jobs',
          '-testPlan', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration', '-testProductsPath', '-xctestrun', '-toolchain', '-resultBundlePath',
          '-downloadPlatform', '-downloadComponent', '-convert-project'}
-SWITCHES = {'-enableCodeCoverage': 'code coverage is not measured', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
+SWITCHES = {'-enableCodeCoverage': 'the tests run and no line is counted: make products with build-for-testing and run them with frostline test xctest --enable-code-coverage', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
 IDLE_VALUES = {'-resultStreamPath', '-resultBundleVersion', '-packageCachePath', '-packageAuthorizationProvider', '-defaultPackageRegistryURL', '-scmProvider', '-collect-test-diagnostics',
                '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance', '-test-iterations',
                '-test-repetition-relaunch-enabled', '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
@@ -132,6 +132,10 @@ class Line:
             if (self.one(option) or 'NO').upper() == 'YES':
                 if idle is None:
                     raise Refused('%s YES is not done here, because the simulator has no library for it: leave the option out, or %s' % (option, ON_A_MAC), SOFTWARE)
+                if option == '-enableCodeCoverage' and 'build-for-testing' in self.actions:      # what Xcode sets then: a map of the lines, and counters
+                    if self.value('CLANG_COVERAGE_MAPPING') is None:
+                        self.settings.append('CLANG_COVERAGE_MAPPING=YES')
+                    continue
                 self.without.append('%s YES (%s)' % (option, idle))
         if self.one('-toolchain') not in (None, 'XcodeDefault', 'com.apple.dt.toolchain.XcodeDefault'):
             raise Refused('-toolchain %s: these tools build with the Swift that toolchain/setup.sh installed and no other: leave the option out' % self.one('-toolchain'), SOFTWARE)

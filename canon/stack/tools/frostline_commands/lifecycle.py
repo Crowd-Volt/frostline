@@ -1487,6 +1487,13 @@ def _cmd_test(
         )
         same_name = listed["same_name_classes"] if listed else ()
         d, cfg = ft.prepare(xr, a.target_name, platform=platform)
+        if getattr(a, "profiles", False):
+            if not ft.counts_lines(d):
+                shutil.rmtree(d, ignore_errors=True)
+                raise ValueError(
+                    "these test products do not count the lines that run: build them with xcodebuild build-for-testing -enableCodeCoverage YES"
+                )
+            cfg["profiles"] = True
         if named:
             cfg["only_identifiers"] = named
         if part and listed:
@@ -1688,6 +1695,8 @@ def _cmd_test(
     ft.note_repeats(summary)
     if cfg.get("ui_target"):
         ft.keep_screens(summary, iterations, out, looks)
+    if cfg.get("profiles"):
+        ft.keep_profiles(summary, iterations, out)
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
     ft.publish_test_evidence(host.CFG, out, evidence_out)

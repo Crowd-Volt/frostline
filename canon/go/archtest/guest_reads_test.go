@@ -416,6 +416,9 @@ func commandReadHelper(file, function string) bool {
 		"cli/suite/run.go:readReport",                                // host: the report.json a flow call of this suite wrote in the folder it named
 		"cli/suite/testplan.go:testTimes",                            // host: the earlier run's summary.json the caller named with --timings
 		"cli/suite/testrun.go:readPart",                              // host: the summary.json a part of this run wrote in the folder it named
+		"cli/suite/coverage.go:findLLVM",                             // host: the names of LLVM's tools in the caller's PATH
+		"cli/suite/coverage.go:coverage",                             // host: the counts that the parts of this run wrote in the folders it named
+		"cli/suite/coverage.go:countingPrograms",                     // host: walks the caller's own test products, regular files only, no link followed
 		"cli/callerio/flow_tree.go:copyFlowTree",                     // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                 // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/flow_tree.go:localFailurePicture",              // host: the names of the failure pictures in the caller's own state folder

@@ -36,6 +36,8 @@ FL_XCT_TARGETS=${FL_XCT_TARGETS:-}
 [[ ${FL_XCT_DEVICES:-1} =~ ^[1-8]$ ]] || fail "xctest-devices must be 1 to 8."
 [[ ${FL_XCT_ITERATIONS:-1} =~ ^([1-9]|1[0-9]|20)$ ]] || fail "xctest-iterations must be 1 to 20."
 [[ ${FL_XCT_ITERATIONS:-1} == 1 || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-iterations needs xctest-products."
+[[ ${FL_XCT_COVERAGE:-false} == @(true|false) ]] || fail "xctest-coverage must be true or false."
+[[ ${FL_XCT_COVERAGE:-false} == false || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-coverage needs xctest-products."
 export FL_XCT_SHARD=${FL_XCT_SHARD:-}
 [[ -z $FL_XCT_SHARD || $FL_XCT_SHARD =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || fail "xctest-shard must be I/N, for example 1/3."
 [[ ${FL_XCT_DEVICES:-1} == 1 && -z $FL_XCT_SHARD${FL_XCT_TIMINGS:-} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-devices, xctest-shard and xctest-timings need xctest-products."
@@ -103,12 +105,13 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
       notes+=("- no timings of an earlier run: the test classes are shared out by their number of tests")
     fi
   fi
+  [[ ${FL_XCT_COVERAGE:-false} == false ]] || split+=(--enable-code-coverage)
   again=()
   (( ${FL_XCT_ITERATIONS:-1} == 1 )) || again=(--retry-tests-on-failure --test-iterations "$FL_XCT_ITERATIONS")
   for target in "${targets[@]}"; do
     dir=$FL_OUT/xctest${target:+/$target}
     mkdir -p -- "$dir"
-    [[ ${#split[@]} == 0 ]] || rm -rf -- "$dir/parts"   # of an earlier use of the action in this job
+    [[ ${#split[@]} == 0 ]] || rm -rf -- "$dir/parts" "$dir/summary.json"   # of an earlier use of the action in this job
     if [[ ${#split[@]} == 0 ]]; then
       rm -rf -- "$dir/run"
       mkdir -p -- "$dir/run"
@@ -120,6 +123,18 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
     frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} "${phone[@]}" "${left[@]}" "${again[@]}" --junit "$dir/junit.xml"
     rc=$?   # before md_text's own answer takes its place
     row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
+    if [[ ${FL_XCT_COVERAGE:-false} == true ]]; then
+      notes+=("- XCTest${target:+ $(md_text "$target")}: $(md_text "$(python3 -I - "$dir/summary.json" <<'PY'
+import json, sys
+try:
+    s = json.load(open(sys.argv[1]))
+    c = s.get('coverage')
+    print('code coverage %.1f %% of %d lines (lcov.info in the results)' % (c['percent'], c['lines']) if c else '; '.join(n for n in s.get('notes') or [] if 'coverage' in n) or 'no code coverage')
+except Exception:
+    print('no code coverage: the run left no summary')
+PY
+)")")
+    fi
   done
 fi
 

@@ -123,6 +123,24 @@ frostline test xctest --target=AppTests --only=CartTests/testTotal Products/    
 Below it stand the failed tests that no name can run alone: those of two classes that have one name in two modules, and those of Swift Testing when XCTest
 does not tell their full names.
 
+## Code coverage
+
+```bash
+xcodebuild build-for-testing -enableCodeCoverage YES ...        # on a Mac, or flb xcodebuild on Linux
+frostline test xctest Products/ --enable-code-coverage
+```
+
+`lcov.info` in the results (`--output`) says how often each line ran; Codecov, Coveralls, `genhtml` and editors read it. `coverage.profdata` beside it is for `llvm-cov`. The
+last lines and `summary.json` (`coverage`) have the number of lines with code and how many of them ran.
+
+- The word goes with `--devices`, `--shard` and `--retry-tests-on-failure`: the counts of all devices and tries are added up. Each shard writes its own report.
+- The app of a UI test is counted too. So is what ran before a test hung or ended the process.
+- The programs of the products are counted, and of the test bundles the one that ran.
+- **The report takes LLVM's `llvm-profdata` and `llvm-cov`** on the machine that gives the command, of the version that built the tests or a newer one: on `PATH`, as
+  a package names them (`llvm-cov-21`), or in the folder of the build tools (`BKIT_PREFIX`). Without them the tests have their results, a note says what is missing,
+  and the counts stay in `parts/*/coverage-*.profraw`.
+- Products that were not built for it are refused before a device starts. The counts of one part may take 192 MB; what is more is left out, and `note` says so.
+
 ## Files the tests read at their build path
 
 On a Mac the simulator shares the Mac's file system, so tests may read their build or source folders by absolute path:

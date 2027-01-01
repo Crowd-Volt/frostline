@@ -57,9 +57,18 @@ class Words(unittest.TestCase):
         self.assertEqual((line.settings, line.without), (['EXCLUDED_ARCHS=x86_64', 'OTHER_LDFLAGS[sdk=iphonesimulator*]=-a=b', 'EMPTY='], []), 'nobody asks about macros here, so that word is fulfilled')
 
     def test_words_that_have_no_effect_are_said(self):
-        line = xcodeline.Line([*SIMULATOR, '-packageCachePath', 'p', '-enableCodeCoverage', 'YES', '-enableAddressSanitizer', 'NO', '-DVTSomething=1', '-showBuildTimingSummary'])
+        line = xcodeline.Line([*SIMULATOR, '-packageCachePath', 'p', '-enableCodesizeProfile', 'YES', '-enableAddressSanitizer', 'NO', '-DVTSomething=1', '-showBuildTimingSummary'])
         line.refuse('27.3')
-        self.assertEqual(line.without, ['-packageCachePath p', '-DVTSomething=1', '-showBuildTimingSummary', '-enableCodeCoverage YES (code coverage is not measured)'])
+        self.assertEqual(line.without, ['-packageCachePath p', '-DVTSomething=1', '-showBuildTimingSummary', '-enableCodesizeProfile YES (no profile of the code size is made)'])
+
+    def test_code_coverage_is_a_setting_of_the_products(self):
+        for more, actions, settings, said in ((['YES'], ['build-for-testing'], ['CLANG_COVERAGE_MAPPING=YES'], 0), (['NO'], ['build-for-testing'], [], 0), (['YES', 'CLANG_COVERAGE_MAPPING=NO'], ['build-for-testing'], ['CLANG_COVERAGE_MAPPING=NO'], 0),
+                                              (['YES'], ['test'], [], 1), (['YES'], ['test-without-building'], [], 1)):
+            with self.subTest(more=more, actions=actions):
+                line = xcodeline.Line([*SIMULATOR, '-enableCodeCoverage', *more, *actions])
+                line.refuse('27.3')
+                self.assertEqual((line.settings, len(line.without)), (settings, said))
+                self.assertTrue(all('frostline test xctest --enable-code-coverage' in one for one in line.without))
 
     def test_what_is_not_known_ends_the_line(self):
         for words, says in ((['-sheme', 'A'], "invalid option '-sheme'"), (['-scheme'], "'-scheme' needs a word behind it"),

@@ -61,6 +61,10 @@ inputs:
     description: The most runs of an XCTest or Swift Testing test that fails (1-20). With 2 or more a failed test runs again; one that passes then is called flaky in the summary, and does not fail the job
     required: false
     default: '1'
+  xctest-coverage:
+    description: "true: write which lines the tests reached, as lcov.info beside each target's results. For products of build-for-testing with -enableCodeCoverage YES; takes llvm-profdata and llvm-cov on the runner, of the version that built them or a newer one"
+    required: false
+    default: 'false'
   xctest-platform:
     description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
     required: false
@@ -209,6 +213,7 @@ runs:
         FL_XCT_SHARD: ${{ inputs.xctest-shard }}
         FL_XCT_TIMINGS: ${{ inputs.xctest-timings }}
         FL_XCT_ITERATIONS: ${{ inputs.xctest-iterations }}
+        FL_XCT_COVERAGE: ${{ inputs.xctest-coverage }}
         FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
         FL_JOB: ${{ github.job }}${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}
