@@ -6,6 +6,7 @@ new runtime is a descriptor file, not an edit here. The descriptors sit at canon
 stack/runtimes in an installed kit (make_kit ships them next to stack/tools); both layouts are tried, nothing else.
 """
 import importlib.util
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -24,12 +25,19 @@ CATALOG = _catalog_dir().resolve()
 
 
 def _loader():
+    """the descriptors' module, one for the whole process: a start loads this file five times, each of the modules that need its pins
+    under a name of its own, and every copy read and checked all descriptors again (MEASURED: 49 ms of a start). Its catalog looks at the
+    folder each time it is asked."""
     p = CATALOG / 'runtime_descriptor.py'
+    held = sys.modules.get('frostline_runtime_descriptor')
+    if held is not None and getattr(held, '__file__', None) == str(p):
+        return held
     if not p.is_file():
         raise RuntimeError('runtime descriptors not found: %s' % p)
     spec = importlib.util.spec_from_file_location('frostline_runtime_descriptor', p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
+    sys.modules['frostline_runtime_descriptor'] = m
     return m
 
 

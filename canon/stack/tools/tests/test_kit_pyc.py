@@ -164,6 +164,7 @@ class KitPyc(unittest.TestCase):
         for root, rel in loads:
             self.assertTrue(P.wanted(roots[root] + rel), rel)
         self.assertTrue(P.wanted("frostline/runtime/ui-runtime-inputs/store_trust.py"))
+        self.assertTrue(P.wanted("stack/runtimes/runtime_descriptor.py"))
         self.assertFalse(
             P.wanted("frostline/runtime/ui-runtime-inputs/test_view_cache.py")
         )

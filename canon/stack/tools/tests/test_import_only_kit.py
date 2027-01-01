@@ -441,7 +441,7 @@ class TheVariant(unittest.TestCase):
             "kit_native_prebuilt.py",
         ):
             (self.stage / "stack/tools" / n).write_text("# download route\n")
-        self.assertEqual(len(KP.write(self.stage)), 4)  # as the builder does
+        self.assertEqual(len(KP.write(self.stage)), 5)  # as the builder does
         # the runtime: three files; the inventory the sealed layer would hold
         self.hashes = [hashlib.sha256(b"apple %d" % i).hexdigest() for i in range(3)]
         rows = [{"p": "a", "t": "d", "m": 0o40555}] + [
@@ -766,7 +766,9 @@ class TheVariant(unittest.TestCase):
             )
 
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
-        self.assertEqual(list(self.stage.rglob("*.pyc")), [])
+        made = self.stage / KP.compiled("stack/runtimes/runtime_descriptor.py")
+        self.assertEqual(list(self.stage.rglob("*.pyc")), [made])  # the builder's
+        self.assertEqual(KP.problems(self.stage), [])
 
     def test_no_download_route_is_left(self) -> None:
         for rel in KV.DROP_FILES + KV.DROP_TREES:
