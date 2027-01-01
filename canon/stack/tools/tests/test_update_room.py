@@ -744,6 +744,19 @@ class Installer(unittest.TestCase):
                     Path(d, "prewarm-core.json").write_text(noted)
                 self.assertEqual(bash(script).stdout, f"worked: {worked}\n", noted)
 
+    def test_an_install_that_only_adds_something_keeps_the_way_back(self) -> None:
+        start = INSTALL.index("  keep=$(( KEEP_PREV ||")
+        lines = INSTALL[start : INSTALL.index('  prune_retired_kits "$keep"', start)]
+        for asked, resume, worked, keep in (
+            (0, 0, "yes", "0"),  # a new kit, and a phone started on it
+            (0, 0, "", "1"),
+            (1, 0, "yes", "1"),  # frostline update
+            (0, 1, "yes", "1"),  # the same kit again, as with --xctest-platform
+        ):
+            script = f"KEEP_PREV={asked} RESUME={resume}\nfirst_start() {{ echo '{worked}'; }}\n{lines}echo $keep\n"
+            with self.subTest(asked=asked, resume=resume, worked=worked):
+                self.assertEqual(bash(script).stdout.strip(), keep)
+
     def test_a_floor_set_on_the_core_is_everyones(self) -> None:
         # MEASURED 12-23: with 1 GB set on the core's unit, gc (which runs beside the core) and the installer still asked for 10
         cfg = SimpleNamespace(installed=True, state="/nonexistent")
