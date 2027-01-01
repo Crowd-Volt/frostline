@@ -194,100 +194,75 @@ class PluralForms(unittest.TestCase):
                 self.assertIn(f'{bad}: error: Plural variation requires referencing',failed.stderr)
 
 class Symbols(unittest.TestCase):
-    def test_arguments_and_plural_defaults(self):
+    """The names of texts in code. Every form here is one that Xcode 27.2 writes: the member has the key and its arguments, never the text."""
+    def generate(self, strings, table='Localizable'):
+        """The members, {declaration: what is in it}; self.said has the warnings, self.text the file"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cat, said = Path(tmp) / (table + '.xcstrings'), io.StringIO()
+            strings = {key: {'extractionState': 'manual', **({'localizations': {'en': loc} if loc else {}} if not loc or 'localizations' not in loc else loc)} for key, loc in strings.items()}
+            cat.write_text(json.dumps({'sourceLanguage': 'en', 'strings': strings}))
+            with contextlib.redirect_stderr(said):
+                m['main'](['generate-symbols', '--language', 'swift', '--output-directory', tmp, str(cat)])
+            self.text = (Path(tmp) / f'GeneratedStringSymbols_{table}.swift').read_text()
+            self.said = [line.split(': warning: ')[1] for line in said.getvalue().splitlines()]
+            return {head: inside for head, inside in re.findall(r'static (?:var|func) (.*?):? (?:-> )?LocalizedStringResource \{\n *LocalizedStringResource\((.*)\)\n', self.text)}
+
+    def names(self, *keys): return list(self.generate(dict.fromkeys(keys)))
+
+    def test_a_text_and_its_arguments(self):
+        made = self.generate({'welcome': unit('Hello'), 'hello %@': unit('Hello %@'), 'speed': unit('%2$(unit)@: %1$(value).1f'), 'progress': unit('%1$(done)lld / %2$(total)lld completed')})
+        end = 'table: "Localizable", bundle: resourceBundleDescription'
+        self.assertEqual(made, {'welcome': '"welcome", ' + end, 'hello(_ arg1: String)': '"hello %@", defaultValue: "\\(arg1)", ' + end,
+                                'speed(value: Float, unit: String)': '"speed", defaultValue: "\\(value, specifier: "%.1f")\\(unit)", ' + end,
+                                'progress(done: Int, total: Int)': '"progress", defaultValue: "\\(done, specifier: "%lld")\\(total, specifier: "%lld")", ' + end})
+        self.assertEqual(self.said, [])
+
+    def test_parts_that_are_counted_by_themselves(self):
+        subs = {name: dict(argNum=number, formatSpecifier='lld', **plural(one='%arg ' + name, other='%arg ' + name + 's')) for number, name in enumerate(('step', 'walk'), 1)}
+        followers = {'count': dict(formatSpecifier='lld', **plural(other='%2$@ followers'))}
+        made = self.generate({'day.summary': dict(unit('%#@step@ in %#@walk@'), substitutions=subs), 'followers %lld %@': dict(unit('%#@count@'), substitutions=followers), '%lld left': plural(one='%lld is left')})
+        self.assertEqual(list(made), ['left(_ arg1: Int)', 'daySummary(step: Int, walk: Int)', 'followers(count: Int, _ arg2: String)'])
+
+    def test_texts_of_another_table_stand_in_a_type_of_its_name(self):
+        self.generate({'notFound': None}, 'my-errors')
+        self.assertIn('nonisolated extension LocalizedStringResource {\n    enum MyErrors {\n        static var notFound: LocalizedStringResource {', self.text)
+        self.assertIn('table: "my-errors"', self.text)
+        self.generate({'notFound': None})
+        self.assertNotIn('enum', self.text)
+
+    def test_names(self):
+        for key, name in {'Restore snapshot': 'restoreSnapshot', 'HTMLView': 'htmlview', 'open URL now': 'openUrlNow', "don't stop": 'dontStop', '1st': '_1St', 'user_id': 'userId', '_x': '_X',
+                          'Any': '`Any`', 'default': '`default`', 'open': '`open`', 'await': '`await`', '\u8bbe\u7f6e': '\u8bbe\u7f6e', 'caf\u00e9 au lait': 'caf\u00e9AuLait', '%lld %@ in %@': 'in', 'a.b-c': 'aBC'}.items():
+            with self.subTest(key=key):
+                self.assertEqual(self.generate({key: None}) and re.split(r'\(', self.names(key)[0])[0], '`in`' if name == 'in' else name)
+
+    def test_the_same_name_with_and_without_arguments(self):
+        self.assertEqual(self.names('Restore snapshot', 'Restore snapshot %@'), ['restoreSnapshot', 'restoreSnapshot(_ arg1: String)'])
+        self.assertEqual(sorted(self.generate({'items': unit('%1$(count)lld'), 'Items': unit('%1$(total)lld')})), ['items(count: Int)', 'items(total: Int)'])
+
+    def test_strings_without_a_name_are_told_and_the_others_have_theirs(self):
+        self.assertEqual(self.names('items', 'Items', 'Other', 'Restore %@', 'a %2$@', '!', 'Type', 'at %p'), ['other', 'restore(_ arg1: String)'])
+        self.assertEqual(self.said, ['no Swift symbol for a string: ' + why for why in (
+            "key '!': nothing in it can stand in a name", "key 'Type': Type means something else in Swift", "key 'a %2$@': no language uses the argument 1",
+            "key 'at %p': an argument %p has no type in Swift", "'Items', 'items' would all be .items")])
+
+    def test_texts_that_do_not_agree(self):
+        for text in ('%1$(first)lld %1$(second)lld', '%1$lld %1$@', '%(a)@ %(a)@'):
+            with self.subTest(text=text):
+                self.assertEqual(self.generate({'count': unit(text)}), {})
+                self.assertIn('do not agree', self.said[0])
+        self.assertEqual(list(self.generate({'count': unit('%1$(repeat)lld %1$(repeat)lld')})), ['count(`repeat`: Int)'])
+        self.assertEqual(list(self.generate({'count': {'localizations': {'en': unit('%lld'), 'de': unit('%(anzahl)lld')}}})), ['count(_ arg1: Int)'])
+
+    def test_a_key_with_quotes_and_lines(self):
+        self.assertIn('LocalizedStringResource("a \\"b\\" \\\\ \\n c",', next(iter([self.generate({'a "b" \\ \n c': None}) and self.text])))
+
+    def test_only_strings_that_were_added_by_hand(self):
         with tempfile.TemporaryDirectory() as tmp:
             cat = Path(tmp) / 'Localizable.xcstrings'
-            cat.write_text(json.dumps({'sourceLanguage':'en', 'strings': {
-                'followers %lld %@': {'extractionState':'manual', 'localizations': {'en': {
-                    'stringUnit': {'value':'%#@count@'}, 'substitutions': {'count': {
-                        'formatSpecifier':'lld', 'variations': {'plural': {'other': unit('%2$@ followers')}}}}}}},
-                'hello %@': {'extractionState':'manual', 'localizations': {'en': unit('Hello %@')}}}}))
+            cat.write_text(json.dumps({'sourceLanguage': 'en', 'strings': {'a': {}, 'b': {'extractionState': 'manual', 'generatesSymbol': False}, 'c': {'extractionState': 'stale'}}}))
             m['main'](['generate-symbols', '--language', 'swift', '--output-directory', tmp, str(cat)])
-            generated = (Path(tmp) / 'GeneratedStringSymbols_Localizable.swift').read_text()
-            self.assertIn('_ arg1: Int, _ arg2: String', generated)
-            self.assertIn('defaultValue: "\\(arg2) followers"', generated)
-            self.assertIn('defaultValue: "Hello \\(arg1)"', generated)
-
-class SymbolOverloads(unittest.TestCase):
-    def generate(self, keys):
-        with tempfile.TemporaryDirectory() as tmp:
-            cat = Path(tmp) / 'Localizable.xcstrings'
-            cat.write_text(json.dumps({'sourceLanguage': 'en', 'strings': {
-                k: {'extractionState': 'manual', 'localizations': {'en': unit(k)}} for k in keys}}))
-            m['main'](['generate-symbols', '--language', 'swift', '--output-directory', tmp, str(cat)])
-            return (Path(tmp) / 'GeneratedStringSymbols_Localizable.swift').read_text()
-
-    def test_property_and_parameterized_overload_both_survive(self):
-        text = self.generate(['Restore snapshot', 'Restore snapshot %@'])
-        self.assertIn('static var restoreSnapshot:', text)
-        self.assertIn('static func restoreSnapshot(_ arg1: String)', text)
-
-    def test_strings_without_a_symbol_are_named_and_the_others_have_theirs(self):
-        said = io.StringIO()
-        with contextlib.redirect_stderr(said): text = self.generate(['items', 'Items', 'demo 界面主题', 'demo 离线语音包', '设置', 'Other', 'Restore %@', 'a %2$@'])
-        self.assertEqual([line.split('static ')[1].split('(')[0].split(':')[0] for line in text.splitlines() if 'static ' in line], ['var other', 'func restore'])
-        self.assertEqual([line.split('Localizable.xcstrings: ')[1] for line in said.getvalue().splitlines() if ': warning: no Swift' in line], ['warning: no Swift symbol for a string: ' + reason for reason in (
-            "key 'a %2$@': noncontiguous format arguments", "key '设置': unsupported symbol identifier", "'Items', 'items' would all be .items", "'demo 界面主题', 'demo 离线语音包' would all be .demo")])
-        self.assertIn("    // no Swift symbol for a string: 'Items', 'items' would all be .items\n", text)
-
-class KeywordSymbols(unittest.TestCase):
-    def test_reserved_member_names(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            catalog=Path(tmp)/'Localizable.xcstrings'
-            catalog.write_text(json.dumps({'sourceLanguage':'en','strings': {
-                k:{'extractionState':'manual'} for k in ['default','repeat','class','ordinary']}}))
-            m['main'](['generate-symbols','--language','swift','--output-directory',tmp,str(catalog)])
-            output=(Path(tmp)/'GeneratedStringSymbols_Localizable.swift').read_text()
-            for key in ['default','repeat','class']:self.assertIn('static var `'+key+'`:',output)
-            self.assertIn('static var ordinary:',output)
-
-class NamedSymbols(unittest.TestCase):
-    def generate(self, values):
-        with tempfile.TemporaryDirectory() as tmp:
-            cat = Path(tmp)/'Localizable.xcstrings'
-            cat.write_text(json.dumps({'sourceLanguage':'en','strings':{
-                key:dict(extractionState='manual',localizations={'en':unit(value)}) for key,value in values.items()}}))
-            m['main'](['generate-symbols','--language','swift','--output-directory',tmp,str(cat)])
-            return (Path(tmp)/'GeneratedStringSymbols_Localizable.swift').read_text()
-
-    def test_named_positional_formats_generate_labeled_function(self):
-        text = self.generate({'progressCount':'%1$(finished)lld / %2$(total)lld completed',
-                              'greeting':'Hello %1$(name)@'})
-        self.assertIn('static func progressCount(`finished` arg1: Int, `total` arg2: Int)',text)
-        self.assertIn('defaultValue: "\\(arg1) / \\(arg2) completed"',text)
-        self.assertIn('static func greeting(`name` arg1: String)',text)
-        self.assertNotIn('static var progressCount',text)
-
-    def test_repeated_argument_labels_must_agree_and_unknown_formats_fail(self):
-        for value in ['%1$(first)lld %1$(second)lld', '%1$(count)u', '%1$()lld']:
-            with self.subTest(value=value): self.assertNotIn('static', self.generate({'count':value}))
-        text=self.generate({'count':'%1$(repeat)lld %1$(repeat)lld'})
-        self.assertIn('static func count(`repeat` arg1: Int)',text)
-
-    def test_external_labels_participate_in_overload_identity(self):
-        text = self.generate({'items':'%1$(count)lld', 'Items':'%1$(total)lld'})
-        self.assertIn('static func items(`count` arg1: Int)',text)
-        self.assertIn('static func items(`total` arg1: Int)',text)
-
-    def test_a_plural_without_the_form_other_has_a_symbol_too(self):
-        text = self.generate_from({'%lld left': plural(one='%lld is left')})
-        self.assertIn('defaultValue: "\\(arg1) is left"', text)
-
-    def generate_from(self, localizations):
-        with tempfile.TemporaryDirectory() as tmp:
-            cat = Path(tmp) / 'Localizable.xcstrings'
-            cat.write_text(json.dumps({'sourceLanguage': 'en', 'strings': {key: {'extractionState': 'manual', 'localizations': {'en': loc}} for key, loc in localizations.items()}}))
-            m['main'](['generate-symbols', '--language', 'swift', '--output-directory', tmp, str(cat)])
-            return (Path(tmp) / 'GeneratedStringSymbols_Localizable.swift').read_text()
-
-    def test_a_key_made_of_plurals_gets_a_label_for_each(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cat = Path(tmp) / 'Localizable.xcstrings'
-            subs = {name: dict(argNum=number, formatSpecifier='lld', **plural(one='%arg ' + name, other='%arg ' + name + 's')) for number, name in enumerate(('step', 'walk'), 1)}
-            cat.write_text(json.dumps({'sourceLanguage': 'en', 'strings': {'day.summary': {'extractionState': 'manual', 'localizations': {
-                'en': dict(stringUnit=unit('%#@step@ in %#@walk@')['stringUnit'], substitutions=subs)}}}}))
-            m['main'](['generate-symbols', '--language', 'swift', '--output-directory', tmp, str(cat)])
-            self.assertIn('static func daySummary(`step` arg1: Int, `walk` arg2: Int)', (Path(tmp) / 'GeneratedStringSymbols_Localizable.swift').read_text())
+            self.assertNotIn('static', (Path(tmp) / 'GeneratedStringSymbols_Localizable.swift').read_text())
 
 
 class Operands(unittest.TestCase):

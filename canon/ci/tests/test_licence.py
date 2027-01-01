@@ -32,6 +32,7 @@ OTHER_LICENCE_DIRS = {
     'canon/go/review': {'MIT'},
     'buildkit/swb/compat/': {'Apache-2.0'},
     'buildkit/fl-ibtool/': {'MIT'},
+    'buildkit/swb/text_names.py': {'MIT'},
     'buildkit/swb/kotlin/flb.init.gradle': {'MIT'},
     'buildkit/metal/more_functions.h': {'0BSD'},
 }
