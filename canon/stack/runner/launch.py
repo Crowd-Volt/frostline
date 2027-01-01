@@ -18,6 +18,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # canon4.10 H13: installed mode. FROSTLINE_HOME = the unpacked kit (read-only code), FROSTLINE_STATE = writable state
@@ -659,10 +660,30 @@ def launch_secrets_flags(env):
     return ['--launch-secrets', secrets]
 
 
+def ended_build(ended, record, limit=600.0):
+    """The digest of the DNS-SD build's RECORD once the build, which runs beside this launcher, has written its exit status to ENDED."""
+    end = time.monotonic() + limit
+    while True:
+        try:
+            said = Path(ended).read_text()
+        except FileNotFoundError:
+            said = ''
+        if said.endswith('\n'):
+            break
+        if time.monotonic() > end:
+            raise SystemExit('frostline: the DNS-SD build of this launch did not end')
+        time.sleep(0.002)
+    if said != '0\n':
+        raise SystemExit('frostline: the DNS-SD build of this launch failed')
+    return sha(record)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build-record', required=True)
-    parser.add_argument('--build-sha256', required=True)
+    build = parser.add_mutually_exclusive_group(required=True)
+    build.add_argument('--build-sha256')
+    build.add_argument('--build-ended', metavar='FILE', help='the build still runs: FILE gets its exit status when its record is there')
     parser.add_argument('--recipe', required=True)
     parser.add_argument('--recipe-sha256', required=True)
     # tooling lane (audit row 14): any bound from 1 min to 24 h (frostline up --minutes N). It was the enum 600/1380/3600/86400,
@@ -2389,6 +2410,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # trailing -AppleLanguages (en) -AppleLocale en_US came after the app's own arguments, so an app's (or --app-arg's)
     # -AppleLanguages could not win, and processes launched by others (XCUIApplication) read en_001
     # (the device seed is in flags, for the lab route too)
+    if ended := getattr(args, 'build_ended', None):
+        args.build_sha256 = ended_build(ended, args.build_record)
     serve = recipe['dns_sd_serve']
     assert sha(serve['path']) == serve['sha256'], 'kit DNS-SD serve.py differs'
     argv += ['--bootstrap-evidence-files', '512',
