@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="22758" systemVersion="23F79" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="" >
+    <entity name="Constraints" representedClassName="Constraints" syncable="YES" versionHashModifier="q" elementID="">
+        <attribute name="z" optional="YES" attributeType="String" />
+        <attribute name="é" optional="YES" attributeType="String" />
+        <attribute name="größe" optional="YES" attributeType="String" />
+        <attribute name="grün" optional="YES" attributeType="String" />
+        <attribute name="grp" optional="YES" attributeType="String" />
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="z"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="é"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="größe"/>
+                <constraint value="z"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="grün"/>
+            </uniquenessConstraint>
+            <uniquenessConstraint>
+                <constraint value="grp"/>
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="Ancestor" representedClassName="Ancestor" syncable="YES" isAbstract="1" codeGenerationType="class">
+        <relationship name="one" optional="YES" destinationEntity="Destination" inverseName="back" inverseEntity="Below" maxCount="1" deletionRule="Nullify"/>
+        <relationship name="two" optional="YES" destinationEntity="Destination" inverseName="children" inverseEntity="Destination" maxCount="1" deletionRule="Nullify"/>
+    </entity>
+    <entity name="Child" representedClassName="Child" syncable="YES" parentEntity="Ancestor" codeGenerationType="class">
+        <attribute name="own" optional="YES" attributeType="String" versionHashModifier=""/>
+    </entity>
+    <entity name="Destination" representedClassName="Destination" syncable="YES" parentEntity="">
+        <relationship name="children" optional="YES" destinationEntity="Child" inverseName="two" inverseEntity="Child" toMany="true" ordered="y" deletionRule="Nullify"/>
+    </entity>
+    <entity name="Below" representedClassName="Below" syncable="YES" parentEntity="Destination">
+        <relationship name="back" optional="YES" destinationEntity="Ancestor" inverseName="one" inverseEntity="Ancestor" toMany="YES" deletionRule="Nullify"/>
+    </entity>
+    <entity name="Numbers" representedClassName="Numbers" syncable="YES" >
+        <attribute name="a" optional="YES" attributeType="Integer 32" defaultValueString="1e3" minValueString="" maxValueString="2e3"/>
+        <attribute name="b" optional="YES" attributeType="Decimal" defaultValueString="1.5e-3"/>
+        <attribute name="c" optional="YES" attributeType="Decimal" defaultValueString="0.00"/>
+        <attribute name="d" optional="YES" attributeType="Decimal" defaultValueString="+1.5"/>
+        <attribute name="e" optional="YES" attributeType="Double" defaultValueString="" minValueString=""/>
+        <attribute name="f" optional="YES" attributeType="Boolean" defaultValueString="yes"/>
+        <attribute name="g" optional="YES" attributeType="Boolean" defaultValueString=""/>
+        <attribute name="h" optional="YES" attributeType="Date" defaultDateTimeInterval=""/>
+        <attribute name="i" optional="YES" attributeType="Date" defaultValueString="2020" minValueString="2019"/>
+        <attribute name="j" optional="YES" attributeType="String" defaultValueString="a&#10;b"/>
+        <relationship name="k" optional="true" destinationEntity="Numbers" minCount="0.0" maxCount="" toMany="YES" deletionRule="Nullify"/>
+    </entity>
+    <entity name="Classes" representedClassName="Classes" syncable="YES" codeGenerationType="category">
+        <attribute name="own" optional="YES" attributeType="Transformable" customClassName=".Shape" valueTransformerName="T"/>
+        <attribute name="other" optional="YES" attributeType="Transformable" customClassName="Shapes.Shape" valueTransformerName="T"/>
+        <attribute name="none" optional="YES" attributeType="Binary" customClassName=""/>
+        <attribute name="text" optional="YES" attributeType="String" customClassName=""/>
+        <attribute name="nothing" optional="YES" attributeType="Undefined" transient="YES"/>
+    </entity>
+    <entity name="Nameless" representedClassName="" codeGenerationType="class">
+        <attribute name="x" optional="YES" attributeType="String" />
+    </entity>
+    <entity name="Indexes" representedClassName="Indexes" syncable="YES" >
+        <attribute name="zeta" optional="YES" attributeType="String" indexed="YES"/>
+        <attribute name="b10" optional="YES" attributeType="String" indexed="YES"/>
+        <attribute name="Alpha" optional="YES" attributeType="String" indexed="YES"/>
+        <attribute name="b2" optional="YES" attributeType="String" indexed="YES"/>
+        <attribute name="éa" optional="YES" attributeType="String" indexed="YES"/>
+        <attribute name="ea" optional="YES" attributeType="String" indexed="YES"/>
+        <relationship name="again" optional="YES" destinationEntity="Indexes" maxCount="1" indexed="YES" deletionRule="Nullify"/>
+        <fetchIndex name="byZetaIndex">
+            <fetchIndexElement property="zeta" type="Binary" order="ascending"/>
+            <fetchIndexElement property="again" type="Binary" order="ascending"/>
+        </fetchIndex>
+        <fetchIndex name="byZetaIndex1">
+            <fetchIndexElement property="zeta" type="Binary" order="ascending"/>
+            <fetchIndexElement property="ea" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+    <entity name="Notes" representedClassName="Notes" syncable="YES" >
+        <attribute name="x" optional="YES" attributeType="String" >
+            <userInfo>
+                <entry key="com.apple.syncservices.Syncable" value="NO"/>
+                <entry key="com.apple.syncservices.IdentityProperties" value="x"/>
+            </userInfo>
+        </attribute>
+        <userInfo>
+            <entry key="com.apple.syncservices.Syncable" value="NO"/>
+            <entry key="com.apple.syncservices.IdentityProperties" value="x"/>
+            <entry key="a&#10;b" value="c"/>
+        </userInfo>
+    </entity>
+    <configuration name="Twice">
+        <memberEntity name="Notes"/>
+        <memberEntity name="Notes"/>
+    </configuration>
+</model>

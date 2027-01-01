@@ -42,6 +42,8 @@ for name in 'a/b' 'a\b'; do
   printf '%s\n' "${model//'representedClassName="Track"'/"representedClassName=\"$name\""}" > "$out/Names.xcdatamodel/contents"
   no_file_name "$bin" momc --action generate --module Smoke "$out/Names.xcdatamodel" "$out/classes"
 done
+# Models with rare words, and the hashes by which Core Data finds the model that a store was written with, beside what Xcode wrote (patch 0041).
+python3 -I "$here/models.py" "$bin" >&2 || fail "a model is another one than Xcode's (patch 0041)"
 # What a model says with predicates and expressions (patch 0011): each one read back out of the compiled file, beside what it has to be.
 "$bin" momc --module Smoke "$files/Shelf.xcdatamodel" "$out/Shelf.mom" || fail "a model with fetch requests does not compile (patch 0011)"
 python3 -I "$here/model.py" "$out/Shelf.mom" | diff "$files/Shelf.txt" - >&2 || fail "a model says something else than its source (patch 0011)"

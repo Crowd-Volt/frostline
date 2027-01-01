@@ -1,0 +1,746 @@
+fix(buildkit): Core Data models keep the version hashes of Xcode
+
+Core Data finds the model that a store was written with by the hashes of
+its entities. They were other ones than Xcode's when
+- an entity inherits a relationship whose inverse is not in its
+  destination, or a relationship is its own inverse
+- names of entities or properties have letters with accents
+
+An app that was built here could not open the store of one that Xcode
+built, and the other way round. Also:
+- an inverse in an entity above, below or beside the destination was lost
+- models were refused: a configuration without the destination of a
+  relationship, an index whose second element is spatial, and an empty
+  parent. CloudKit alone asks for the first, and its other rules are
+  checked now
+- dates are whole minutes, and the constant of the secure transformer is
+  its value
+
+Classes: an entity without a class gets none, a class of another module
+is imported, and in Objective-C only the last class of a family names its
+fetch request for Swift.
+
+diff --git a/sweetpad-cli/src/cli/momc/compile.rs b/sweetpad-cli/src/cli/momc/compile.rs
+index 8c28e5d..22a4816 100644
+--- a/sweetpad-cli/src/cli/momc/compile.rs
++++ b/sweetpad-cli/src/cli/momc/compile.rs
+@@ -7,6 +7,7 @@ use sweetpad_lib::xcode_hash::sha256;
+ use super::model::{
+     Attribute, AttributeType, Entity, FetchRequest, FetchedProperty, Model, Property, Relationship,
+ };
++use super::names::plain_order;
+ use super::predicate::Expression;
+ use crate::cli::keyed_archive::{Archiver, Class, MUTABLE_ARRAY, NULL, Plist, SET};
+ 
+@@ -134,6 +135,7 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+     }
+     for entity in &model.entities {
+         check_own(model, entity, &mut report);
++        check_cloud(model, entity, &mut report);
+         if let Some(parent) = &entity.parent
+             && model.entity(parent).is_none()
+         {
+@@ -178,11 +180,15 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+                 .as_deref()
+                 .and_then(|d| model.entity(d));
+             if let Some(destination) = destination {
++                // Frostline: only a store that CloudKit copies needs both in one configuration.
+                 let without: Vec<&str> = model
+                     .configurations
+                     .iter()
+-                    .filter(|(_, m)| m.contains(&entity.name) && !m.contains(&destination.name))
+-                    .map(|(name, _)| name.as_str())
++                    .zip(&model.cloud_configurations)
++                    .filter(|((_, m), cloud)| {
++                        **cloud && m.contains(&entity.name) && !m.contains(&destination.name)
++                    })
++                    .map(|((name, _), _)| name.as_str())
+                     .collect();
+                 if !without.is_empty() {
+                     report(
+@@ -212,22 +218,83 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+                     7,
+                 );
+             }
+-            if relationship.inverse.is_none() && !quiet.inverse {
+-                if relationship.to_many {
++            if !entity.uniqueness.is_empty()
++                && let Some((other, inverse)) = model.inverse_of(relationship)
++                && !inverse.to_many
++                && !inverse.property.optional
++            {
++                let text = format!(
++                    "Entity {} cannot have uniqueness constraints and to-one mandatory inverse \
++                     relationship {}.{}",
++                    entity.name, other.name, inverse.property.name
++                );
++                report(true, &at, text, 1);
++            }
++            if quiet.inverse {
++                continue;
++            }
++            let back = model.inverse_of(relationship);
++            match back.map(|(_, inverse)| model.inverse_of(inverse)) {
++                Some(Some((_, same))) if std::ptr::eq(same, relationship) => {}
++                Some(_) => {
++                    let text = format!(
++                        "The inverse relationship for {at} does not reciprocate an inverse relationship"
++                    );
++                    report(false, &at, text, 2);
++                }
++                None if relationship.to_many => {
+                     let text = format!(
+                         "{at} has no inverse, so an object can be in the {} of one owner only",
+                         relationship.property.name
+                     );
+                     report(false, &at, text, 7);
+-                } else {
+-                    report(false, &at, format!("{at} should have an inverse"), 2);
+                 }
++                None => report(false, &at, format!("{at} should have an inverse"), 2),
+             }
+         }
+     }
+     out
+ }
+ 
++/// Frostline: what a store that CloudKit copies asks of an entity, with momc's words.
++fn check_cloud(model: &Model, entity: &Entity, report: &mut dyn FnMut(bool, &str, String, u32)) {
++    let mut configurations = model.configurations.iter().zip(&model.cloud_configurations);
++    if !model.cloud && !configurations.any(|((_, m), cloud)| *cloud && m.contains(&entity.name)) {
++        return;
++    }
++    for attribute in entity.attributes.iter().filter(|a| a.derived.is_none()) {
++        let given = match (attribute.kind, attribute.default.as_deref()) {
++            (Some(AttributeType::Date), None) => attribute.default_date.is_some(),
++            (
++                None
++                | Some(
++                    AttributeType::Date | AttributeType::Binary | AttributeType::Transformable,
++                ),
++                _,
++            )
++            | (_, None) => false,
++            (Some(AttributeType::String), Some("")) => true,
++            (_, Some(text)) => !text.trim().is_empty(),
++        };
++        if !attribute.property.optional && !given {
++            let at = format!("{}.{}", entity.name, attribute.property.name);
++            report(true, &at, format!("{at} must have a default value"), 8);
++        }
++    }
++    for relationship in &entity.relationships {
++        let at = format!("{}.{}", entity.name, relationship.property.name);
++        let broken = [
++            (!relationship.property.optional, "must be optional"),
++            (model.inverse_of(relationship).is_none(), "must specify an inverse relationship"),
++            (relationship.ordered, "must not be ordered"),
++            (relationship.delete_rule == 3, "cannot specify the \u{201c}Deny\u{201d} delete rule"),
++        ];
++        for (_, text) in broken.iter().filter(|(broken, _)| *broken) {
++            report(true, &at, format!("{at} {text}"), 8);
++        }
++    }
++}
++
+ fn truth_file(at: &str) -> String {
+     format!(
+         "{at} is set to be stored using a Spotlight external record file, which is deprecated. Use \
+@@ -357,16 +424,16 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+         }
+         for (j, relationship) in entity.relationships.iter().enumerate() {
+             let destination = relationship.destination.as_deref().unwrap_or_default();
+-            let inverse = relationship
+-                .inverse
+-                .as_deref()
+-                .and_then(|inverse| property_uid(destination, inverse));
++            let inverse = model
++                .inverse_of(relationship)
++                .and_then(|(entity, inverse)| property_uid(&entity.name, &inverse.property.name));
+             let fields = relationship_fields(
+                 &mut a,
+                 relationship,
+                 &me,
+                 uid_of(destination).map_or(NULL, Plist::Uid),
+                 inverse.map_or(NULL, Plist::Uid),
++                model.inverse_of(relationship).map(|(_, it)| it.property.name.as_str()),
+             );
+             a.object(
+                 Some(properties[i][entity.attributes.len() + j]),
+@@ -484,6 +551,14 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+                 .fetch_indexes
+                 .iter()
+                 .filter(|index| index.elements.len() > 1 && index.elements.iter().all(|e| e.1 == 0))
++                .filter(|index| {
++                    // Frostline: that form knew no relationships.
++                    let mut family = std::iter::once(entity).chain(model.ancestors(entity));
++                    !family.any(|e| {
++                        let mut names = e.relationships.iter().map(|r| &r.property.name);
++                        names.any(|name| index.elements.iter().any(|one| one.0 == *name))
++                    })
++                })
+                 .map(|index| {
+                     let names = index.elements.iter().map(|e| a.string(&e.0)).collect();
+                     a.collection(MUTABLE_ARRAY, names)
+@@ -543,8 +618,10 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+             .configurations
+             .iter()
+             .map(|(name, members)| {
++                let mut seen = std::collections::BTreeSet::new();
+                 let members = members
+                     .iter()
++                    .filter(|m| seen.insert(*m))
+                     .filter_map(|m| uid_of(m))
+                     .map(Plist::Uid)
+                     .collect();
+@@ -801,6 +878,7 @@ fn relationship_fields(
+     entity: &Plist,
+     destination: Plist,
+     inverse: Plist,
++    inverse_name: Option<&str>,
+ ) -> Vec<(&'static str, Plist)> {
+     let mut fields = property_fields(a, &relationship.property, entity);
+     let mut bits = property_bits(&relationship.property, false);
+@@ -819,7 +897,7 @@ fn relationship_fields(
+         ),
+         (
+             "_NSInverseRelationshipName",
+-            a.optional_string(relationship.inverse.as_deref()),
++            a.optional_string(inverse_name),
+         ),
+     ]);
+     if relationship.spotlight {
+@@ -858,17 +936,22 @@ fn value_class(kind: AttributeType) -> Option<&'static str> {
+     })
+ }
+ 
++/// Frostline: a date in seconds since 2001. The editor shows no seconds, and momc leaves them out.
++fn whole_minutes(text: &str) -> f64 {
++    (text.trim().parse::<f64>().unwrap_or(0.0) / 60.0).floor() * 60.0
++}
++
+ /// An attribute's default as an object of its type. momc keeps none for a
+ /// UUID, URI, binary or transformable attribute, and a date's in whole
+-/// seconds.
++/// minutes.
+ fn default_value(a: &mut Archiver, attribute: &Attribute) -> Plist {
+     let Some(kind) = attribute.kind else {
+         return NULL;
+     };
+     if kind == AttributeType::Date {
+         let seconds = match (&attribute.default_date, &attribute.default) {
+-            (Some(seconds), _) => seconds.trim().parse::<f64>().unwrap_or(0.0).trunc(),
+-            (None, Some(_)) => 0.0,
++            (None, Some(_)) | (Some(_), Some(_)) => 0.0,
++            (Some(seconds), None) => whole_minutes(seconds),
+             (None, None) => return NULL,
+         };
+         let time = Plist::Real(seconds);
+@@ -890,7 +973,7 @@ fn default_value(a: &mut Archiver, attribute: &Attribute) -> Plist {
+ }
+ 
+ /// The integer `text` starts with, as `NSString.longLongValue` reads it.
+-fn leading_integer(text: &str) -> i64 {
++pub(super) fn leading_integer(text: &str) -> i64 {
+     let text = text.trim_start();
+     let (negative, digits) = match text.strip_prefix('-') {
+         Some(rest) => (true, rest),
+@@ -906,8 +989,10 @@ fn leading_integer(text: &str) -> i64 {
+ }
+ 
+ /// Whether `text` is true, as `NSString.boolValue` reads it.
+-fn bool_value(text: &str) -> bool {
+-    let text = text.trim_start();
++pub(super) fn bool_value(text: &str) -> bool {
++    // The end of a line is no space.
++    let line_end = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
++    let text = text.trim_start_matches(|c: char| c.is_whitespace() && !line_end(c));
+     let text = text.strip_prefix(['+', '-']).unwrap_or(text);
+     let text = text.trim_start_matches('0');
+     text.starts_with([
+@@ -921,7 +1006,8 @@ fn bool_value(text: &str) -> bool {
+ fn decimal(a: &mut Archiver, text: &str) -> Plist {
+     let (negative, mut mantissa, mut exponent) = parse_decimal(text);
+     let zero = mantissa == 0;
+-    if zero {
++    // Frostline: a zero keeps its places, but not its sign.
++    if zero && negative {
+         exponent = 0;
+     }
+     while !zero && mantissa % 10 == 0 {
+@@ -1025,7 +1111,8 @@ fn validation(
+             _ => me,
+         };
+         let constant = match kind {
+-            AttributeType::Double | AttributeType::Float | AttributeType::Date => {
++            AttributeType::Date => Plist::Real(whole_minutes(bound)),
++            AttributeType::Double | AttributeType::Float => {
+                 Plist::Real(bound.trim().parse().unwrap_or(0.0))
+             }
+             _ => Plist::Int(leading_integer(bound)),
+@@ -1125,7 +1212,7 @@ fn comparison(a: &mut Archiver, left: Plist, operator: Plist, right: Plist) -> P
+ /// them with a store's to tell whether the store fits the model.
+ pub(super) fn version_hashes(model: &Model) -> Hashes {
+     let mut names: Vec<&str> = model.entities.iter().map(|e| e.name.as_str()).collect();
+-    names.sort_unstable();
++    names.sort_by_cached_key(|name| plain_order(name));
+     names
+         .into_iter()
+         .filter_map(|name| Some((name.to_string(), entity_hash(model, model.entity(name)?))))
+@@ -1157,10 +1244,11 @@ fn entity_hash(model: &Model, entity: &Entity) -> [u8; 32] {
+             hashes.push((&attribute.property.name, attribute_hash(attribute)));
+         }
+         for relationship in e.relationships.iter().filter(|r| !r.property.transient) {
+-            hashes.push((&relationship.property.name, relationship_hash(relationship)));
++            let inverse = hashed_inverse(model, entity, e, relationship);
++            hashes.push((&relationship.property.name, relationship_hash(relationship, inverse)));
+         }
+     }
+-    hashes.sort_by(|a, b| a.0.cmp(b.0));
++    hashes.sort_by_cached_key(|(name, _)| plain_order(name));
+     for (_, hash) in hashes {
+         out.extend(hash);
+     }
+@@ -1168,7 +1256,7 @@ fn entity_hash(model: &Model, entity: &Entity) -> [u8; 32] {
+         out.extend(modifier.as_bytes());
+     }
+     let mut constraints: Vec<String> = entity.uniqueness.iter().map(|c| c.join(".")).collect();
+-    constraints.sort();
++    constraints.sort_by_cached_key(|one| plain_order(one));
+     out.extend(constraints.concat().as_bytes());
+     sha256(&out)
+ }
+@@ -1195,7 +1283,32 @@ fn attribute_hash(attribute: &Attribute) -> [u8; 32] {
+     sha256(&out)
+ }
+ 
+-fn relationship_hash(relationship: &Relationship) -> [u8; 32] {
++/// Frostline: the name of the inverse of `relationship` in the hash of `entity`, which has it
++/// from `owner`, itself or an ancestor. One that is its own inverse has none. An entity that
++/// inherits the relationship has the name only when the destination knows a relationship of this
++/// name, since the inverse can stand in an entity below it or beside it.
++fn hashed_inverse<'a>(
++    model: &'a Model,
++    entity: &Entity,
++    owner: &Entity,
++    relationship: &Relationship,
++) -> &'a str {
++    let inverse = model.inverse_of(relationship).map(|(_, inverse)| inverse);
++    let Some(inverse) = inverse.filter(|it| !std::ptr::eq(*it, relationship)) else {
++        return "";
++    };
++    let name = inverse.property.name.as_str();
++    let destination = relationship.destination.as_deref().and_then(|d| model.entity(d));
++    let known = destination.is_some_and(|destination| {
++        std::iter::once(destination)
++            .chain(model.ancestors(destination))
++            .flat_map(|e| &e.relationships)
++            .any(|r| r.property.name == name)
++    });
++    if std::ptr::eq(entity, owner) || known { name } else { "" }
++}
++
++fn relationship_hash(relationship: &Relationship, inverse: &str) -> [u8; 32] {
+     let mut out = property_hash(&relationship.property).to_vec();
+     out.extend(
+         relationship
+@@ -1204,13 +1317,7 @@ fn relationship_hash(relationship: &Relationship) -> [u8; 32] {
+             .unwrap_or_default()
+             .as_bytes(),
+     );
+-    out.extend(
+-        relationship
+-            .inverse
+-            .as_deref()
+-            .unwrap_or_default()
+-            .as_bytes(),
+-    );
++    out.extend(inverse.as_bytes());
+     out.extend(relationship.max_count.to_le_bytes());
+     out.extend(relationship.min_count.to_le_bytes());
+     if relationship.ordered {
+diff --git a/sweetpad-cli/src/cli/momc/mod.rs b/sweetpad-cli/src/cli/momc/mod.rs
+index a13315b..a8054fc 100644
+--- a/sweetpad-cli/src/cli/momc/mod.rs
++++ b/sweetpad-cli/src/cli/momc/mod.rs
+@@ -23,6 +23,7 @@
+ mod codegen;
+ mod compile;
+ mod model;
++mod names;
+ mod predicate;
+ #[cfg(test)]
+ pub(crate) mod tests;
+@@ -45,6 +46,7 @@ struct Args {
+     generate: bool,
+     dry_run: bool,
+     quiet: Quiet,
++    module: String,
+     source: PathBuf,
+     destination: PathBuf,
+ }
+@@ -63,6 +65,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
+         generate: false,
+         dry_run: false,
+         quiet: Quiet::default(),
++        module: String::new(),
+         source: PathBuf::new(),
+         destination: PathBuf::new(),
+     };
+@@ -85,7 +88,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
+                     .cloned()
+                     .ok_or_else(|| format!("'{flag}' takes a value"))?,
+             };
+-            if flag == "--action" {
++            if flag == "--module" {
++                parsed.module = value;
++            } else if flag == "--action" {
+                 parsed.generate = match value.as_str() {
+                     "compile" => false,
+                     "generate" => true,
+@@ -196,11 +201,18 @@ fn current_version(source: &Path) -> Option<String> {
+     None
+ }
+ 
+-fn load(version: &Path) -> Result<Model, String> {
++/// Frostline: a class whose name begins with a point is one of the app's own `module`.
++fn load(version: &Path, module: &str) -> Result<Model, String> {
+     let contents = version.join("contents");
+     let root = sweetpad_lib::xcscheme::parse_file(&contents)
+         .map_err(|e| format!("can't read {}: {e}", contents.display()))?;
+-    model::parse(&root).map_err(|e| format!("{}: {e}", version.display()))
++    let mut model = model::parse(&root).map_err(|e| format!("{}: {e}", version.display()))?;
++    for class in model.entities.iter_mut().filter_map(|e| e.class_name.as_mut()) {
++        if let Some(name) = class.strip_prefix('.') {
++            *class = if module.is_empty() { name.to_string() } else { format!("{module}.{name}") };
++        }
++    }
++    Ok(model)
+ }
+ 
+ /// `model`'s diagnostics as momc prints them, and whether it has errors.
+@@ -240,7 +252,7 @@ fn compile_model(args: &Args) -> Result<(bool, Vec<String>), String> {
+     let mut models = Vec::new();
+     let mut failed = false;
+     for path in &paths {
+-        let model = load(path)?;
++        let model = load(path, &args.module)?;
+         failed |= report(path, &model, args.quiet, &mut log);
+         models.push((path, model));
+     }
+@@ -282,7 +294,7 @@ fn compile_model(args: &Args) -> Result<(bool, Vec<String>), String> {
+ /// only name them; either way, the files' paths.
+ fn generate(args: &Args, header: &codegen::Header) -> Result<Vec<PathBuf>, String> {
+     let (_, _, current) = versions(&args.source)?;
+-    let model = load(&current)?;
++    let model = load(&current, &args.module)?;
+     let files = codegen::files(&model, &stem(&args.source), header);
+     let folder = absolute(&args.destination);
+     let mut paths = Vec::new();
+diff --git a/sweetpad-cli/src/cli/momc/model.rs b/sweetpad-cli/src/cli/momc/model.rs
+index 8f5d2a4..bbc3b87 100644
+--- a/sweetpad-cli/src/cli/momc/model.rs
++++ b/sweetpad-cli/src/cli/momc/model.rs
+@@ -3,6 +3,8 @@
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
++use super::compile::{bool_value, leading_integer};
++use super::names::finder_order;
+ use super::predicate::{Expression, Predicate, expression, predicate};
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -19,6 +21,10 @@ pub(super) struct Model {
+     pub entities: Vec<Entity>,
+     /// Each configuration's name and its entities' names.
+     pub configurations: Vec<(String, Vec<String>)>,
++    /// Frostline: whether CloudKit copies the store, for the whole model and for
++    /// each configuration.
++    pub cloud: bool,
++    pub cloud_configurations: Vec<bool>,
+     /// Frostline: the fetch request templates, by name.
+     pub templates: Vec<(String, FetchRequest)>,
+ }
+@@ -186,6 +192,9 @@ pub(super) struct Relationship {
+     pub property: Property,
+     pub destination: Option<String>,
+     pub inverse: Option<String>,
++    /// Frostline: the entity that has the inverse: the destination, or one above,
++    /// below or beside it.
++    pub inverse_entity: Option<String>,
+     pub to_many: bool,
+     pub ordered: bool,
+     pub min_count: u32,
+@@ -218,6 +227,15 @@ impl Model {
+         .skip(1)
+         .take(self.entities.len())
+     }
++
++    /// Frostline: the inverse of `relationship`, with the entity that has it.
++    pub fn inverse_of(&self, relationship: &Relationship) -> Option<(&Entity, &Relationship)> {
++        let name = relationship.inverse.as_deref()?;
++        let entity = relationship.inverse_entity.as_ref().or(relationship.destination.as_ref())?;
++        let entity = self.entity(entity)?;
++        let found = entity.relationships.iter().find(|r| r.property.name == name)?;
++        Some((entity, found))
++    }
+ }
+ 
+ /// What the model around an entity says about how to read it.
+@@ -230,11 +248,19 @@ struct Around<'a> {
+ }
+ 
+ fn yes(element: &Element, key: &str) -> bool {
+-    element.attr(key) == Some("YES")
++    // Frostline: Xcode writes YES and NO, and momc also reads true, 1 and what else
++    // `boolValue` takes for a yes.
++    element.attr(key).is_some_and(bool_value)
+ }
+ 
++/// Frostline: a text in one line, as momc reads it.
+ fn text(element: &Element, key: &str) -> Option<String> {
+-    element.attr(key).map(str::to_string)
++    element.attr(key).map(|text| text.replace(['\n', '\r', '\t'], " "))
++}
++
++/// Frostline: a text that says nothing when it is empty.
++fn filled(element: &Element, key: &str) -> Option<String> {
++    text(element, key).filter(|text| !text.is_empty())
+ }
+ 
+ fn user_info(element: &Element) -> Vec<(String, String)> {
+@@ -247,6 +273,12 @@ fn user_info(element: &Element) -> Vec<(String, String)> {
+                 text(entry, "value").unwrap_or_default(),
+             ))
+         })
++        // Frostline: momc leaves out what Sync Services read.
++        .filter(|(key, _)| match key.as_str() {
++            "com.apple.syncservices.Syncable" => false,
++            "com.apple.syncservices.IdentityProperties" => element.name == "entity",
++            _ => true,
++        })
+         .collect()
+ }
+ 
+@@ -287,7 +319,10 @@ pub(super) fn parse(root: &Element) -> Result<Model, String> {
+             (name, members)
+         })
+         .collect();
++    let cloud = "usedWithCloudKit";
+     Ok(Model {
++        cloud: yes(root, cloud),
++        cloud_configurations: root.children_named("configuration").map(|c| yes(c, cloud)).collect(),
+         language: match root.attr("sourceLanguage") {
+             Some("Objective-C") => Language::ObjectiveC,
+             _ => Language::Swift,
+@@ -342,18 +377,24 @@ fn entity(element: &Element, around: &Around) -> Result<Entity, String> {
+         .children_named("fetchIndex")
+         .map(|index| fetch_index(&name, index))
+         .collect::<Result<_, _>>()?;
+-    // Frostline: each property marked indexed gets a fetch index of its own, then come the
+-    // compound indexes.
+-    let indexed = ["attribute", "relationship"]
+-        .iter()
+-        .flat_map(|kind| element.children_named(kind))
+-        .filter(|property| yes(property, "indexed"))
+-        .filter_map(|property| text(property, "name"));
+-    fetch_indexes.extend(indexed.map(|name| FetchIndex {
+-        name: format!("by{}Index", capitalized(&name)),
+-        elements: vec![(name, 0, true)],
+-        predicate: None,
+-    }));
++    // Frostline: each property marked indexed gets a fetch index of its own, the attributes
++    // first, both in the order of the Finder. Then come the compound indexes.
++    for kind in ["attribute", "relationship"] {
++        let indexed = element.children_named(kind).filter(|property| yes(property, "indexed"));
++        let mut names: Vec<String> = indexed.filter_map(|property| text(property, "name")).collect();
++        names.sort_by_cached_key(|name| finder_order(name));
++        for name in names {
++            let plain = format!("by{}Index", capitalized(&name));
++            let free = std::iter::once(plain.clone())
++                .chain((1..).map(|number| format!("{plain}{number}")))
++                .find(|name| !fetch_indexes.iter().any(|index| index.name == *name));
++            fetch_indexes.push(FetchIndex {
++                name: free.unwrap_or(plain),
++                elements: vec![(name, 0, true)],
++                predicate: None,
++            });
++        }
++    }
+     if let Some(compound) = element.child("compoundIndexes") {
+         fetch_indexes.extend(compound.children_named("compoundIndex").enumerate().map(
+             |(i, index)| {
+@@ -391,7 +432,7 @@ fn entity(element: &Element, around: &Around) -> Result<Entity, String> {
+     }
+     Ok(Entity {
+         class_name: text(element, "representedClassName"),
+-        parent: text(element, "parentEntity"),
++        parent: filled(element, "parentEntity"),
+         is_abstract: yes(element, "isAbstract"),
+         version_hash_modifier: text(element, "versionHashModifier"),
+         renaming_identifier: text(element, "elementID"),
+@@ -439,7 +480,7 @@ fn property(element: &Element, around: &Around) -> Property {
+         name: text(element, "name").unwrap_or_default(),
+         optional: yes(element, "optional"),
+         transient: yes(element, "transient"),
+-        version_hash_modifier: text(element, "versionHashModifier"),
++        version_hash_modifier: filled(element, "versionHashModifier"),
+         renaming_identifier: text(element, "elementID"),
+         user_info,
+     }
+@@ -476,8 +517,8 @@ fn attribute(
+     // A date's bounds are seconds since 2001; the date beside them in words counts for nothing.
+     let bound = |date: &str, plain: &str| {
+         if kind == Some(AttributeType::Date) {
+-            let given = element.attr(date).map(str::to_string);
+-            given.or_else(|| element.attr(plain).map(|_| "0".to_string()))
++            let words = element.attr(plain).map(|_| "0".to_string());
++            words.or_else(|| text(element, date))
+         } else {
+             text(element, plain)
+         }
+@@ -498,14 +539,18 @@ fn attribute(
+         kind,
+         default: text(element, "defaultValueString"),
+         default_date: text(element, "defaultDateTimeInterval"),
+-        scalar: element.attr("usesScalarValueType") != Some("NO"),
++        scalar: element.attr("usesScalarValueType").is_none_or(bool_value),
+         external_storage: yes(element, "allowsExternalBinaryDataStorage"),
+         preserve_after_deletion: yes(element, "preserveAfterDeletion"),
+-        spotlight: yes(element, "spotlightIndexingEnabled"),
+-        stored_in_truth_file: yes(element, "storedInTruthFile"),
++        spotlight: yes(element, "spotlightIndexingEnabled") && !property.transient,
++        stored_in_truth_file: yes(element, "storedInTruthFile") && !property.transient,
+         cloud_encryption: yes(element, "allowsCloudEncryption"),
+-        transformer: text(element, "valueTransformerName"),
+-        custom_class: text(element, "customClassName"),
++        // Frostline: the name of a constant in code stands for its value.
++        transformer: text(element, "valueTransformerName").map(|name| match name.as_str() {
++            "NSSecureUnarchiveFromDataTransformerName" => "NSSecureUnarchiveFromData".to_string(),
++            _ => name,
++        }),
++        custom_class: filled(element, "customClassName"),
+         min: bound("minDateTimeInterval", "minValueString"),
+         max: bound("maxDateTimeInterval", "maxValueString"),
+         regex: text(element, "regularExpressionString"),
+@@ -515,11 +560,15 @@ fn attribute(
+ 
+ fn relationship(element: &Element, around: &Around) -> Relationship {
+     let to_many = yes(element, "toMany");
+-    let count = |key: &str| element.attr(key).and_then(|n| n.parse().ok());
++    let count = |key: &str| {
++        let whole = leading_integer(element.attr(key)?);
++        Some(u32::try_from(whole).unwrap_or(0))
++    };
++    let property = property(element, around);
+     Relationship {
+-        property: property(element, around),
+         destination: text(element, "destinationEntity"),
+         inverse: text(element, "inverseName"),
++        inverse_entity: text(element, "inverseEntity"),
+         to_many,
+         ordered: yes(element, "ordered"),
+         min_count: count("minCount").unwrap_or(0),
+@@ -530,8 +579,9 @@ fn relationship(element: &Element, around: &Around) -> Relationship {
+             Some("Deny") => 3,
+             _ => 0,
+         },
+-        spotlight: yes(element, "spotlightIndexingEnabled"),
+-        stored_in_truth_file: yes(element, "storedInTruthFile"),
++        spotlight: yes(element, "spotlightIndexingEnabled") && !property.transient,
++        stored_in_truth_file: yes(element, "storedInTruthFile") && !property.transient,
++        property,
+     }
+ }
+ 
+@@ -542,13 +592,16 @@ fn fetch_index(entity: &str, element: &Element) -> Result<FetchIndex, String> {
+         .map(predicate)
+         .transpose()
+         .map_err(|why| format!("{entity}'s fetch index {name}: {why}"))?;
++    // Frostline: the editor's word is RTree; Apple takes any other for Binary. The first element
++    // says it for all.
++    let kind = element.child("fetchIndexElement").and_then(|e| e.attr("type"));
++    let kind = u32::from(kind == Some("RTree"));
+     let elements = element
+         .children_named("fetchIndexElement")
+         .map(|e| match text(e, "property") {
+             Some(property) => Ok((
+                 property,
+-                // Frostline: the editor's word is RTree; Apple takes any other for Binary.
+-                u32::from(e.attr("type") == Some("RTree")),
++                kind,
+                 e.attr("order") != Some("descending"),
+             )),
+             None => Err(format!(
+diff --git a/sweetpad-cli/src/cli/momc/names.rs b/sweetpad-cli/src/cli/momc/names.rs
+new file mode 100644
+index 0000000..eeefa23
+--- /dev/null
++++ b/sweetpad-cli/src/cli/momc/names.rs
+@@ -0,0 +1,66 @@
++//! Frostline: the orders of names in a model. The rules are those of `hash.rs` and
++//! `model.rs` in Paron (<https://github.com/matinzd/paron>), Copyright (c) 2026 Matin
++//! Zadeh Dolatabad, MIT; the code is written anew.
++
++use unicode_normalization::UnicodeNormalization;
++use unicode_normalization::char::is_combining_mark;
++
++/// The order in the hashes, where a letter with an accent comes after the letter
++/// alone: `B`, `_a`, `a10`, `a9`, `e`, `é`, `f`.
++pub(super) fn plain_order(name: &str) -> String {
++    name.nfd().collect()
++}
++
++#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub(super) enum Piece {
++    Sign(char),
++    Number(u128),
++    Letter(char),
++}
++
++/// Pieces without accents and capitals, then the accents by piece, then which are
++/// capitals, then the name.
++pub(super) type FinderOrder = (Vec<Piece>, Vec<String>, Vec<bool>, String);
++
++/// The order in the Finder: `_a`, `a2`, `A2`, `a10`, `ab`, `äb`, `ac`. Good for the
++/// letters and digits that a property can have in its name.
++pub(super) fn finder_order(name: &str) -> FinderOrder {
++    let (mut pieces, mut accents, mut capitals) = (Vec::new(), Vec::<String>::new(), Vec::new());
++    for letter in name.nfd() {
++        if is_combining_mark(letter) {
++            if let Some(last) = accents.last_mut() {
++                last.push(letter);
++            }
++            continue;
++        }
++        let digit = letter.to_digit(10).map(u128::from);
++        if let (Some(digit), Some(Piece::Number(number))) = (digit, pieces.last_mut()) {
++            *number = number.saturating_mul(10).saturating_add(digit);
++            continue;
++        }
++        pieces.push(match digit {
++            Some(digit) => Piece::Number(digit),
++            None if letter.is_alphabetic() => {
++                Piece::Letter(letter.to_lowercase().next().unwrap_or(letter))
++            }
++            None => Piece::Sign(letter),
++        });
++        accents.push(String::new());
++        capitals.push(letter.is_uppercase());
++    }
++    (pieces, accents, capitals, name.to_string())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{finder_order, plain_order};
++
++    #[test]
++    fn names_have_two_orders() {
++        let mut names = ["f", "\u{e9}", "a9", "_a", "e", "B", "a10"];
++        names.sort_by_cached_key(|name| plain_order(name));
++        assert_eq!(names, ["B", "_a", "a10", "a9", "e", "\u{e9}", "f"]);
++        names.sort_by_cached_key(|name| finder_order(name));
++        assert_eq!(names, ["_a", "a9", "a10", "B", "e", "\u{e9}", "f"]);
++    }
++}
