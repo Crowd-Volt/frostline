@@ -129,6 +129,13 @@ swb/text_names.py
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+swb/bin/xcstringstool, tests/test_string_catalogs.py
+    after crates/paron/src/xcstrings/plural.rs, substitutions.rs and variations.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: which device or width of the source language says the number of a plural, and how devices, widths and parts stand in each other.
+    The rules, and the cases of TextsInTexts in the tests, are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/patches/0023-fl-ibtool-what-stands-beside-a-page.patch
     after crates/paron/src/ib/storyboard/segue.rs of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0: which control sends which event when it opens a page.
