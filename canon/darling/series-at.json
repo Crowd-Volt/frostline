@@ -1585,6 +1585,50 @@
    "sha256": "a517d361adeb24809684bfb1d2422b1a35edddff54b82c5910c0ff181b708c8f"
   },
   {
+   "path": "canon/darling/series/0457-D474-a-closed-kqueue-channel-stops-receiving.patch",
+   "sha256": "dd6eebc6df94cdea98a6d99c1f52f074a15775d30f2f08b086b69618344e1d44"
+  },
+  {
+   "path": "canon/darling/series/0458-D475-truncated-or-oom-receives-do-not-crash-server.patch",
+   "sha256": "b153af68ddac598fd0120583396de5d8239d9c4620c69786e82c97eedd8ca5a7"
+  },
+  {
+   "path": "canon/darling/series/0459-D476-concurrent-default-workqueue-event-deliveries.patch",
+   "sha256": "1178332545aabef697c4f686f5f6e32b7124792ea1b3588cfc9b11b64b3df137"
+  },
+  {
+   "path": "canon/darling/series/0460-D477-short-pselect-and-kevent-waits-end-on-time.patch",
+   "sha256": "9fb8c095427723593377c45741cc40f98350982f64f0d7ccbe4f705b3ebfeb10"
+  },
+  {
+   "path": "canon/darling/series/0461-D478-uninterruptible-waits-survive-signal-and-death.patch",
+   "sha256": "bd5219b80a2dbc8476202412112d0949a6a0fdc3230041b08f1b422a6f7d8cf5"
+  },
+  {
+   "path": "canon/darling/series/0462-D479-vm-map-reference-holds-its-task.patch",
+   "sha256": "dad3d27a70308711101fe922febc061635af6c1d08d937568bfb891410c676d1"
+  },
+  {
+   "path": "canon/darling/series/0463-D480-do-not-create-thread-for-retiring-process.patch",
+   "sha256": "7ffa9648ab6ccf23f3b87aa1819bfa1a076c58f001bb7465144040011382efc5"
+  },
+  {
+   "path": "canon/darling/series/0464-D481-free-ended-kernel-async-runner-threads.patch",
+   "sha256": "35640eb1144b7034114e9ea3d5f694d1163d3085557c3be9468ba2998541de87"
+  },
+  {
+   "path": "canon/darling/series/0465-D482-vm-protect-rounds-unaligned-ranges-to-pages.patch",
+   "sha256": "d4db8468d9a11f62412a6079f76ffc642a3e3987c65769f0edf74ba87f8bb7f4"
+  },
+  {
+   "path": "canon/darling/series/0466-D483-report-real-thread-and-task-cpu-time.patch",
+   "sha256": "eba22a70c9a56dba263202057e55cbf1193d121f3283ce836256d7f846b17a9d"
+  },
+  {
+   "path": "canon/darling/series/0467-D484-hot-path-rpc-kqueue-and-workq-cuts.patch",
+   "sha256": "3114078c88282714bd9407f7167999b23048b2bcd16ecd11c41ebce4e1e56ff5"
+  },
+  {
    "path": "canon/darling/superseded.json",
    "sha256": "613068de7cb30a3ed7548e3e97c25a4f939c0983a017ccdbbbaad31e47390c2a"
   },
@@ -1609,6 +1653,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "6bdf0abc2296f9b60dad6f025e549a803bdc1a99",
- "release": "4.41.0"
+ "private_commit": "b4585a8bdd396d3e598423d048f6691738c2b027",
+ "release": "4.42.0"
 }
