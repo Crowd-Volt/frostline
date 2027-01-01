@@ -149,3 +149,14 @@ said=$("${ib[@]}" --warnings --compile "$out/CellSizes.storyboardc" "$files/Cell
 python3 -I "$here/sizes.py" "$out/CellSizes.storyboardc" | diff "$files/CellSizes.txt" - >&2 || fail "a cell has lost what changes in it with the size class (patch 0021)"
 # App Intents: the description of the intents of examples/tiles and some more, what is left out of it and what is refused.
 python3 -I "$here/intents.py" "$bin" >&2 || fail "App Intents are described in another way than by Xcode"
+# A page that is translated: a button has a name for the title of each state, which Xcode's list of the page's texts has too, and a short text of a text view is one
+# object with its rich copy. A colour well's title is not translated.
+mkdir -p "$out/Base.lproj"; cp "$files/Words.storyboard" "$out/Base.lproj/"
+said=$("${ib[@]}" --warnings --compile "$out/Base.lproj/Words.storyboardc" "$out/Base.lproj/Words.storyboard" 2>&1) || fail "Words.storyboard does not compile: $said"
+[ -z "$said" ] || fail "Words.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/Base.lproj/Words.storyboardc")
+for text in "'Send' 'wor-bt-001.normalTitle'" "'Let go' 'wor-bt-001.highlightedTitle'" "'Sending' 'wor-bt-001.disabledTitle'" "'Sent' 'wor-bt-001.selectedTitle'" "'Press' 'wor-bt-001.focusedTitle'" \
+  "NSAttributedString: .*NSString='Hello' 'Hello' 'wor-tx-001.text'" "NSAttributedString: .*NSString='A letter with more words'$"; do
+  grep -q "$text" <<< "$said" || fail "a text of a translated page is not found by its translation: $text (patch 0027)"
+done
+! grep -q "wor-cw-001.title" <<< "$said" || fail "the title of a colour well is translated (patch 0027)"
