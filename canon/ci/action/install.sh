@@ -133,6 +133,7 @@ install() {
   else
     # gh's own answer to a missing token is a generic `gh auth login` hint, which names nothing in this action
     [[ -n ${GH_TOKEN:-} ]] || fail "The token input is empty. Leave it unset for the workflow's github.token, or pass a token that can read $FL_REPOSITORY releases."
+    command -v gh > /dev/null || fail "This runner has no gh, the GitHub CLI, which downloads the release. Install it (https://cli.github.com), or install Frostline on the runner once and pass install: false."
     rm -f -- install-*.sh frostline-kit-*.tar SHA256SUMS SHA256SUMS.sig
     gh release download "$FL_TAG" --repo "$FL_REPOSITORY" -p 'install-*.sh' -p 'frostline-kit-*.tar' -p SHA256SUMS -p SHA256SUMS.sig
     installers=(install-*.sh) kits=(frostline-kit-*.tar)

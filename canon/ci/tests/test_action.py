@@ -384,6 +384,17 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('::error::The token input is empty', result.stderr)
 
+    def test_a_runner_without_gh_is_told_what_to_install(self):
+        # GitHub's hosted runners have gh, a self-hosted one may not: bash's own answer is `gh: command not found`
+        bare = self.root / 'bare'
+        bare.mkdir()
+        for tool in ('bash', 'dirname', 'mkdir', 'rm'):   # all that the step uses before the download
+            (bare / tool).symlink_to(shutil.which(tool))
+        result = self.install(PATH=str(bare))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('::error::This runner has no gh', result.stderr)
+        self.assertNotIn('command not found', result.stderr)
+
     def app(self):
         app = self.root / 'My App.app'
         app.mkdir()

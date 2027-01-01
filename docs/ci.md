@@ -344,6 +344,9 @@ runner for your repository, and set `install: false`:
 The job then starts at the tests. One 8-vCPU machine runs several jobs' devices at once
 ([numbers](numbers.md)). Only let trusted pull requests run on a machine you keep: Frostline is not a sandbox.
 
+Without `install: false` the action installs Frostline itself. The runner then needs [`gh`](https://cli.github.com), the
+GitHub CLI, which downloads the release. GitHub's hosted runners have it; a machine of your own may not.
+
 ## Your own image: ready at boot
 
 A hosted runner installs Frostline on every job, and most of that time is Apple's runtime arriving. A machine started from
