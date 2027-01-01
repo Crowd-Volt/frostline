@@ -1,0 +1,315 @@
+SweetPad: colours as Interface Builder gives them. A document that does not say colorMatched has all its colours in the numbers of the old Generic RGB, a named one brought there twice and without its name. No number of a colour is outside 0 to 1, and Adobe RGB is cut to what Display P3 holds.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index 34de0b4..e074a4f 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -16,7 +16,9 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
+         by_masks(document);
+     }
+     if document.attr("colorMatched") != Some("YES") {
+-        plain_colors(document);
++        // A xib keeps the digits of a converted color, a storyboard ten of them.
++        let exact = document.child("scenes").is_none();
++        plain_colors(document, exact, false, false);
+     }
+     remarks::learn(document);
+     unknown_colors(document);
+@@ -259,29 +261,75 @@ fn unknown_colors(element: &mut Element) {
+ 
+ /// Before Xcode 8 a document did not say `colorMatched`: the numbers of its
+ /// calibrated colors are the screen's own, and no white or clear of them is
+-/// `UIColor`'s.
+-fn plain_colors(element: &mut Element) {
++/// `UIColor`'s. A color of another space is brought into that old one first, and
++/// what does not fit there is cut off. Interface Builder does it a second time
++/// with a named color, where it is used.
++fn plain_colors(element: &mut Element, exact: bool, rich: bool, named: bool) {
++    // What a system color looks like is written down by Interface Builder.
++    if element.name == "systemColor" {
++        return;
++    }
+     if element.name == "color" {
+-        let space = element
+-            .attr("customColorSpace")
+-            .or_else(|| element.attr("colorSpace"));
+-        let white = match space {
+-            Some("calibratedWhite") => Some(element.attr("white").unwrap_or("0").to_string()),
+-            Some("calibratedRGB") => None,
+-            _ => return,
+-        };
+-        element
+-            .attributes
+-            .retain(|(name, _)| !matches!(name.as_str(), "colorSpace" | "customColorSpace" | "white"));
+-        let mut put = |name: &str, value: String| element.attributes.push((name.to_string(), value));
+-        if let Some(white) = white {
+-            for channel in ["red", "green", "blue"] {
+-                put(channel, white.clone());
++        plain_color(element, exact || rich, rich, named);
++    }
++    let rich = rich || element.name == "attributedString";
++    let named = named || element.name == "namedColor";
++    for child in &mut element.children {
++        plain_colors(child, exact, rich, named);
++    }
++}
++
++fn plain_color(element: &mut Element, exact: bool, rich: bool, named: bool) {
++    let custom = element.attr("customColorSpace").is_some();
++    let Some(space) = element
++        .attr("customColorSpace")
++        .or_else(|| element.attr("colorSpace"))
++    else {
++        return;
++    };
++    let calibrated = matches!(space, "calibratedWhite" | "calibratedRGB");
++    let gray = element.attr("white").map(str::to_string);
++    let Some(mut numbers) = (if calibrated {
++        let plain = |key| element.attr(key).unwrap_or("0").to_string();
++        Some(match &gray {
++            Some(white) => {
++                #[allow(clippy::cast_possible_truncation)]
++                let white = white.parse::<f64>().unwrap_or(0.0) as f32;
++                [0, 1, 2].map(|_| f64::from(white).to_string())
+             }
++            None => ["red", "green", "blue"].map(plain),
++        })
++    } else {
++        uikit::in_the_old_space(element)
++    }) else {
++        return;
++    };
++    if named {
++        let again = |number: &String| number.parse().unwrap_or(0.0);
++        numbers = uikit::old_numbers(numbers.each_ref().map(again));
++    }
++    element.attributes.retain(|(name, _)| {
++        !matches!(
++            name.as_str(),
++            "colorSpace" | "customColorSpace" | "white" | "red" | "green" | "blue"
++        )
++    });
++    let mut put =
++        |name: &str, value: &str| element.attributes.push((name.to_string(), value.to_string()));
++    if rich && !custom && gray.is_some() {
++        if calibrated && gray.as_deref() == Some("1") {
++            put("cocoaTouchSystemColor", "whiteColor");
++            return;
+         }
+-        put("colorSpace", "sRGB".to_string());
++        put("white", if calibrated { gray.as_deref().unwrap_or("0") } else { &numbers[0] });
++        put("colorSpace", "deviceWhite");
++        return;
++    }
++    for (channel, number) in ["red", "green", "blue"].into_iter().zip(&numbers) {
++        put(channel, number);
+     }
+-    element.children.iter_mut().for_each(plain_colors);
++    let given = calibrated && gray.is_none() && !named;
++    put("colorSpace", if exact && !given { "deviceRGB" } else { "sRGB" });
+ }
+ 
+ /// Gives the pages of a XIB the size of the device that it was drawn for, as
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 142a358..6e2c879 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -1694,6 +1694,12 @@ impl<'a> Encoder<'a> {
+                     return Err(format!("the named color {name} has no fallback in the document"));
+                 }
+             };
++            // A document from before Xcode 8 has the numbers alone.
++            if self.document.attr("colorMatched") != Some("YES")
++                && let Some(&color) = self.named_colors.get(name)
++            {
++                return self.color(color);
++            }
+             let name = self.graph.string(name);
+             let mut values = vec![
+                 ("UIDynamicCatalogName", Value::Object(name)),
+@@ -1798,6 +1804,25 @@ enum Fallback {
+     Rgb(f64, f64, f64, f64),
+ }
+ 
++/// Frostline: the color `element` in the numbers of the old Generic RGB, for a
++/// document from before Xcode 8. None for one that has no numbers of its own.
++pub(super) fn in_the_old_space(element: &Element) -> Option<[String; 3]> {
++    let channels = match components(element).ok()? {
++        Fallback::White(white, _) => [white; 3],
++        Fallback::Rgb(red, green, blue, _) => [red, green, blue],
++    };
++    Some(old_numbers(channels))
++}
++
++pub(super) fn old_numbers(channels: [f64; 3]) -> [String; 3] {
++    calibrated::from_srgb(channels).map(|channel| channel.to_string())
++}
++
++/// One number of a color. Interface Builder's compiler knows none outside 0 to 1.
++fn part_of(element: &Element, key: &str) -> Result<f64, String> {
++    Ok(number(element, key)?.unwrap_or(0.0).clamp(0.0, 1.0))
++}
++
+ fn components(element: &Element) -> Result<Fallback, String> {
+     let space = element
+         .attr("customColorSpace")
+@@ -1809,52 +1834,52 @@ fn components(element: &Element) -> Result<Fallback, String> {
+         "deviceRGB" => {
+             let mut channels = [0.0; 3];
+             for (channel, key) in channels.iter_mut().zip(["red", "green", "blue"]) {
+-                *channel = f64::from(single(number(element, key)?.unwrap_or(0.0)));
++                *channel = f64::from(single(part_of(element, key)?));
+             }
+             let [r, g, b] = channels;
+             Ok(Fallback::Rgb(r, g, b, alpha))
+         }
+         "deviceWhite" => {
+-            let white = f64::from(single(number(element, "white")?.unwrap_or(0.0)));
++            let white = f64::from(single(part_of(element, "white")?));
+             Ok(Fallback::White(white, alpha))
+         }
+         "sRGB" => Ok(Fallback::Rgb(
+-            number(element, "red")?.unwrap_or(0.0),
+-            number(element, "green")?.unwrap_or(0.0),
+-            number(element, "blue")?.unwrap_or(0.0),
++            part_of(element, "red")?,
++            part_of(element, "green")?,
++            part_of(element, "blue")?,
+             alpha,
+         )),
+         "genericGamma22GrayColorSpace" => Ok(Fallback::White(
+-            number(element, "white")?.unwrap_or(0.0),
++            part_of(element, "white")?,
+             alpha,
+         )),
+         "calibratedWhite" => {
+-            let white = number(element, "white")?.unwrap_or(0.0);
++            let white = part_of(element, "white")?;
+             Ok(Fallback::White(calibrated::gray(white), alpha))
+         }
+         "calibratedRGB" => {
+             let [r, g, b] = calibrated::rgb([
+-                number(element, "red")?.unwrap_or(0.0),
+-                number(element, "green")?.unwrap_or(0.0),
+-                number(element, "blue")?.unwrap_or(0.0),
++                part_of(element, "red")?,
++                part_of(element, "green")?,
++                part_of(element, "blue")?,
+             ]);
+             Ok(Fallback::Rgb(r, g, b, alpha))
+         }
+         "adobeRGB1998" => {
+             let [r, g, b] = calibrated::adobe([
+-                number(element, "red")?.unwrap_or(0.0),
+-                number(element, "green")?.unwrap_or(0.0),
+-                number(element, "blue")?.unwrap_or(0.0),
++                part_of(element, "red")?,
++                part_of(element, "green")?,
++                part_of(element, "blue")?,
+             ]);
+             Ok(Fallback::Rgb(r, g, b, alpha))
+         }
+         "genericCMYKColorSpace" | "deviceCMYK" => {
+             // Interface Builder converts with a printer's profile, which is not
+             // here. The plain sum came within 0.01 of it where it was compared.
+-            let black = number(element, "black")?.unwrap_or(0.0);
++            let black = part_of(element, "black")?;
+             let mut channels = [0.0; 3];
+             for (channel, ink) in channels.iter_mut().zip(["cyan", "magenta", "yellow"]) {
+-                *channel = (1.0 - number(element, ink)?.unwrap_or(0.0)) * (1.0 - black);
++                *channel = (1.0 - part_of(element, ink)?) * (1.0 - black);
+             }
+             remarks::say(format!(
+                 "{} is a colour for print; the one on the screen comes close to Xcode's and is not the same",
+@@ -1865,9 +1890,9 @@ fn components(element: &Element) -> Result<Fallback, String> {
+         }
+         "displayP3" => {
+             let [r, g, b] = display_p3::to_extended_srgb([
+-                number(element, "red")?.unwrap_or(0.0),
+-                number(element, "green")?.unwrap_or(0.0),
+-                number(element, "blue")?.unwrap_or(0.0),
++                part_of(element, "red")?,
++                part_of(element, "green")?,
++                part_of(element, "blue")?,
+             ]);
+             // UIKit converts in single precision.
+             let [r, g, b] = [r, g, b].map(|c| f64::from(single(c)));
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/calibrated.rs b/sweetpad-cli/src/cli/ibtool/uikit/calibrated.rs
+index 9317751..e28c18b 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/calibrated.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/calibrated.rs
+@@ -20,6 +20,13 @@ const ADOBE: Matrix = [
+     [0.019_470_214_843_75, 0.060_867_309_570_312_5, 0.744_567_871_093_75],
+ ];
+ 
++/// The primaries of Display P3, adapted to D50.
++const DISPLAY: Matrix = [
++    [0.515_121_459_960_937_5, 0.291_976_928_710_937_5, 0.157_104_492_187_5],
++    [0.241_195_678_710_937_5, 0.692_245_483_398_437_5, 0.066_574_096_679_687_5],
++    [-0.001_052_856_445_312_5, 0.041_885_375_976_562_5, 0.784_072_875_976_562_5],
++];
++
+ /// From D50 to linear sRGB: the inverse of sRGB's own primaries.
+ const TO_SRGB: Matrix = [
+     [3.134_108_710_900, -1.617_381_508_829, -0.490_700_613_881],
+@@ -32,12 +39,58 @@ pub(super) fn gray(white: f64) -> f64 {
+ }
+ 
+ pub(super) fn rgb(components: [f64; 3]) -> [f64; 3] {
+-    convert(GENERIC, components.map(|value| power(value, 1.8)))
++    // Near black the curve is a line, 1 to 16.
++    convert(GENERIC, components.map(|value| power(value, 1.8).max(value / 16.0)))
+ }
+ 
+ pub(super) fn adobe(components: [f64; 3]) -> [f64; 3] {
+     // 563/256 is the exponent of the space's definition.
+-    convert(ADOBE, components.map(|value| power(value, 2.199_218_75)))
++    let linear = apply(ADOBE, components.map(|value| power(value, 2.199_218_75)));
++    // What the display's own space, P3, does not hold is cut off there.
++    let wide = apply(inverse(DISPLAY), linear).map(|value| value.clamp(0.0, 1.0));
++    convert(DISPLAY, wide)
++}
++
++/// The way back: numbers of sRGB as those of the old Generic RGB, in single
++/// precision. What the old space does not hold is cut off. Near black the curve
++/// goes up in a line, 16 to 1, and a gray stays one.
++pub(super) fn from_srgb(components: [f64; 3]) -> [f64; 3] {
++    let linear = components.map(decode);
++    let [red, green, blue] = components.map(f64::to_bits);
++    let old = if red == green && green == blue {
++        linear
++    } else {
++        apply(inverse(GENERIC), apply(inverse(TO_SRGB), linear))
++    };
++    old.map(|value| {
++        let value = value.clamp(0.0, 1.0);
++        f64::from(super::single(value.powf(1.0 / 1.8).min(value * 16.0)))
++    })
++}
++
++fn decode(value: f64) -> f64 {
++    let magnitude = value.abs();
++    let light = if magnitude <= 0.040_45 {
++        magnitude / 12.92
++    } else {
++        ((magnitude + 0.055) / 1.055).powf(2.4)
++    };
++    light.copysign(value)
++}
++
++fn inverse(m: Matrix) -> Matrix {
++    let minor = |r: usize, c: usize| {
++        let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
++        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
++    };
++    let whole: f64 = (0..3).map(|c| m[0][c] * minor(0, c)).sum();
++    let mut back = [[0.0; 3]; 3];
++    for (r, row) in back.iter_mut().enumerate() {
++        for (c, value) in row.iter_mut().enumerate() {
++            *value = minor(c, r) / whole;
++        }
++    }
++    back
+ }
+ 
+ fn convert(primaries: Matrix, linear: [f64; 3]) -> [f64; 3] {
