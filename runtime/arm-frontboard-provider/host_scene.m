@@ -31,6 +31,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *)
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
+#include "../arm-genuine-ca/file_digest.h"   /* fl_file_is: a pinned framework is read through once a process */
 #include "../arm-genuine-ca/fold_motion.h"   /* which way a phone folds (FM_OPENS ...); the compositor shows it */
 #define dladdr cvMemoDladdr
 #endif
@@ -506,13 +507,8 @@ static BOOL pinnedImage(const char *className, NSString *expected) {
         fd=open(mapped.UTF8String,O_RDONLY);
     }
     if (fd<0) return NO;
-    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
-    unsigned char buffer[65536],digest[CC_SHA256_DIGEST_LENGTH]; ssize_t n;
-    while ((n=read(fd,buffer,sizeof(buffer)))>0) CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);
-    close(fd); if (n<0) return NO;
-    CC_SHA256_Final(digest,&ctx); NSMutableString *hex=[NSMutableString string];
-    for (unsigned i=0;i<sizeof(digest);i++) [hex appendFormat:@"%02x",digest[i]];
-    return [hex isEqualToString:expected];
+    int e=fl_file_is(fd,expected.UTF8String); close(fd);
+    return e==0;
 }
 /* lab 2 C90 (FROSTLINE_SCENE_INTERFACE_ORIENTATION=1..4, set by the runner from the app's Info.plist): SpringBoard
  * launches an app in an interface orientation it supports. A landscape-only app (no Portrait in

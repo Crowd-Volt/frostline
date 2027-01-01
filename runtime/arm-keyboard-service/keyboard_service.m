@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
+#include "../arm-genuine-ca/file_digest.h"   /* fl_file_is: a pinned framework is read through once a process */
 /* Local declarations are compile-time ABI checking only. BS receives the
  * genuine image-owned protocols with their extended collection/block types. */
 @protocol CVKeyboardServerABI
@@ -47,12 +48,7 @@ static int hashFile(NSString *path, NSString *expected) {
     if(cached)return fl_cached_is(cached,expected.UTF8String) ? 0 : EACCES;
     int fd=open(path.fileSystemRepresentation,O_RDONLY);
     if(fd<0)return errno;
-    CC_SHA256_CTX h;CC_SHA256_Init(&h);unsigned char b[65536],d[32];ssize_t n;
-    while((n=read(fd,b,sizeof(b)))>0)CC_SHA256_Update(&h,b,(CC_LONG)n);
-    int e=n<0?errno:0;close(fd);if(e)return e;CC_SHA256_Final(d,&h);
-    NSMutableString *s=[NSMutableString stringWithCapacity:64];
-    for(unsigned i=0;i<32;i++)[s appendFormat:@"%02x",d[i]];
-    return [s isEqual:expected]?0:EACCES;
+    int e=fl_file_is(fd,expected.UTF8String);close(fd);return e;
 }
 static BOOL signature(id obj, SEL sel, const char *types) {
     if(!obj || ![obj respondsToSelector:sel])return NO;

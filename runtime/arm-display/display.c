@@ -532,6 +532,7 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
 #include <mach/notify.h>
 #include <limits.h>
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
+#include "../arm-genuine-ca/file_digest.h"   /* fl_files_checked: the frameworks the runner has checked */
 static mach_port_t job_notify_port;
 static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
 _Static_assert(offsetof(mach_port_destroyed_notification_t,trailer)==40,"port-destroyed notification: header, body, one descriptor");
@@ -1636,7 +1637,7 @@ void linux_display_gate_release(void) {
 /* The provider-only switches linux_display_start() removes before any child exists, under the same conditions, and
  * the screen inputs it exports, so an early child's environment equals a late child's (launcher.c restores this
  * process's own environment before linux_display_start()). */
-static const char *const provider_only_names[]={"LINUX_DISPLAY_HID_DELIVERY_REFUSAL","LINUX_DISPLAY_BKS_KEYBOARD_SERVICE",
+static const char *const provider_only_names[]={"LINUX_DISPLAY_CHECKED_FILES","LINUX_DISPLAY_HID_DELIVERY_REFUSAL","LINUX_DISPLAY_BKS_KEYBOARD_SERVICE",
  "LINUX_DISPLAY_GENUINE_CA","LINUX_DISPLAY_IOHID_TRANSPORT","LINUX_DISPLAY_OBSERVE_FRONTBOARD","LINUX_DISPLAY_FRONTBOARD_LISTENER",
  "LINUX_DISPLAY_UIS_INITIALIZATION","LINUX_DISPLAY_FRONTBOARD_HOST_SCENE","LINUX_DISPLAY_HID_BACKBOARDSERVICES",
  "LINUX_DISPLAY_UIS_BOARD_SERVICES","LINUX_DISPLAY_UIS_UIKIT_SERVICES","LINUX_DISPLAY_FB_BASEBOARD",
@@ -1646,9 +1647,9 @@ int linux_display_early_child_environment(void) {
  int uis=getenv("LINUX_DISPLAY_UIS_INITIALIZATION")!=NULL,scene=getenv("LINUX_DISPLAY_FRONTBOARD_HOST_SCENE")!=NULL;
  int hid=getenv("LINUX_DISPLAY_HID_DELIVERY_REFUSAL")!=NULL,removed[PROVIDER_ONLY_COUNT];
  for(unsigned i=0;i<PROVIDER_ONLY_COUNT;i++)
-  removed[i]=i<8 ? 1 :            /* each is removed whenever present (start fails otherwise) */
-             i==8 ? uis&&hid :    /* LINUX_DISPLAY_HID_BACKBOARDSERVICES */
-             i<11 ? uis :         /* the UIS listener inputs */
+  removed[i]=i<9 ? 1 :            /* each is removed whenever present (start fails otherwise) */
+             i==9 ? uis&&hid :    /* LINUX_DISPLAY_HID_BACKBOARDSERVICES */
+             i<12 ? uis :         /* the UIS listener inputs */
              uis&&scene;          /* the four FrontBoard provider image inputs */
  for(unsigned i=0;i<PROVIDER_ONLY_COUNT;i++)
   if(removed[i]&&getenv(provider_only_names[i])&&unsetenv(provider_only_names[i]))return errno;
@@ -3466,6 +3467,8 @@ int linux_display_start(const char *path) {
  rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
  rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
  bootstrap_port=registry;
+ fprintf(stderr,"linux-display checked-files n=%d\n",fl_files_checked(getenv("LINUX_DISPLAY_CHECKED_FILES")));   /* before a framework is asked about */
+ if(unsetenv("LINUX_DISPLAY_CHECKED_FILES"))return errno;
 #ifdef ARM_GENUINE_CA
  if(genuine_ca_enabled){
   /* QuartzCore's own render server and a registered virtual display, after the

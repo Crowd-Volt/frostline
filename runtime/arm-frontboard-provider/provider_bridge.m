@@ -26,6 +26,7 @@
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
+#include "../arm-genuine-ca/file_digest.h"   /* fl_file_is: a pinned framework is read through once a process */
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -98,14 +99,7 @@ static int hashFile(NSString *path, NSString *expected) {
     if (fd<0) return errno;
     struct stat st;
     if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { int e=errno ?: EINVAL;close(fd);return e; }
-    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
-    unsigned char bytes[65536],digest[32];ssize_t n;
-    while ((n=read(fd,bytes,sizeof(bytes)))>0) CC_SHA256_Update(&ctx,bytes,(CC_LONG)n);
-    int e=n<0 ? errno : 0;close(fd);if(e)return e;
-    CC_SHA256_Final(digest,&ctx);
-    NSMutableString *hex=[NSMutableString stringWithCapacity:64];
-    for(unsigned i=0;i<sizeof(digest);i++)[hex appendFormat:@"%02x",digest[i]];
-    return [hex isEqual:expected] ? 0 : EACCES;
+    int e=fl_file_is(fd,expected.UTF8String);close(fd);return e;
 }
 static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_provider_resource *b) {
     /* Field comparisons avoid padding/indeterminate-byte comparisons. */

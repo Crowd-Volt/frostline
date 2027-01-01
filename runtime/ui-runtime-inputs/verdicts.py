@@ -8,9 +8,9 @@ checked object cannot have changed.
 File verdict. A full sha256 of one regular file is recorded against its identity
     (device_token(st_dev), st_ino, st_size, st_mtime_ns, st_ctime_ns)
 and a later check of the same identity returns the recorded digest without reading the file. The kernel updates
-st_ctime on every data write (including writes through a shared mapping), truncate, chmod/chown, xattr change, link
-count change and rename of the inode; an unprivileged process cannot set it (utimensat sets atime/mtime only). A
-replaced file has a new inode or a new ctime. A verdict is recorded only when
+st_ctime on every write(2), truncate, chmod/chown, xattr change, link count change and rename of the inode; an
+unprivileged process cannot set it (utimensat sets atime/mtime only). A store through a shared mapping that is
+open already need not change it (see "What gets past"). A replaced file has a new inode or a new ctime. A verdict is recorded only when
   - the file is a regular file (links followed; the identity is the opened file's) on a local filesystem with
     kernel-maintained ctime (LOCAL_FS),
   - the identity is the same before and after hashing (no concurrent change),
@@ -25,8 +25,9 @@ Tree verdict. A tree verified by a full independent check (runtime-before: input
 lstat identity of every entry below its root, directories included (a created, removed or renamed entry changes its
 directory's mtime/ctime; a changed entry changes its own ctime). The stored payload is the verifier's own output.
 
-What gets past: root (can set the clock or edit the block device), a filesystem that does not maintain ctime (refused
-by LOCAL_FS), bit rot that changes bytes without any metadata change (only a full re-hash notices; MAX_AGE_S bounds
+What gets past: root (can set the clock or edit the block device), the account that owns a file and stores into it
+through a shared mapping whose page it has written before (MEASURED on tmpfs and ZFS: st_ctime stayed), a filesystem
+that does not maintain ctime (refused by LOCAL_FS), bit rot that changes bytes without any metadata change (only a full re-hash notices; MAX_AGE_S bounds
 how long such a verdict is trusted), and anyone who can write the verdict store itself. The store must therefore live
 outside every guest-writable root: Store() refuses (enabled False, full checks) when it is inside or contains one, is
 not owned by this uid, or is group/other writable.

@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
+#include "../arm-genuine-ca/file_digest.h"   /* fl_file_is: a pinned framework is read through once a process */
 
 static NSString *const kCVDomain = @"org.ios-linux-lab.FrontBoardLayerConsumer";
 
@@ -69,18 +70,9 @@ static BOOL cvPinnedImage(const char *className, NSString *expectedSHA256) {
         fd = open(mapped.UTF8String, O_RDONLY);
     }
     if (fd < 0) return NO;
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
-    unsigned char buffer[65536], digest[CC_SHA256_DIGEST_LENGTH];
-    ssize_t n;
-    while ((n = read(fd, buffer, sizeof(buffer))) > 0)
-        CC_SHA256_Update(&ctx, buffer, (CC_LONG)n);
+    int error = fl_file_is(fd, expectedSHA256.UTF8String);
     close(fd);
-    if (n < 0) return NO;
-    CC_SHA256_Final(digest, &ctx);
-    NSMutableString *hex = [NSMutableString string];
-    for (unsigned i = 0; i < sizeof(digest); i++) [hex appendFormat:@"%02x", digest[i]];
-    return [hex isEqualToString:expectedSHA256];
+    return error == 0;
 }
 static BOOL cvMethodOrigin(const char *name, SEL selector, BOOL classMethod,
                            uintptr_t offset) {
