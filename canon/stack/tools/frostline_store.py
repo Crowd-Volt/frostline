@@ -2583,6 +2583,12 @@ def detach(args: argparse.Namespace) -> int:
     ]
     if left:
         die("still mounted: " + ", ".join(left))
+    if args.for_good:
+        # `install.sh --runtime` gives a view to each folder here. Only an empty one goes. Not at a stop of the boot unit: this also
+        # takes the view out of every namespace that shows it, and phones may run
+        for own in (True, False):
+            with contextlib.suppress(FileNotFoundError):
+                view_dir(store, uid, own).rmdir()
     print(json.dumps({"ok": True, "view": str(view_dir(store, uid))}))
     return 0
 
@@ -2709,6 +2715,11 @@ def main(argv: list[str]) -> int:
     d = sub.add_parser("detach")
     d.add_argument("--account")
     d.add_argument("--uid", type=int)
+    d.add_argument(
+        "--for-good",
+        action="store_true",
+        help="the account leaves: the folders of its views go too",
+    )
     sub.add_parser("check")
     r = sub.add_parser("prune")
     r.add_argument("--uid", type=int, help="only this account's published caches")

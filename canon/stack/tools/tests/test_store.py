@@ -1665,7 +1665,9 @@ class Detach(unittest.TestCase):
             gone.append(view)
             return True
 
-        args = types.SimpleNamespace(uid=4123, account=None, store="/nowhere/store")
+        args = types.SimpleNamespace(
+            uid=4123, account=None, store="/nowhere/store", for_good=False
+        )
         with (
             mock.patch.object(S, "require_root"),
             mock.patch.object(S.pwd, "getpwuid", side_effect=KeyError("no such uid")),
@@ -1678,6 +1680,36 @@ class Detach(unittest.TestCase):
             [S.view_dir(Path(args.store), 4123, own) for own in (True, False)],
         )
         self.assertTrue(json.loads(said.getvalue())["ok"])
+
+    def test_the_folders_go_only_when_the_account_leaves(self) -> None:
+        """the boot unit's stop runs `detach` too, while phones may show the view"""
+        with tempfile.TemporaryDirectory() as d:
+            store = Path(d, "store")
+            views = [S.view_dir(store, 4123, own) for own in (False, True)]
+            for view in views:
+                view.mkdir(parents=True)
+            other = S.view_dir(store, 4124)
+            other.mkdir()
+
+            def leave(for_good: bool, unmounted: bool = True) -> list[bool]:
+                args = types.SimpleNamespace(
+                    uid=4123, account=None, store=str(store), for_good=for_good
+                )
+                with (
+                    mock.patch.object(S, "require_root"),
+                    mock.patch.object(S, "unmount", return_value=unmounted),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    contextlib.suppress(SystemExit),
+                ):
+                    S.detach(args)
+                return [view.exists() for view in views]
+
+            self.assertEqual(leave(False), [True, True])
+            self.assertEqual(leave(True, unmounted=False), [True, True])
+            self.assertEqual(leave(True), [False, False])
+            self.assertEqual(leave(True), [False, False], "a second time is no fault")
+            self.assertTrue(other.exists())
 
 
 class RootWaitsOnNothingInAView(unittest.TestCase):

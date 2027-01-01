@@ -364,7 +364,7 @@ before that is refused with the command to run. `publish` and `attach` ask the s
 | privileged ports | none: a forward's listener comes from the namespace service (root binds it above 1023; a DNAT maps the device's port). `userns-setup.sh` removes an older kit's `/etc/sysctl.d/62-frostline-ports.conf` and puts `net.ipv4.ip_unprivileged_port_start` back to 1024. Known gap: an app that binds a port below 1024 itself gets EACCES, where the simulator on a Mac lets it | |
 | resource usage stays each account's (#2124) | `userns-setup.sh` writes `90-frostline-private-usage.conf` in `/etc/systemd/system/user-.slice.d`, `user@.service.d` and `session-.scope.d` (accounting off: systemd reports no counter of a user slice, manager or session; limits and delegated controllers stay) and `/etc/dbus-1/system.d/frostline-private-usage.conf` (only root gets a unit's process list) | delete the four files, `systemctl daemon-reload`, `busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig` |
 | many devices | the installer's existing floors: `fs.inotify.max_user_instances=8192`, `max_user_watches=262144` | |
-| the store view per account | `frostline_store.py attach` and `frostline-store@UID.service` | `detach`, disable the unit |
+| the store view per account | `frostline_store.py attach` and `frostline-store@UID.service` | `detach --for-good`, disable the unit |
 | whose store it is, on a disk without idmapped mounts | `frostline_store.py prepare` writes `/etc/frostline/store-owner` | uninstall with the shared parts |
 | Linux 6.12 (Landlock ABI 6), 6.5 (`SO_PEERPIDFD`), 5.12 (idmapped mounts), systemd | the kernel | |
 

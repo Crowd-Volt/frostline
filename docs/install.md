@@ -413,7 +413,8 @@ It names what it leaves: the shared parts below. While another account has Frost
 
 ```sh
 # one unit per call: `systemctl disable` refuses a whole list when one name is missing (frostline-ksm: --single-owner only)
-for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service "frostline-store@$(id -u).service" frostline-ksm.service; do
+for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service frostline-ksm.service \
+  $(sudo find /etc/systemd/system -name 'frostline-store@*.service' -printf '%f\n' | sort -u); do   # one for each account that had Frostline
   sudo systemctl disable --now "$u" 2>/dev/null; done
 sudo systemctl kill frostline-nsd.service      # the holder process the namespace service leaves running on a stop
 for t in frostline_cloud frostline_local; do sudo nft delete table inet $t 2>/dev/null; done   # its rules for devices; `frostline_forward` goes the same way
@@ -421,7 +422,8 @@ for t in frostline_cloud frostline_local; do sudo nft delete table inet $t 2>/de
   sudo python3 -I -B /opt/frostline/stack/tools/frostline_ksm.py disable --no-persist
 for m in $(systemctl list-units --no-legend --plain 'var-lib-frostline*.mount' | awk '{print $1}'); do sudo systemctl stop "$m"; done
 sudo rm -f /etc/systemd/system/frostline-nsd.socket /etc/systemd/system/frostline-nsd-root.socket \
-  /etc/systemd/system/frostline-nsd.service /etc/systemd/system/frostline-store@*.service /etc/systemd/system/frostline-ksm.service
+  /etc/systemd/system/frostline-nsd.service /etc/systemd/system/frostline-ksm.service
+sudo find /etc/systemd/system -name 'frostline-store@*.service' -delete      # the files, and links whose file went earlier
 sudo rm -f /etc/systemd/system/user-.slice.d/90-frostline-private-usage.conf \
   /etc/systemd/system/user@.service.d/90-frostline-private-usage.conf \
   /etc/systemd/system/session-.scope.d/90-frostline-private-usage.conf /etc/dbus-1/system.d/frostline-private-usage.conf
@@ -442,7 +444,7 @@ sudo loginctl disable-linger "$USER"             # skip this if you used lingeri
 After your uninstall line, these take away what was yours alone. The others' devices, apps and shared parts stay as they are:
 
 ```sh
-sudo python3 -B /opt/frostline/stack/tools/frostline_store.py detach --uid "$(id -u)"   # your read-only view of the store
+sudo python3 -B /opt/frostline/stack/tools/frostline_store.py detach --uid "$(id -u)" --for-good   # your read-only view of the store
 sudo systemctl disable --now "frostline-store@$(id -u).service"      # and what makes it again at each boot
 sudo rm -f "/etc/systemd/system/frostline-store@$(id -u).service" && sudo systemctl daemon-reload
 sudo rm -rf ~/.local/state/frostline           # your apps and their saved data

@@ -2887,6 +2887,7 @@ def end_member(uid: int, name: str) -> list[str]:
                 "detach",
                 "--uid",
                 str(uid),
+                "--for-good",
             ],
             60,
         )
@@ -2895,9 +2896,15 @@ def end_member(uid: int, name: str) -> list[str]:
 
     step("detach the store view", detach_view)
     step(
-        "disable the store view's boot unit",
+        "stop and disable the store view's boot unit",
         lambda: root_run(
-            ["/usr/bin/systemctl", "disable", f"frostline-store@{uid}.service"], 60
+            [
+                "/usr/bin/systemctl",
+                "disable",
+                "--now",
+                f"frostline-store@{uid}.service",
+            ],
+            60,
         ),
     )
     step("remove the store view's boot unit", lambda: _drop_store_unit(uid))
@@ -3381,7 +3388,7 @@ def team_off() -> list[str]:
 
     def drop_files() -> None:
         unit = os.path.basename(TEAM_TMPFS_FILES[0])
-        root_run(["/usr/bin/systemctl", "disable", unit], 60)
+        root_run(["/usr/bin/systemctl", "disable", "--now", unit], 60)
         users = os.path.join(SYSTEMD_CONTROL, "user.slice.d")
         for path in (
             *TEAM_TMPFS_FILES,

@@ -755,8 +755,12 @@ if [ "$MODE" = runtime ]; then
       later == 1 && bare ~ /^✓ iOS .* is (set up|ready)/ { skip = 1; next } skip && bare ~ /^( |$)/ { next } { skip = 0; print; fflush() }' || exit 1   # what to run next is said once, by the account's own setup below
   left=0
   views=$store.d; [ ! -f /etc/frostline/store-owner ] || views=${store%/*}.d   # a one-owner store lies in a closed folder, its view beside that
+  # an account that left keeps no view: only who has Frostline here, or every folder when that cannot be read
+  RUN_ACCOUNT=$ACCOUNT RUN_UID=$ACCOUNT_UID RUN_STATE=$STATE
+  here=$(guard_accounts) && here=$(cut -f2 <<< "$here") || here=""
   for view in "$views"/*; do   # one folder an account, by its uid (UID.own beside it: what it published)
     uid=${view##*/}; case "$uid" in (*[!0-9]*) continue ;; esac
+    [ -z "$here" ] || grep -qx -- "$uid" <<< "$here" || continue
     acct=$(id -nu -- "$uid" 2>/dev/null) || continue   # an account that is gone
     python3 -B "$store_tool" attach --uid "$uid" > /dev/null || { left=1; echo "install.sh: $acct does not see it yet: run this again, or restart the machine" >&2; }
   done
@@ -3751,7 +3755,7 @@ team_left() {
   [ ! -s "$TEAM_LEFT" ] || warn "team tmpfs" "until then the box lends no memory past a share and each shared-cache build stays within its member's share (frostline doctor, limits and team ls say why)"
 }
 team_tmpfs_off() {
-  systemctl disable -q frostline-team-tmpfs.service 2>/dev/null
+  systemctl disable -q --now frostline-team-tmpfs.service 2>/dev/null
   rm -f -- "$TEAM_TMPFS_UNIT" "$TEAM_SYSCTL" "$TEAM_LOGIND" && systemctl daemon-reload
 }
 if [ "$PHASE" = apply ] && { [ -f /etc/frostline/team.json ] || [ "$TEAM" = 1 ]; }; then
