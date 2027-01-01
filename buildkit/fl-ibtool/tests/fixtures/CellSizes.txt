@@ -1,0 +1,6 @@
+a cell
+  NSLayoutConstraint encodedConstant: h2 60, any 16
+  UILabel font: h2 30, any 17
+a cell
+  UICollectionViewCell traitStorageConstraints: any +0 -1, v1 +0 -1, h2 +1 -0
+  UICollectionViewCell traitStorageSubviews: any +0 -1, h2 +1 -0
