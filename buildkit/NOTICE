@@ -208,6 +208,13 @@ fl-ibtool/patches/0037-fl-ibtool-rich-texts-and-symbols.patch
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/patches/0038-fl-ibtool-size-classes.patch
+    after crates/paron/src/ib/storyboard/variation.rs, crates/paron/src/ib/storyboard/layout.rs, crates/paron/src/ib/storyboard/margins.rs, crates/paron/src/ib/storyboard/button.rs, crates/paron/src/ib/storyboard/view.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: what changes with the size class, which size a screen has, what stands behind a button and how firmly a control keeps to its size.
+    The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/tests/pages
     the storyboards and xibs are from fixtures/StoryboardSample of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there but for ids that began with sec- and now begin with prt-; SafeLayoutGuides and Versions-old are LayoutGuides and Versions with the change that

@@ -8,18 +8,18 @@
 
 |                        | settings | as Xcode | another value | left out, told | no effect, not told |
 |------------------------|---------:|---------:|--------------:|---------------:|--------------------:|
-| Size classes           |       36 |       12 |             0 |             24 |                   0 |
+| Size classes           |       36 |       36 |             0 |              0 |                   0 |
 | Gestures               |       29 |       29 |             0 |              0 |                   0 |
 | Bars and their buttons |      148 |      143 |             0 |              0 |                   5 |
-| Tables and collections |      138 |      132 |             1 |              1 |                   4 |
+| Tables and collections |      138 |      133 |             1 |              0 |                   4 |
 | Screens and segues     |       73 |       71 |             0 |              2 |                   0 |
 | Menus                  |       15 |       15 |             0 |              0 |                   0 |
 | Texts and fonts        |       60 |       49 |             4 |              4 |                   3 |
-| Colours and pictures   |       50 |       41 |             5 |              4 |                   0 |
-| Places and constraints |       45 |       32 |             5 |              1 |                   7 |
-| Controls               |      348 |      304 |             8 |             25 |                  11 |
-| Other views and things |      239 |      199 |             6 |             22 |                  12 |
-| **All**                |     1181 |     1027 |            29 |             83 |                  42 |
+| Colours and pictures   |       50 |       43 |             5 |              2 |                   0 |
+| Places and constraints |       45 |       33 |             5 |              0 |                   7 |
+| Controls               |      348 |      325 |             5 |              9 |                   9 |
+| Other views and things |      239 |      206 |             5 |             17 |                  11 |
+| **All**                |     1181 |     1083 |            25 |             34 |                  39 |
 
 - **as Xcode**: the setting brings our file nearer to the one of Xcode.
 - **another value**: it is written, with a value that Xcode does not have.
@@ -32,9 +32,9 @@ Settings that are in none of these pages are not counted.
 
 |                                                  | outputs |
 |--------------------------------------------------|--------:|
-| every value as in Xcode                          |      25 |
-| everything there, a value or an order is another |      40 |
-| something of Xcode is missing                    |      80 |
+| every value as in Xcode                          |      30 |
+| everything there, a value or an order is another |      45 |
+| something of Xcode is missing                    |      70 |
 | refused                                          |       0 |
 
 The pages are a hard test, not a picture of usual apps. Nothing here says how a page looks on a phone.
@@ -42,8 +42,6 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 ## Another value than Xcode
 
 - `attributes`: `NSColor`
-- `button`: `tintColor`
-- `buttonConfiguration`: `style`
 - `color`: `cocoaTouchSystemColor`, `colorSpace`, `xcode11CocoaTouchSystemColor`
 - `constraint`: `multiplier`
 - `directionalEdgeInsets`: `bottom`, `leading`, `top`, `trailing`
@@ -53,13 +51,12 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `mtkView`: `clearStencil`
 - `mutableString`: `base64-UTF8`
 - `outlet`: `property`
-- `progressView`: `verticalHuggingPriority`
 - `refreshControl`: `tintColor`
 - `state`: `titleColor`
 - `string`: `base64-UTF8`
 - `tableView`: `backgroundColor`
 - `userDefinedRuntimeAttribute`: `value`
-- `view`: `contentStretch`, `layoutMargins`
+- `view`: `contentStretch`
 - `webView`: `dataDetectorTypes`
 
 ## No effect, and not told
@@ -87,13 +84,11 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `sceneKitView`: `autoresizingMask`
 - `segmentedControl`: `alpha`, `segmentControlStyle`
 - `skView`: `autoresizingMask`
-- `slider`: `contentHorizontalAlignment`, `contentVerticalAlignment`
 - `switch`: `toolTip`
 - `tabBarAppearance`: `stackedLayoutAppearance`
 - `tableView`: `dataMode`
 - `toolbarAppearance`: `buttonAppearance`
 - `url`: `string`
-- `view`: `simulatedStatusBarMetrics`
 - `viewLayoutGuide`: `followsUndockedKeyboard`
 - `webView`: `autoresizingMask`
 - `wkWebView`: `autoresizingMask`
@@ -101,35 +96,25 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 
 ## Left out, with a warning
 
-- `activityIndicatorView`: `heightClass=compact`
 - `backgroundConfiguration`: `imageContentMode`
 - `blurEffect`: `style`
-- `colorWell`: `widthClass=regular`
-- `constraint`: `userInterfaceIdiom=mac`
 - `control`: `enabled`, `selected`
 - `dataDetectorTypes`: `address`, `flightNumber`, `phoneNumber`
 - `fontDescription`: `name`
 - `hybridMapConfiguration`: `showsTraffic`
-- `imageView`: `heightClass=compact`, `preferredSymbolConfiguration`
-- `label`: `backgroundColor`, `displayGamut=P3-userInterfaceIdiom=mac`, `displayGamut=P3`, `displayGamut=sRGB`, `heightClass=compact-userInterfaceStyle=dark`, `heightClass=regular-widthClass=regular-userInterfaceIdiom=mac`, `heightClass=regular-widthClass=regular`, `userInterfaceIdiom=mac`, `userInterfaceStyle=dark`, `userInterfaceStyle=light`, `widthClass=regular-userInterfaceIdiom=mac`
+- `imageView`: `preferredSymbolConfiguration`
+- `label`: `backgroundColor`
 - `mapView`: `preferredConfiguration`
 - `mtkView`: `clearColor`
-- `pageControl`: `heightClass=compact`
 - `preferredSymbolConfiguration`: `pointSize`
-- `progressView`: `heightClass=compact`
 - `refreshControl`: `attributedTitle`
 - `sceneKitView`: `wantsMultisampling`
-- `segmentedControl`: `heightClass=compact`
 - `segue`: `inheritsFrom`
 - `skView`: `allowsTransparency`, `asynchronous`, `ignoresSiblingOrder`, `paused`, `preferredFramesPerSecond`, `sceneName`, `shouldCullNonVisibleNodes`
-- `slider`: `heightClass=compact`
-- `stackView`: `widthClass=regular-heightClass=regular`
 - `standardMapConfiguration`: `emphasisStyle`, `showsTraffic`
-- `switch`: `heightClass=compact`, `on`, `showsMenuAsPrimaryAction`
-- `tableView`: `heightClass=compact`
+- `switch`: `on`, `showsMenuAsPrimaryAction`
 - `textView`: `textColor`, `layoutManager`, `text`
-- `variation`: `color`, `currentPageIndicatorTintColor`, `directionalLayoutMargins`, `layoutMargins`, `maximumTrackTintColor`, `minimumTrackTintColor`, `onTintColor`, `pageIndicatorTintColor`, `progressTintColor`, `sectionIndexColor`, `selectedColor`, `selectedSegmentTintColor`, `separatorColor`, `shadowColor`, `thumbTintColor`, `trackTintColor`, `baselineRelativeArrangement`, `catalog`, `highlightedImage`, `insetsLayoutMarginsFromSafeArea`, `layoutMarginsFollowReadableWidth`, `preservesSuperviewLayoutMargins`, `spacing`, `spacingType`
-- `view`: `frameInset`, `heightClass=compact`, `userInterfaceIdiom=mac`, `userInterfaceStyle=dark`, `widthClass=compact`, `contentMode`
+- `view`: `frameInset`, `contentMode`
 - `viewController`: `interactionActivityTrackingBaseName`
 
 ## For contributors
