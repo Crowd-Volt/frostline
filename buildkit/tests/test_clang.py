@@ -270,7 +270,7 @@ class Xcrun(support.Case):
         self.assertEqual(done.stdout.strip(), self.call('--show-sdk-path'))
 
     def test_a_tool_that_is_nowhere_fails_as_on_a_mac(self):
-        self.assertIn('unable to find utility "xcresulttool", not a developer tool or in PATH', self.call("xcresulttool", "get", code=72))
+        self.assertIn('unable to find utility "xctrace", not a developer tool or in PATH', self.call("xctrace", "get", code=72))
 
 
 if __name__ == '__main__':

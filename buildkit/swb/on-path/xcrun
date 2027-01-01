@@ -1,0 +1,5 @@
+#!/bin/sh
+# For tools that call `xcrun` by its name: the one that the scripts of a project get. `xcrun simctl` asks Frostline, `xcrun xcodebuild` is the one in this folder.
+here=$(dirname "$(readlink -f "$0")")
+[ "$1" != xcodebuild ] || { shift; exec "$here/xcodebuild" "$@"; }
+exec "$here/../bin/xcrun" "$@"

@@ -14,10 +14,11 @@ standard output in the compiler's own form, so that a formatter behind the line 
 
 - **Nothing is passed over in silence.** A line that asks for something that is not done here ends with one sentence that says what to write or where
   to do it: an app for a Mac, tests on a real iPhone, `analyze`, `docbuild`. An option that `flb` does not know ends the line too. An option that has
-  no effect here, like `-resultBundlePath`, is named once.
+  no effect here, like `-packageCachePath`, is named once.
 - **For a real iPhone** write `-sdk iphoneos` or `-destination generic/platform=iOS`, when the tools have [that SDK](iphone.md). A `build` with
   neither `-sdk` nor `-destination` means a real iPhone for Xcode too, but most who write it here want the simulator, so it ends with a sentence that
-  names both.
+  names both. Only `-showBuildSettings` answers without them, for the simulator, and says so.
+- Which phone the tests run on is Frostline's choice. `name=`, `id=` and `OS=` in `-destination` have no effect, and a run says so.
 - A build signs for nobody, so words about teams and profiles change nothing in it.
 
 ## Build for testing
@@ -38,12 +39,59 @@ The folder can be moved and packed; no path in the file leads out of it. [Tests]
 | `-only-testing:TARGET/SUITE/TEST`, `-skip-testing:...` | at the build they go into the file, at the run they choose from it |
 | `-only-test-configuration NAME`, `-skip-test-configuration NAME` | which configuration of the test plan. The tests run once: of several the first one is taken, and that is said |
 | `-retry-tests-on-failure`, `-test-iterations N` | where tests run: those that failed or crashed run again, in a fresh start of the app, until they pass or have had N runs in all (3, and 20 at most). One that passes then is called flaky, with what it said at first, and the line succeeds. It needs a Frostline whose `test xctest` has the same words |
+| `-resultBundlePath FOLDER.xcresult` | where tests run: their results go there, for [tools that read them](#results-for-other-tools). Nothing is written over what is there |
 | `test-without-building -scheme NAME` | runs what `build-for-testing` left for the same `-derivedDataPath`. It never builds: when nothing is there it says so and fails |
 
-Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-resultBundlePath`, `-run-tests-until-failure` and
+Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-run-tests-until-failure` and
 `-test-iterations` without `-retry-tests-on-failure` have no effect, and that is said once. Nor has `-enableCodeCoverage YES` where tests run. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
 
 In the folder of a Swift package the same lines work with `-scheme` and the package's name. Its libraries and resources lie in its test bundle.
+
+## Results for other tools
+
+Tools around `xcodebuild` read what came out of a run from a folder `NAME.xcresult`, by `xcrun xcresulttool`. A run of tests leaves such a folder at
+`-resultBundlePath`, or without that word in `Logs/Test` of `-derivedDataPath`, and says where.
+
+**It is not Apple's format.** The folder holds one file, `frostline-results.json`, in Frostline's own form. Xcode does not open it, and the
+`xcresulttool` of Xcode does not read it. The one of these tools does, and it knows two calls:
+
+```bash
+xcrun xcresulttool version
+xcrun xcresulttool get test-results tests --path results.xcresult     # JSON in the form of Apple's answer
+```
+
+It refuses every other call, and a result bundle that Xcode made. The answer has each test by bundle, suite and name, with its result, its time,
+its failures with file and line, and each run of a test that ran again. A test without a result counts as failed there. Left out are the phone, the
+configurations of a test plan, the arguments of a test's cases, attachments, coverage and logs. For all else there is JUnit: `flb test --junit FILE`.
+
+## Tools that call `xcodebuild` by its name
+
+The folder `swb/on-path` of the installed tools holds an `xcodebuild` and an `xcrun`. With it first on `PATH`, a tool that starts
+them reaches `flb xcodebuild`, the SDK of these tools, and Frostline for `xcrun simctl`:
+
+```bash
+export PATH="$HOME/buildkit-tc/swb/on-path:$PATH"
+```
+
+fastlane's `scan` runs on Linux with that and one word more. It begins its line with `set -o pipefail`, which `/bin/sh` of Ubuntu and Debian does not know;
+`bash.rb` in the same folder has Ruby give such a line to bash:
+
+```bash
+export RUBYOPT="-r$HOME/buildkit-tc/swb/on-path/bash.rb"
+fastlane scan
+```
+
+In a `Scanfile`:
+
+```ruby
+project "MyApp.xcodeproj"
+scheme "MyApp"
+destination "platform=iOS Simulator,name=iPhone 17"   # named here, so that scan need not choose; Frostline takes the phone
+output_types "junit"
+xcodebuild_formatter ""      # then scan writes report.junit from the results; xcpretty would look for XCTest's own lines and leave it empty
+```
+
+`number_of_retries 2` runs the tests that failed again, and one that passes then does not fail the run.
 
 ## An archive, and an .ipa of it
 

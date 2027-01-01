@@ -272,10 +272,14 @@ class Runs(Case):
         results, lacking = self.ran(self.bundle(tests=('testOne',)), [('testOne', 'flaky', {'failures': [said]})], log)
         self.assertEqual([(one.state, one.right, one.failures) for one in results], [('flaky', True, first)])
         self.assertEqual(lacking, [])
+        tries = [{'result': 'failed', 'seconds': 0.5, 'failures': [said]}, {'result': 'no-result', 'seconds': None}, {'result': 'passed', 'seconds': 0.25}]
+        results, _ = self.ran(self.bundle(tests=('testOne',)), [('testOne', 'flaky', {'failures': [said], 'tries': tries})], log)
+        self.assertEqual(results[0].tries, [('failed', 0.5, first), ('no-result', None, []), ('passed', 0.25, [])])
         written = '<testsuites><testcase classname="ShopTests.ShopTests" name="testOne" time="0.1"><flakyFailure message="x">%s</flakyFailure><flakyFailure message="y">another</flakyFailure></testcase></testsuites>' % said
         bundle = self.bundle('logic', tests=('testOne',))
         results, lacking = self.ran(bundle, junit=written, log=log)
         self.assertEqual([(one.state, one.right, one.failures) for one in results], [('flaky', True, first)])
+        self.assertEqual(results[0].tries, [('failed', None, first), ('failed', None, [('', '', 'another')]), ('passed', None, [])], 'each run that failed stands there')
         suite = ElementTree.fromstring(testrun.junit([(bundle, results, lacking)])).find('testsuite')
         self.assertEqual((suite.get('failures'), suite.get('errors'), suite.find('testcase/flakyFailure').text, suite.find('testcase/failure')), ('0', '0', '%s:4: XCTAssertTrue failed - planted' % self.source, None))
 

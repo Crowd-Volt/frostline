@@ -72,6 +72,7 @@ class Result:
     """STATE: Frostline's word (passed, failed, skipped, crashed, expected_failure, flaky) or 'missing'. FAILURES: [(path, line, text)], a path or line is '' where none is known"""
     def __init__(self, name, state, seconds=None, failures=(), step='', test=None):
         self.name, self.state, self.seconds, self.failures, self.step, self.test, self.picture = name, state, seconds, list(failures), step, test, None
+        self.tries = []                                                             # of a test that ran several times: [(state, seconds, failures)], the first run first
 
     @property
     def right(self):
@@ -269,6 +270,8 @@ def read(kept):
         state = next((word for tag, word in (('failure', 'failed'), ('error', 'crashed'), ('flakyFailure', 'flaky'), ('skipped', 'skipped'), ('system-out', 'expected_failure')) if tag in inside), 'passed')
         text = one.find({'failed': 'failure', 'flaky': 'flakyFailure'}[state]).text or '' if state in ('failed', 'flaky') else ''       # the first time, of several
         found.append({'class': one.get('classname'), 'name': one.get('name'), 'result': state, 'seconds': float(one.get('time') or 0), 'failures': apart(text)})
+        if state == 'flaky':                                                        # one for each run that failed; the last one passed
+            found[-1]['tries'] = [*({'result': 'failed', 'failures': apart(each.text or '')} for each in one.iter('flakyFailure')), {'result': 'passed'}]
     return found or None
 
 
@@ -324,6 +327,7 @@ def sorted_out(bundle, found, said, kept):
             failures, step = log.failures(one)
             failures = [each if each[0] else (*declared(bundle.sources, test.suite if test else suite, bare), each[2]) for each in failures]
         results.append(Result(shown, one['result'], one.get('seconds'), failures, step, test))
+        results[-1].tries = [(each['result'], each.get('seconds'), [placed(text, bundle) for text in each.get('failures') or ()]) for each in one.get('tries') or ()]
     left = [test for tests in (*old.values(), *new.values()) for test in tests]
     swift_left = [test for test in left if test.swift]
     if unnamed and len(swift_left) <= unnamed:                                      # these are the ones with a name for people

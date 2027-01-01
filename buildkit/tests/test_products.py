@@ -170,6 +170,131 @@ class Products(Stands):
         file.write_bytes(plistlib.dumps({'__xctestrun_metadata__': {'FormatVersion': 1}, **{name: {key: value for key, value in one.items() if key != 'BlueprintName'} for name, one in self.targets().items()}}))
         self.assertIn('4 tests: 4 passed', self.line('test-without-building', '-xctestrun', file).stdout)
 
+    # ------------------------------------------------------------ results
+    def results(self, folder, *more, code=0):
+        return self.run_tool(self.dir / 'kit/swb/bin/xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', folder, *more, code=code)
+
+    @staticmethod
+    def cases(said):
+        """{identifier: test case} of what the tool said, and the results of the suites and bundles above them"""
+        found, above = {}, {}
+
+        def walk(one):
+            if one['nodeType'] == 'Test Case':
+                found[one['nodeIdentifier']] = one
+                return
+            if one['nodeType'] != 'Failure Message':
+                above[one['name']] = one['result']
+            for each in one['children']:
+                walk(each)
+        walk(said['testNodes'][0])
+        return found, above
+
+    def test_the_results_that_a_run_leaves(self):
+        self.tests['RulesTests']['ShoppingListTests/testA'] = 'failed'
+        self.tests['ChecklistTests']['TitleTests/testB'] = 'skipped'
+        done = self.line('test', *LINE, '-resultBundlePath', 'deep/r.xcresult', code=65)
+        self.assertTrue(done.stdout.endswith('\nFailing tests:\n\tShoppingListTests.testA()\n\n** TEST FAILED **\n\n'), done.stdout[-300:])
+        self.assertIn("the results: %s (Frostline's own form for xcresulttool, not Apple's: Xcode does not open it)" % (self.dir / 'checklist/deep/r.xcresult'), done.stderr)
+        self.assertNotIn('no effect here', done.stderr)
+        said = json.loads(self.results(self.dir / 'checklist/deep/r.xcresult').stdout)
+        self.assertEqual(said['testNodes'][0]['nodeType'], 'Test Plan')
+        self.assertEqual({one['name']: one['nodeType'] for one in said['testNodes'][0]['children']}, {'RulesTests': 'Unit test bundle', 'ChecklistTests': 'Unit test bundle', 'ChecklistUITests': 'UI test bundle'})
+        found, above = self.cases(said)
+        self.assertEqual({name: one['result'] for name, one in found.items()}, {'ShoppingListTests/testA()': 'Failed', 'TitleTests/testA()': 'Passed', 'TitleTests/testB()': 'Skipped', 'ShoppingTests/testA()': 'Passed'})
+        self.assertEqual([(one['name'], one['sourceLocation']) for one in found['ShoppingListTests/testA()']['children']], [('A.swift:3: wrong', {'filePath': '/src/A.swift', 'lineNumber': 3})])
+        self.assertEqual(found['TitleTests/testA()']['durationInSeconds'], 0.1)
+        self.assertEqual((above['Tests'], above['RulesTests'], above['ChecklistTests'], above['ChecklistUITests']), ('Failed', 'Failed', 'Passed', 'Passed'))
+        self.assertNotIn('Logs', [one.name for one in (self.dir / 'checklist/out').iterdir()], 'the line names one place, and that is the one')
+
+    def test_results_are_never_written_over_others(self):
+        for action in (['test'], ['test-without-building']):
+            self.file('checklist/r.xcresult/mine', 'x')
+            before = len(self.said(self.bkit))
+            done = self.line(*action, *LINE, '-resultBundlePath', 'r.xcresult', code=64)
+            self.assertIn("-resultBundlePath 'r.xcresult' is there already", done.stderr)
+            self.assertEqual((len(self.said(self.bkit)), [one.name for one in (self.dir / 'checklist/r.xcresult').iterdir()]), (before, ['mine']), 'said before anything is built')
+
+    def test_results_in_the_derived_data(self):
+        done = self.line('test', *LINE)
+        self.assertNotIn('Failing tests:', done.stdout)
+        [folder] = (self.dir / 'checklist/out/Logs/Test').iterdir()
+        self.assertRegex(folder.name, r'^Test-Checklist-\d{4}\.\d\d\.\d\d_\d\d-\d\d-\d\d-[+-]\d{4}\.xcresult$')
+        self.assertEqual(len(self.cases(json.loads(self.results(folder).stdout))[0]), 4)
+        done = self.line('test', '-scheme', 'Checklist', '-sdk', 'iphonesimulator')
+        self.assertNotIn('the results:', done.stderr, 'the line names no folder, so nobody would find them')
+        done = self.line('test', '-scheme', 'Checklist', '-sdk', 'iphonesimulator', '-resultBundlePath', self.file('a file') / 'r.xcresult', code=70)
+        self.assertIn('the results could not be written: ', done.stderr)
+        self.assertIn('** TEST FAILED **', done.stdout)
+        self.line('build-for-testing', *LINE)
+        file = self.folder / self.made()[0]
+        self.line('test-without-building', '-xctestrun', file, '-resultBundlePath', self.dir / 'there.xcresult', cwd='.')
+        self.assertEqual(len(self.cases(json.loads(self.results(self.dir / 'there.xcresult').stdout))[0]), 4)
+
+    def test_a_run_that_proves_nothing(self):
+        self.tests['no phone'] = 'there is no phone'
+        done = self.line('test', *LINE, '-resultBundlePath', 'r.xcresult', code=70)
+        self.assertNotIn('Failing tests:', done.stdout)
+        self.assertFalse((self.dir / 'checklist/r.xcresult').exists(), 'no results where nothing ran')
+        del self.tests['no phone']
+        self.tests['ChecklistTests']['TitleTests/testB'] = None
+        self.line('test', *LINE, '-resultBundlePath', 'r.xcresult', code=70)
+        found, above = self.cases(json.loads(self.results(self.dir / 'checklist/r.xcresult').stdout))
+        self.assertEqual((found['TitleTests/testB()']['result'], above['ChecklistTests'], above['Tests']), ('Failed', 'Failed', 'Failed'), 'a tool that counts failures must not take it for a pass')
+        self.assertIn('there is no result of this test', found['TitleTests/testB()']['children'][0]['name'])
+
+    def test_the_phone_of_the_line(self):
+        line = ('-scheme', 'Checklist', '-destination', 'platform=iOS Simulator,name=iPhone 16,OS=27.2')
+        self.assertIn('no effect here: name=iPhone 16,OS=27.2 of -destination (Frostline chooses the phone that the tests run on)', self.line('test', *line).stderr)
+        self.assertNotIn('of -destination', self.line('build-for-testing', *line).stderr, 'a build is for all of them')
+
+    def test_what_xcresulttool_does_not_do(self):
+        tool, xcode = self.dir / 'kit/swb/bin/xcresulttool', self.file('x.xcresult/Info.plist').parent
+        other = self.file('o.xcresult/frostline-results.json', '{"form": "frostline-results-9", "tests": {}}').parent
+        broken = self.file('b.xcresult/frostline-results.json', '{').parent
+        self.assertRegex(self.run_tool(tool, 'version').stdout, r'^xcresulttool version 23021 \(.*not Apple')
+        for words, code, says in ((['get', 'test-results', 'summary', '--path', xcode], 64, 'is not done here'), (['get', '--legacy', '--path', xcode, '--format', 'json'], 64, 'is not done here'), ([], 64, 'is not done here'),
+                                  (['get', 'test-results', 'tests'], 64, '--path'), (['get', 'test-results', 'tests', '--path', xcode, '--test-id', 'a'], 64, "'--test-id' is not known"),
+                                  (['get', 'test-results', 'tests', '--path', self.dir / 'no'], 66, 'does not exist'), (['get', 'test-results', 'tests', '--path', xcode], 65, "a result bundle of Xcode's"),
+                                  (['get', 'test-results', 'tests', '--path', self.dir], 65, 'has no results of Frostline'), (['get', 'test-results', 'tests', '--path', other], 65, 'frostline-results-9'),
+                                  (['get', 'test-results', 'tests', '--path', broken], 65, 'cannot be read')):
+            with self.subTest(words):
+                done = self.run_tool(tool, *words, code=code)
+                self.assertIn(says, done.stderr)
+                self.assertEqual(done.stdout, '')
+
+    def test_names_and_runs_in_the_results(self):
+        with mock.patch.object(sys, 'path', [str(ROOT / 'swb'), *sys.path]):
+            import results
+            import testlist
+            import testrun
+        source = self.file('Old.m', '@implementation OldTests\n- (void)testOld {}\n- (void)helper {}\n@end\n@implementation Others\n- (void) testIt {}\n@end')
+        bundle = types.SimpleNamespace(name='KitTests', kind='logic', package=False, sources=[source])
+
+        def one(suite, name, state, swift=False, tries=(), failures=()):
+            made = testrun.Result('x', state, 75.4, failures, test=testlist.Test('KitTests', suite, name, swift))
+            made.tries = list(tries)
+            return made
+        wrong = ('/s/A.swift', '4', 'wrong\nand more')
+        outcomes = [(bundle, [one('OldTests', 'testOld', 'passed'), one('NewTests', 'testOld', 'expected_failure'), one('Outer.Inner', 'deep(n:)', 'failed', True, failures=[wrong]), one('', 'alone()', 'crashed', True),
+                              one('NewTests', 'testFlaky', 'flaky', tries=[('failed', 1.5, [wrong]), ('no-result', None, []), ('passed', 0.5, [])], failures=[wrong]),
+                              testrun.Result('KitTests/"says a/b"', 'failed')], ['the run did not come to its end'])]
+        said = results.tests(outcomes)
+        found, above = self.cases(said)
+        self.assertEqual({name: one['result'] for name, one in found.items()}, {'OldTests/testOld': 'Passed', 'NewTests/testOld()': 'Expected Failure', 'Outer/Inner/deep(n:)': 'Failed', 'alone()': 'Failed',
+                                                                              'NewTests/testFlaky()': 'Passed', 'says a/b': 'Failed'})
+        self.assertEqual((above['OldTests'], above['Inner'], above['Outer']), ('Passed', 'Failed', 'Failed'))
+        runs = found['NewTests/testFlaky()']['children']
+        self.assertEqual([(each['nodeType'], each['name'], each['result'], each.get('durationInSeconds')) for each in runs],
+                         [('Repetition', 'First Run', 'Failed', 1.5), ('Repetition', 'Retry 1', 'Failed', None), ('Repetition', 'Retry 2', 'Passed', 0.5)])
+        self.assertEqual(([each['name'] for each in runs[0]['children']], runs[2]['children']), (['A.swift:4: wrong\nand more'], []))
+        self.assertIn('no result', runs[1]['children'][0]['name'])
+        self.assertEqual(found['OldTests/testOld']['duration'], '1m 15s')
+        self.assertEqual(said['testNodes'][0]['children'][0]['children'][-1], {'nodeType': 'Failure Message', 'name': 'the run did not come to its end', 'children': []})
+        self.assertEqual(results.failing(outcomes), ['Outer/Inner/deep(n:)', 'alone()', 'says a/b'])
+        short = results.tests([(bundle, [one('OldTests', 'testOld', 'passed')], ['the run did not come to its end'])])['testNodes'][0]
+        self.assertEqual((short['result'], short['children'][0]['result'], short['children'][0]['children'][0]['result']), ('Failed', 'Failed', 'Passed'), 'all that ran passed, and nobody knows what is missing')
+
     # ------------------------------------------------------------ packages
     def test_names_in_the_bundle_of_a_package(self):
         with mock.patch.object(sys, 'path', [str(ROOT / 'swb'), *sys.path]):

@@ -142,6 +142,10 @@ class Line:
         """The first option that asks something and builds nothing"""
         return next((one for one in (*QUESTIONS, *sorted(SETUP), '-downloadPlatform', '-downloadComponent', '-convert-project') if one in self.given), None)
 
+    def phone(self):
+        """What the line says of the phone that tests run on, 'name=iPhone 16,OS=27.2', or ''"""
+        return ','.join(part.strip() for one in self.given.get('-destination', []) for part in one.split(',') if part.strip().partition('=')[0] in ('name', 'id', 'OS'))
+
     def refuse(self, version, iphone=None):
         """Raise for what cannot be built here. VERSION is that of the simulator's SDK, IPHONE that of an iPhone's, None when the kit has none."""
         for action in self.actions:

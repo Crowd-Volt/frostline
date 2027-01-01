@@ -149,6 +149,8 @@ class Steps(Case):
         self.assertIn('::add-matcher::', done.stdout)
         shims, tools = (self.dir / 'path').read_text().split()
         self.assertEqual(tools, str(self.dir / 'account/buildkit-tc/bin'))
+        self.assertEqual(shims, str(self.dir / 'account/buildkit-tc/swb/on-path'))
+        shutil.copytree(ROOT / 'swb/on-path', shims)                # as setup.sh does it
         self.run_tool(shims + '/xcodebuild', '-list', '-project', 'My App.xcodeproj')
         self.assertEqual(self.said(self.flb), [['xcodebuild', '-list', '-project', 'My App.xcodeproj']])
 
