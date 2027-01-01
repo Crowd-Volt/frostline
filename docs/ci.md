@@ -168,6 +168,8 @@ jobs:
   of `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer`. They are under the same agreement as [the SDK](../buildkit/docs/xcodebuild.md#on-a-runner-of-github-actions).
 - **The artifact is encrypted** because it holds files of Apple's, and anyone signed in to GitHub can download the artifacts of a public repository. Pull
   requests from forks get no secrets, so the build stops there.
+- **Upload the app or the test products** from a workflow, not the whole build folder: as with Xcode, it holds the plan of the build, with the environment that
+  your scripts ran in.
 - **Without `xctest-targets`** one job runs every target of the products, each as a row of its own in the results.
 - **Several test plans** make several `.xctestrun` files. Give `xctest-products` the file that you mean instead of the folder.
 - Each job installs Frostline, so a matrix saves time only when the tests take longer than [that](#how-long-it-takes-and-caching).

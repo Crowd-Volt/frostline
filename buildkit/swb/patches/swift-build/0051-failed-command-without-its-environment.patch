@@ -1,0 +1,51 @@
+swift-build: the message about a command that failed names the command and its folder, and not its environment.
+Build logs are kept and shown to others.
+
+diff --git a/Sources/SWBUtil/Process.swift b/Sources/SWBUtil/Process.swift
+index e1b7b53..96c549d 100644
+--- a/Sources/SWBUtil/Process.swift
++++ b/Sources/SWBUtil/Process.swift
+@@ -377,17 +377,10 @@ extension RunProcessError {
+         let commandString: String
+         if hostOS == .windows {
+             prefix = "cmd /c "
+-            // FIXME: Windows doesn't technically distinguish inherited and empty environment, but emptying out the environment is kind of complicated and usually doesn't work... ignore the problem for now.
+-            commandString = ([String: String](environment ?? Environment()).sorted(byKey: <).map { key, value in encoder.encodeExportEnvironmentVariable(key: key, value: value) } + [encoder.encode(args)]).joined(separator: " && ")
++            commandString = encoder.encode(args)
+         } else {
+             prefix = ""
+-            let fullArgs: [String]
+-            if let environment {
+-                fullArgs = ["env", "-i"] + [String: String](environment).sorted(byKey: <).map { key, value in "\(key)=\(value)" } + args
+-            } else {
+-                fullArgs = args
+-            }
+-            commandString = encoder.encode(fullArgs)
++            commandString = encoder.encode(args)
+         }
+ 
+         let fullCommandString: String
+diff --git a/Tests/SWBUtilTests/ProcessTests.swift b/Tests/SWBUtilTests/ProcessTests.swift
+index b94ea56..15c1b2f 100644
+--- a/Tests/SWBUtilTests/ProcessTests.swift
++++ b/Tests/SWBUtilTests/ProcessTests.swift
+@@ -174,6 +174,19 @@ fileprivate struct ProcessTests {
+         }
+     }
+ 
++    /// The description of a failure names the command and its folder. It goes into logs, so nothing of the environment is in it.
++    @Test
++    func descriptionsLeaveOutTheEnvironment() {
++        let environment = Environment(["INVENTED_NAME": "invented value"])
++        let launch = RunProcessLaunchError(args: ["/tools/none", "-version"], workingDirectory: Path("/work"), environment: environment, context: "no such file")
++        let status = RunProcessNonZeroExitError(args: ["/tools/none", "-version"], workingDirectory: Path("/work"), environment: environment, status: .exit(3), mergedOutput: ByteString())
++        for description in [launch.description, status.description] {
++            #expect(description.contains("/tools/none"))
++            #expect(!description.contains("INVENTED_NAME"))
++            #expect(!description.contains("invented value"))
++        }
++    }
++
+     @Test
+     func exitStatus() throws {
+ #if !os(Windows)

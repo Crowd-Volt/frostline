@@ -87,7 +87,7 @@ build() {
   [[ ${FL_NETWORK:-} != true ]] || run=(env)
   mkdir -p "$PLACE"
   cd "$FL_FOLDER"
-  "${run[@]}" "$PREFIX/bin/flb" "${WORDS[@]}" 2>&1 | tee "$said" || status=$?
+  FL_ONE_BUILD=1 "${run[@]}" "$PREFIX/bin/flb" "${WORDS[@]}" 2>&1 | tee "$said" || status=$?
   took "The build" $((SECONDS - at))
   (( status == 0 )) || exit "$status"
   case ${WORDS[0]} in

@@ -21,6 +21,7 @@ import zipfile
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
+import kept  # noqa: E402
 from kotlin import native  # noqa: E402
 from listen import Fail  # noqa: E402
 
@@ -115,7 +116,7 @@ def link(one, out, sdk, env):
 
     def run(command):
         shutil.rmtree(made, ignore_errors=True)
-        with open(log, 'wb') as said:
+        with kept.private(log, 'wb') as said:
             status = subprocess.run([*command, *(['-J-Xmx%dm' % more] if more else [])], stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT,
                                     env=dict(env, KONAN_USE_INTERNAL_SERVER='1')).returncode     # with it the compiler takes its tools from the folders it is told, not from Xcode
         return status or int(not (made / name).is_file())
@@ -185,7 +186,7 @@ def cinterop(file, env=os.environ):
     out.unlink(missing_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
     words = [*one['words'], *([] if out.suffix == '.klib' else ['-nopack'])]
-    with open(log, 'wb') as said:
+    with kept.private(log, 'wb') as said:
         done = subprocess.run(native.headers(one['version'], words, out, Path(env['SDKROOT']).resolve()), stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT,
                               env=dict(env, KONAN_USE_INTERNAL_SERVER='1'))
     shutil.rmtree(str(out) + '-build', ignore_errors=True)

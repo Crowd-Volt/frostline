@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
+import kept
 import pbx
 import workspace
 
@@ -342,7 +343,7 @@ class Scheme:
         file.write_text(text)
         log = file.with_suffix('.log')
         try:
-            with open(log, 'wb') as out:                        # a file and no pipe: what a script leaves running would hold that open, and the build would not end
+            with kept.private(log, 'wb') as out:                        # a file and no pipe: what a script leaves running would hold that open, and the build would not end
                 done = subprocess.run([*shell, str(file)], env=env, cwd=file.parent, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         except OSError as error:
             return 'could not start: %s' % error
