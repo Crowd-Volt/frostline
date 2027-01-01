@@ -97,6 +97,12 @@ swb/asset_symbols.py
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/crates/app-intents
+    crates/paron/src/app_intents.rs and crates/paron/src/app_intents/ of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0, without the tests. Each file says at its head where it is from and what is changed in it
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 swb/flutter/tool.dart, swb/flutter/pin_release.py, swb/flutter/releases.py
     call and follow Flutter's own tool, https://github.com/flutter/flutter, packages/flutter_tools. The code here is ours; sdk.py adds a part of the
     release's own lib/src/ios/mac.dart to tool.dart on the machine of the person who builds

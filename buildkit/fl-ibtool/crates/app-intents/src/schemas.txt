@@ -1,0 +1,321 @@
+# Copyright (c) 2026 Matin Zadeh Dolatabad, MIT. The licence is in ../../../../NOTICE.
+# From crates/paron/src/app_intents/schemas.txt of Paron,
+# https://github.com/matinzd/paron, commit
+# defc047c2bfca0e5990999f8f297b9ccb4e792e0.
+# Changed: the versions of the systems are left out, nothing here reads them.
+# The schemas of App Intents, as scripts/record-app-schemas.py of that project made them.
+#
+# Each line has the kind, the schema, its
+# name for the system, and the protocols that a type gets from it. After a colon are its parameters or
+# properties, or the cases that an enum must have. In brackets are the kinds of files that a parameter
+# can have, and after the next colon is its type, in the words of Apple's tool. After `=`, a property
+# has its attribute for Spotlight, and a parameter has the trait that the intent gets for the entity in
+# it, or `default` when it does not need a value. After `->` is the type that an intent gives back.
+
+intent assistant.activate ActivateAssistantIntent
+
+intent audio.addToLibrary AddAudioToLibraryIntent : audioEntity:audio.song|audio.album|audio.artist|audio.playlist|audio.songCollection|audio.classicalMusicRecording|audio.liveRadioStation|audio.algorithmicRadioStation|audio.radioShowEpisode|audio.radioShow|audio.podcastShow|audio.podcastEpisode|audio.podcastCollection|audio.audiobook|audio.ambientSound|audio.newsBrief|audio.newsProvider
+intent audio.addToPlaylist AddAudioToPlaylistIntent : audioEntity:audio.song|audio.album|audio.artist|audio.playlist|audio.songCollection|audio.classicalMusicRecording|audio.liveRadioStation|audio.algorithmicRadioStation|audio.radioShowEpisode|audio.radioShow|audio.podcastShow|audio.podcastEpisode|audio.podcastCollection|audio.audiobook|audio.ambientSound|audio.newsBrief|audio.newsProvider playlist:audio.playlist
+intent audio.createStation CreateStationIntent
+intent audio.playAudio PlayAudioIntent AudioPlaybackIntent : audioEntity:audio.song|audio.album|audio.artist|audio.playlist|audio.songCollection|audio.classicalMusicRecording|audio.liveRadioStation|audio.algorithmicRadioStation|audio.radioShowEpisode|audio.radioShow|audio.podcastShow|audio.podcastEpisode|audio.podcastCollection|audio.audiobook|audio.ambientSound|audio.newsBrief|audio.newsProvider playbackAttributes:Set<audio.playbackAttributes>=default queueLocation:audio.queueInsertionLocation? warmupAudioQueueResult:audio.warmupAudioQueueResult?
+intent audio.recognizeAudio RecognizeAudioIntent AudioRecordingIntent -> [audio.song|audio.album|audio.artist|audio.playlist|audio.songCollection|audio.classicalMusicRecording|audio.liveRadioStation|audio.algorithmicRadioStation|audio.radioShowEpisode|audio.radioShow|audio.podcastShow|audio.podcastEpisode|audio.podcastCollection|audio.audiobook|audio.ambientSound|audio.newsBrief|audio.newsProvider]
+intent audio.updateAudioAffinity UpdateAudioAffinityIntent : affinityState:audio.affinityState target:audio.song|audio.album|audio.artist|audio.playlist|audio.songCollection|audio.classicalMusicRecording|audio.liveRadioStation|audio.algorithmicRadioStation|audio.radioShowEpisode|audio.radioShow|audio.podcastShow|audio.podcastEpisode|audio.podcastCollection|audio.audiobook|audio.ambientSound|audio.newsBrief|audio.newsProvider
+intent audio.warmupAudioQueue WarmupAudioQueueIntent : audioEntity:audio.song|audio.album|audio.artist|audio.playlist|audio.songCollection|audio.classicalMusicRecording|audio.liveRadioStation|audio.algorithmicRadioStation|audio.radioShowEpisode|audio.radioShow|audio.podcastShow|audio.podcastEpisode|audio.podcastCollection|audio.audiobook|audio.ambientSound|audio.newsBrief|audio.newsProvider playbackAttributes:Set<audio.playbackAttributes>=default -> audio.warmupAudioQueueResult
+entity audio.album AlbumEntity : artistName:String=artist artists:[audio.artist] title:String=title universalProductCode:String?=identifier
+entity audio.algorithmicRadioStation AlgorithmicRadioStationEntity : curatedForMe:Bool? title:String=title
+entity audio.ambientSound AmbientSoundEntity : title:String=title
+entity audio.artist ArtistEntity : name:String=artist
+entity audio.audiobook MediaBookEntity : author:String?=authorNames genre:String?=genre narrator:String?=performers publisher:String?=publishers purchaseDate:Date?=purchasedDate releaseDate:Date?=releasedDate seriesTitle:String?=contentCatalog title:String?=title
+entity audio.classicalMusicRecording ClassicalMusicRecordingEntity : artistName:String=artist artists:[audio.artist] composerName:String?=composer composers:[audio.artist] internationalStandardRecordingCode:String?=identifier title:String=title
+entity audio.liveRadioStation LiveRadioStationEntity : providerName:String?=publishers title:String=title
+entity audio.newsBrief NewsBriefEntity : date:Date?=releasedDate provider:audio.newsProvider? providerName:String?=publishers title:String=title
+entity audio.newsProvider NewsProviderEntity : title:String=title
+entity audio.playlist PlaylistEntity : createdByMe:Bool? curatedForMe:Bool? owner:Person|String?=authorNames title:String=title
+entity audio.podcastCollection PodcastCollectionEntity : title:String=title
+entity audio.podcastEpisode PodcastEpisodeEntity : duration:Double?=duration releaseDate:Date?=releasedDate show:audio.podcastShow? showName:String?=contentCatalog title:String=title
+entity audio.podcastShow PodcastShowEntity : showDescription:String?=contentDescription title:String=title
+entity audio.radioShow RadioShowEntity : title:String=title
+entity audio.radioShowEpisode RadioShowEpisodeEntity : releaseDate:Date?=releasedDate show:audio.radioShow? showName:String?=contentCatalog title:String=title
+entity audio.song SongEntity : album:audio.album? albumTitle:String?=album artistName:String=artist artists:[audio.artist] composerName:String?=composer composers:[audio.artist] internationalStandardRecordingCode:String?=identifier title:String=title
+entity audio.songCollection SongCollectionEntity : title:String?=title
+entity audio.warmupAudioQueueResult WarmupAudioQueueResult
+enum audio.appViewIdentifier AudioAppViewIdentifier : nowPlaying
+enum audio.affinityState AffinityState : dislike like unset
+enum audio.activity AudioActivity : barbecuing beachDay cleaning commuting cooking cycling dance dining driving focusing gaming gardening hiit indoorActivity meditating outdoorActivity partying reading relaxing roadTrip rowing running showering sleeping strength studying traveling walking working workoutHighIntensity workoutLowIntensity workoutMediumIntensity yoga
+enum audio.invocationSource InvocationSource : suggestedByApp userInitiated
+enum audio.playbackAttributes PlaybackAttributes : repeat shuffle
+enum audio.queueInsertionLocation QueueInsertionLocation : next tail
+entity browser.tabGroup TabGroupEntity : title:String=title
+entity browser.readingListItem ReadingListItemEntity : title:String=title url:URL=url
+intent calendar.createEvent CreateEventIntent : attendees:[calendar.attendee]=default calendar:calendar.calendar endDate:Date? isAllDay:Bool=default location:GeoToolbox.PlaceDescriptorEntity|String? note:AttributedString? recurrence:RecurrenceRule? startDate:Date title:String -> calendar.event
+intent calendar.deleteEvent DeleteEventIntent : entity:calendar.event span:calendar.eventSpan?
+intent calendar.updateEvent UpdateEventIntent : attendees:[calendar.attendee]? calendar:calendar.calendar? endDate:Date? event:calendar.event isAllDay:Bool? location:GeoToolbox.PlaceDescriptorEntity|String? note:String? recurrence:RecurrenceRule? span:calendar.eventSpan? startDate:Date? title:String? -> calendar.event
+entity calendar.attendee AttendeeEntity : isAttendanceOptional:Bool person:Person=primaryRecipients status:calendar.attendeeStatus? type:calendar.attendeeType?
+entity calendar.calendar CalendarEntity : title:String=title
+entity calendar.event EventEntity : alarms:[Codable<Swift.Duration>|Date] attendees:[calendar.attendee] calendar:calendar.calendar endDate:Date=endDate isAllDay:Bool location:GeoToolbox.PlaceDescriptorEntity|String?=place note:AttributedString?=textContent organizers:[Person]=authors recurrence:RecurrenceRule?=reminderRecurrenceRule startDate:Date=startDate status:calendar.eventStatus? title:String=title travelTime:Codable<Swift.Duration>? virtualLocation:URL?=url
+enum calendar.attendeeType AttendeeType
+enum calendar.eventStatus EventEntityStatus : cancelled confirmed tentative
+enum calendar.eventSpan EventSpan : all future this
+enum calendar.attendeeStatus ParticipantStatus : accepted declined tentative
+intent clock.cancelTimer CancelTimerIntent : entities:[clock.timer]
+intent clock.createAlarm CreateAlarmIntent : canSnooze:Bool=default label:String? recurrenceDays:RecurrenceRule? time:DateComponents -> clock.alarm
+intent clock.createTimer CreateTimerIntent : duration:Codable<Swift.Duration> isSleepTimer:Bool=default label:String? -> clock.timer
+intent clock.deleteAlarm DeleteAlarmIntent DeleteIntent : entities:[clock.alarm]
+intent clock.dismissAlarm DismissAlarmIntent : alarm:clock.alarm -> clock.alarm
+intent clock.lapStopwatch LapStopwatchIntent : stopwatch:clock.stopwatch
+intent clock.pauseTimer PauseTimerIntent : timer:clock.timer
+intent clock.resumeTimer ResumeTimerIntent : timer:clock.timer
+intent clock.snoozeAlarm SnoozeAlarmIntent : alarm:clock.alarm duration:Codable<Swift.Duration> -> clock.alarm
+intent clock.startStopwatch StartStopwatchIntent -> clock.stopwatch
+intent clock.stopStopwatch StopStopwatchIntent : stopwatch:clock.stopwatch
+intent clock.resetStopwatch ResetStopwatchIntent : stopwatch:clock.stopwatch
+intent clock.updateAlarm UpdateAlarmIntent : alarm:clock.alarm allowsSnooze:Bool? isEnabled:Bool? label:String? recurrenceDays:RecurrenceRule? time:DateComponents? -> clock.alarm
+intent clock.updateTimer UpdateTimerIntent : duration:Codable<Swift.Duration>? isSleepTimer:Bool? label:String? timer:clock.timer -> clock.timer
+entity clock.alarm AlarmEntity : canSnooze:Bool=snooze isEnabled:Bool=alarmEnabled label:String?=displayName recurrenceDays:RecurrenceRule?=alarmRecurrenceRule time:DateComponents=alarmTime triggerState:clock.alarmTriggerState=triggerState
+entity clock.stopwatch StopwatchEntity : laps:[Codable<Swift.Duration>] pauseTime:Date? startTime:Date state:clock.stopwatchState
+entity clock.timer TimerEntity : duration:Codable<Swift.Duration>=duration durationRemaining:Codable<Swift.Duration> isSleepTimer:Bool label:String?=displayName state:clock.timerState
+enum clock.alarmTriggerState AlarmTriggerState : firing none snoozed
+enum clock.stopwatchState StopwatchState : paused running
+enum clock.timerState TimerState : firing paused running undefined
+intent mail.openDraft MailOpenDraft OpenIntent : target:mail.draft
+intent mail.openMessage MailOpenMessage OpenIntent : target:mail.message
+entity mail.thread MailThreadEntity : description:String? messages:[mail.message] title:String
+intent maps.shareETA MapsShareETAIntent : person:Person
+intent maps.startNavigation MapsStartNavigationIntent : destinations:[maps.place|maps.currentLocation] origin:maps.place|maps.currentLocation preferences:Set<maps.navigationPreferences>=default transportationType:maps.transportType -> maps.navigationSession
+intent maps.stopShareETA MapsStopShareETAIntent : person:Person?
+intent maps.updateNavigationWaypoints MapsUpdateNavigationWaypointsIntent : navigation:maps.navigationSession waypoints:[maps.place|maps.currentLocation] -> maps.navigationSession
+intent maps.reportIncident ReportIncidentIntent : incident:maps.incident
+intent maps.stopNavigation StopNavigationIntent : navigation:maps.navigationSession
+entity maps.currentLocation MapsCurrentLocationEntity
+entity maps.navigationSession MapsNavigationSessionEntity UniqueAppEntity : estimatedArrivalDate:Date preferences:[maps.navigationPreferences] transportationType:maps.transportType waypoints:[maps.place|maps.currentLocation]
+entity maps.place MapsPlaceEntity : amenities:[String] categories:[String]=userTags name:String?=title operatingHours:maps.operatingHours? operatingStatus:maps.operatingStatus? phoneNumber:String?=phoneNumbers place:GeoToolbox.PlaceDescriptorEntity=place priceRange:maps.priceRange? ratings:[maps.rating]
+entity maps.operatingHours MapsOperatingHoursEntity : friday:[maps.operatingTimeRange] monday:[maps.operatingTimeRange] saturday:[maps.operatingTimeRange] sunday:[maps.operatingTimeRange] thursday:[maps.operatingTimeRange] tuesday:[maps.operatingTimeRange] wednesday:[maps.operatingTimeRange]
+entity maps.operatingTimeRange MapsOperatingTimeRangeEntity : endTime:DateComponents startTime:DateComponents
+entity maps.rating MapsRating : count:Int? descriptor:maps.ratingDescriptor provider:String value:Double
+enum maps.incident MapsIncidentEnum
+enum maps.navigationPreferences MapsNavigationPreferencesEnum
+enum maps.operatingStatus MapsOperatingStatusEnum
+enum maps.priceRange MapsPriceRangeEnum
+enum maps.transportType MapsTransportTypeEnum
+enum maps.ratingDescriptor MapsRatingDescriptor : percentage
+enum maps.amenity MapsAmenityTypeEnum
+intent messages.editSentMessage EditSentMessageIntent : content:AttributedString message:messages.message
+intent messages.sendMessage SendMessageIntent : attachments(image,audio,item):[File]=default audioMessage(audio):File? content:AttributedString? destination:[Person]|messages.messagePerson|[messages.messagePerson] links:[URL]=default locations:[GeoToolbox.PlaceDescriptorEntity]=default scheduledDate:Date? subject:AttributedString? -> [messages.message]
+intent messages.setMessageReadStatus SetMessageReadStatusIntent : isRead:Bool message:messages.message
+intent messages.draftMessage DraftMessageIntent : attachments(image,audio,item):[File]=default audioMessage(audio):File? content:AttributedString? destination:[Person]|messages.messagePerson|[messages.messagePerson]? links:[URL]=default locations:[GeoToolbox.PlaceDescriptorEntity]=default scheduledDate:Date? subject:AttributedString?
+intent messages.unsendMessage UnsendMessageIntent : message:messages.message
+entity messages.conversation ConversationEntity : attributes:Set<messages.conversationAttribute> conversationName:String?=contentCatalog dateLastActive:Date?=contentModificationDate displayName:String=displayName isRead:Bool=read previewText:AttributedString=contentDescription recipients:[messages.messagePerson]=primaryRecipients
+entity messages.customAttachment CustomAttachment : description:AttributedString?=contentDescription sourceName:AttributedString?=contentSources
+entity messages.message MessageEntity : attachments:[File] attributes:Set<messages.messageAttribute> audioMessage:File? author:messages.messagePerson=authors body:AttributedString?=textContent conversation:messages.conversation customAttachments:[messages.customAttachment] date:Date=contentCreationDate isRead:Bool=read links:[LinkPresentation.LinkMetadataEntity] locations:[GeoToolbox.PlaceDescriptorEntity]=place messageEffect:messages.messageEffect? messageType:messages.messageType notificationIdentifier:String? reaction:messages.customReaction|AttributedString? referencedMessage:messages.message? subject:AttributedString?=subject
+entity messages.messagePerson MessagePerson : person:Person=primaryRecipients
+enum messages.conversationAttribute ConversationAttribute
+enum messages.messageAttribute MessageAttribute
+enum messages.messageEffect MessageEffect
+enum messages.messageType MessageType : unspecified
+enum messages.customReaction CustomReaction
+intent notes.createNote CreateNoteIntent : attachments(item):[File]=default content:AttributedString? folder:notes.folder? isPinned:Bool=default name:AttributedString -> notes.note
+intent notes.updateNote UpdateNoteIntent : attachments(item):[File]? folder:notes.folder? isPinned:Bool? name:AttributedString? target:notes.note -> notes.note
+intent notes.appendText NoteAppendTextIntent : content:AttributedString target:notes.note -> notes.note
+entity notes.note NoteEntity : attachments:[File] content:AttributedString?=textContent creationDate:Date?=contentCreationDate folder:notes.folder? isPinned:Bool modificationDate:Date?=contentModificationDate name:AttributedString=displayName
+entity notes.account AccountEntity : name:String=displayName
+entity notes.folder FolderEntity : account:notes.account? name:String=displayName parentFolder:notes.folder?
+intent phone.startCall StartCallIntent AudioPlaybackIntent AudioRecordingIntent : audioVisualMode:phone.audioVisualMode destination:phone.phonePerson|[phone.phonePerson]
+entity phone.phonePerson PhonePerson : person:Person=authors
+enum phone.audioVisualMode CallAVMode : audio video
+intent photos.editAsset EditAsset : asset:photos.asset
+entity photos.asset PhotoEntity : aperture:Double? assetType:photos.assetType?=kind creationDate:Date?=contentCreationDate exposure:Double? filter:photos.filterType? hasSuggestedEdits:Bool=suggestedEdits isFavorite:Bool=favorited isHidden:Bool=userHidden isPortraitModeEnabled:Bool? location:GeoToolbox.PlaceDescriptorEntity?=place saturation:Double? warmth:Double?
+intent reminders.createList CreateListIntent : name:String type:reminders.listType -> reminders.list
+intent reminders.createReminder CreateReminderIntent : dueDate:DateComponents? images(image):[File]=default isFlagged:Bool? list:reminders.list? locationTrigger:reminders.locationTrigger? note:AttributedString? recurrence:RecurrenceRule? section:reminders.section? tags:Set<String>=default title:String urls:[URL]=default -> reminders.reminder
+intent reminders.createSection CreateSectionIntent : list:reminders.list name:String -> reminders.section
+intent reminders.deleteReminders DeleteRemindersIntent DeleteIntent : entities:[reminders.reminder]
+intent reminders.updateReminder UpdateReminderIntent : dueDate:DateComponents? isCompleted:Bool? isFlagged:Bool? list:reminders.list? locationTrigger:reminders.locationTrigger? note:AttributedString? recurrence:RecurrenceRule? tags:Set<String>? target:reminders.reminder title:String? urls:[URL]? -> reminders.reminder
+entity reminders.group GroupEntity : lists:[reminders.list] name:String=title
+entity reminders.list ListEntity : name:String=title type:reminders.listType=kind
+entity reminders.reminder ReminderEntity : completionDate:Date?=completionDate creationDate:Date?=contentCreationDate dueDate:DateComponents?=dueDate isCompleted:Bool=completed isFlagged:Bool?=flagged list:reminders.list locationTrigger:reminders.locationTrigger? note:AttributedString?=textContent recurrence:RecurrenceRule?=reminderRecurrenceRule tags:Set<String>=userTags title:String=title urls:[URL]=url
+entity reminders.section SectionEntity : list:reminders.list name:String=title
+entity reminders.locationTrigger LocationTriggerEntity : event:reminders.locationTriggerEvent place:GeoToolbox.PlaceDescriptorEntity
+enum reminders.listType ListType : standard
+enum reminders.locationTriggerEvent LocationTriggerEvent : arrive depart
+intent system.open OpenIntent OpenIntent : target
+intent system.searchInApp SystemSearchInAppIntent ShowInAppSearchResultsIntent : criteria
+
+intent books.openBook OpenBookIntent OpenIntent : target:books.book
+intent books.search SearchLibraryIntent ShowInAppSearchResultsIntent : criteria
+intent books.playAudiobook PlayAudiobookIntent AudioPlaybackIntent : target:books.audiobook
+intent books.navigatePage NavigateBookPageIntent : direction:books.navigationDirection target:books.book
+intent books.updateFontSize UpdateBookFontSizeIntent : changeOperation:books.relativeFontChange target:books.settings=entityUpdating
+intent books.updateLineSpacing UpdateBookLineSpacingIntent : changeOperation:books.relativeLineSpacingChange target:books.settings=entityUpdating
+intent books.updateCharacterSpacing UpdateCharacterSpacingIntent : changeOperation:books.relativeCharacterSpacingChange target:books.settings=entityUpdating
+intent books.updateWordSpacing UpdateWordSpacingIntent : changeOperation:books.relativeWordSpacingChange target:books.settings=entityUpdating
+intent books.updateSettings UpdateBookSettingsIntent : font:books.font? isAllowMultipleColumns:Bool? isTextJustified:Bool? pageNavigationSetting:books.pageNavigationSetting? target:books.settings=entityUpdating theme:books.theme?
+entity books.book BookEntity : author:String?=authorNames genre:String?=genre purchaseDate:Date?=purchasedDate seriesTitle:String?=containerTitle title:String?=title url:URL?=url
+entity books.audiobook AudiobookEntity : author:String?=authorNames genre:String?=genre purchaseDate:Date?=purchasedDate seriesTitle:String?=contentCatalog title:String?=title url:URL?=url
+entity books.settings BookSettingsEntity : font:books.font fontSize:books.fontSize isAllowMultipleColumns:Bool isTextJustified:Bool pageNavigationSetting:books.pageNavigationSetting theme:books.theme
+enum books.contentType BookContentType
+enum books.font BookFont
+enum books.fontSize BookFontSize
+enum books.navigationDirection BookNavigationDirection
+enum books.relativeFontChange BookRelativeFontChange
+enum books.relativeCharacterSpacingChange BookRelativeCharacterSpacingChange
+enum books.relativeLineSpacingChange BookRelativeLineSpacingChange
+enum books.relativeWordSpacingChange BookRelativeWordSpacingChange
+enum books.theme BookTheme
+enum books.pageNavigationSetting BookPageNavigationSetting
+intent browser.search SearchWebIntent ShowInAppSearchResultsIntent : criteria
+intent browser.createTab CreateTabIntent : isPrivate:Bool=default url:URL? -> browser.tab
+intent browser.switchTab SwitchToTabIntent OpenIntent : target:browser.tab
+intent browser.closeTabs CloseTabsIntent : target:[browser.tab]
+intent browser.createWindow CreateWindowIntent : isPrivate:Bool=default -> browser.window
+intent browser.closeWindows CloseWindowsIntent : target:[browser.window]
+intent browser.bookmarkTab BookmarkTabIntent : name:String? tab:browser.tab -> browser.bookmark
+intent browser.bookmarkURL BookmarkURLIntent : name:String? url:URL -> browser.bookmark
+intent browser.openBookmark OpenBookmarkIntent OpenIntent : tab:browser.tab? target:browser.bookmark
+intent browser.deleteBookmarks DeleteBookmarksIntent DeleteIntent : entities:[browser.bookmark]
+intent browser.findOnPage FindOnPageIntent : searchPhrase:String tab:browser.tab
+intent browser.openURLInTab LoadURLInTabIntent : tab:browser.tab url:URL
+intent browser.clearHistory ClearHistoryIntent : timeFrame:browser.clearHistoryTimeFrame
+entity browser.tab TabEntity : isPrivate:Bool=userPrivate name:String=displayName url:URL?=url
+entity browser.bookmark BookmarkEntity : name:String=displayName url:URL=url
+entity browser.window WindowEntity : isPrivate:Bool=userPrivate tabs:[browser.tab]
+enum browser.clearHistoryTimeFrame ClearHistoryTimeFrameEnum
+intent camera.switchDevice FlipCameraIntent
+intent camera.startCapture StartCameraCaptureIntent : captureMode:camera.captureMode device:camera.captureDevice? timerDuration:camera.captureDuration?
+intent camera.openInCaptureMode NavigateToCaptureModeIntent OpenIntent : target:camera.captureMode
+intent camera.setDevice SetActiveDeviceIntent : device:camera.captureDevice
+intent camera.stopCapture StopCaptureIntent
+enum camera.captureMode CaptureMode
+enum camera.captureDevice CaptureDevice
+enum camera.captureDuration CaptureDuration
+intent files.openFile OpenFileIntent OpenIntent : target:files.file
+intent files.moveFiles MoveFilesIntent : destinationFolder:files.file entities:[files.file]
+intent files.createFolder CreateFolderIntent : fileName:String? target:files.file -> files.file
+intent files.renameFile RenameFileIntent : newName:String target:files.file=entityUpdating
+intent files.deleteFiles DeleteFilesIntent DeleteIntent : entities:[files.file]
+entity files.file FileEntity FileEntity : creationDate:Date?=contentCreationDate fileModificationDate:Date?=contentModificationDate
+intent journal.createEntry CreateJournalEntryIntent : entryDate:Date? location:GeoToolbox.PlaceDescriptorEntity? mediaItems:[File]=default message:AttributedString title:String? -> journal.entry
+intent journal.createAudioEntry CreateJournalAudioEntryIntent AudioPlaybackIntent
+intent journal.search SearchJournalEntriesIntent ShowInAppSearchResultsIntent : criteria
+intent journal.updateEntry UpdateJournalEntryIntent : entryDate:Date? location:GeoToolbox.PlaceDescriptorEntity? mediaItems:[File]? message:AttributedString? target:journal.entry=entityUpdating title:String?
+intent journal.deleteEntry DeleteJournalEntryIntent DeleteIntent : entities:[journal.entry]
+entity journal.entry JournalEntity : entryDate:Date?=contentCreationDate location:GeoToolbox.PlaceDescriptorEntity?=place mediaItems:[File] message:AttributedString?=textContent title:String?=title
+intent mail.createDraft CreateDraftIntent : account:mail.account? attachments:[File]=default bcc:[Person]=default body:AttributedString? cc:[Person]=default subject:String? to:[Person]=default -> mail.draft
+intent mail.updateDraft UpdateDraftIntent : account:mail.account? attachments:[File]?=default bcc:[Person]?=default body:AttributedString? cc:[Person]?=default subject:String? target:mail.draft=entityUpdating to:[Person]?=default
+intent mail.saveDraft SaveDraftIntent : target:mail.draft
+intent mail.deleteDraft DeleteDraftIntent DeleteIntent : entities:[mail.draft]
+intent mail.sendDraft SendDraftIntent : sendLaterDate:Date? target:mail.draft
+intent mail.forwardMail ForwardMailIntent : account:mail.account? attachments:[File]=default bcc:[Person]=default body:AttributedString? cc:[Person]=default subject:String? target:mail.message to:[Person]=default
+intent mail.replyMail ReplyMailIntent : account:mail.account? attachments:[File]=default bcc:[Person]=default body:AttributedString? cc:[Person]=default isReplyAll:Bool=default subject:String? target:mail.message to:[Person]=default
+intent mail.archiveMail ArchiveMailIntent : entities:[mail.message]
+intent mail.deleteMail DeleteMailIntent DeleteIntent : entities:[mail.message]
+intent mail.updateMail UpdateMailIntent : isFlagged:Bool? isJunk:Bool? isRead:Bool? mailbox:mail.mailbox? target:[mail.message]=entityUpdating
+entity mail.account MailAccountEntity : emailAddress:String=emailAddresses name:String=displayName
+entity mail.mailbox MailboxEntity : account:mail.account name:String=displayName
+entity mail.draft MailDraftEntity : account:mail.account attachments:[File] bcc:[Person]=hiddenAdditionalRecipients body:AttributedString?=textContent cc:[Person]=additionalRecipients subject:String?=subject to:[Person]=primaryRecipients
+entity mail.message MailMessageEntity : account:mail.account attachments:[File] bcc:[Person]=hiddenAdditionalRecipients body:AttributedString?=textContent category:mail.category?=mailCategoryType cc:[Person]=additionalRecipients dateReceived:Date=receivedDate dateSent:Date=sentDate isFlagged:Bool=flagged isJunk:Bool=likelyJunk isRead:Bool=read mailbox:mail.mailbox sender:Person=authors subject:String?=subject to:[Person]=primaryRecipients
+enum mail.category MailCategory
+intent photos.createAlbum CreateMediaAlbumIntent : name:String -> photos.album
+intent photos.openAlbum OpenMediaAlbumIntent OpenIntent : target:photos.album
+intent photos.updateAlbum UpdateMediaAlbumIntent : name:String target:photos.album=entityUpdating
+intent photos.deleteAlbum DeleteMediaAlbumIntent DeleteIntent : entities:[photos.album]
+intent photos.createAssets CreateMediaAssetsIntent : files:[File] -> [photos.asset]
+intent photos.openAsset OpenMediaAssetIntent OpenIntent : target:photos.asset
+intent photos.postToSharedAlbum PostToSharedAlbumIntent : assets:[photos.asset]? comment:String? files:[File]? sharedAlbum:photos.album
+intent photos.addAssetsToAlbum AddMediaAssetsToAlbumIntent : album:photos.album assets:[photos.asset]
+intent photos.removeAssetsFromAlbum RemoveMediaAssetsFromAlbumIntent : album:photos.album assets:[photos.asset]
+intent photos.search SearchMediaIntent ShowInAppSearchResultsIntent : criteria
+intent photos.setWarmth SetMediaWarmthIntent : target:photos.asset value:Double
+intent photos.cleanupPhoto CleanupMediaIntent : target:photos.asset
+intent photos.toggleSuggestedEdits EnhanceMediaIntent : isEnabled:Bool=default target:photos.asset
+intent photos.setFilter ApplyMediaFilterIntent : filterType:photos.filterType target:photos.asset
+intent photos.crop CropMediaIntent : target:photos.asset
+intent photos.updateAsset UpdateMediaAssetIntent : isFavorite:Bool? isHidden:Bool? name:String? target:[photos.asset]=entityUpdating
+intent photos.duplicateAssets DuplicateMediaAssetsIntent : entities:[photos.asset] -> [photos.asset]
+intent photos.deleteAssets DeleteMediaAssetsIntent DeleteIntent : entities:[photos.asset]
+intent photos.copyEdits CopyMediaEditsIntent : target:photos.asset
+intent photos.pasteEdits PasteMediaEditsIntent : target:[photos.asset]
+intent photos.setDepth SetMediaApertureIntent : target:photos.asset value:Double
+intent photos.setExposure SetMediaExposureIntent : target:photos.asset value:Double
+intent photos.setSaturation SetMediaSaturationIntent : target:photos.asset value:Double
+intent photos.setRotation RotateMediaIntent : direction:photos.rotationDirection target:photos.asset
+intent photos.toggleDepth SetMediaDepthIntent : isEnabled:Bool target:photos.asset
+intent photos.updateRecognizedPerson UpdateMediaPersonIntent : isFavorite:Bool? name:String? target:photos.recognizedPerson=entityUpdating
+intent photos.straighten StraightenMediaIntent : target:photos.asset
+entity photos.album PhotoAlbumEntity : albumType:photos.albumType=kind creationDate:Date?=contentCreationDate name:String=displayName
+entity photos.recognizedPerson PhotoPersonEntity : isFavorite:Bool=favorited name:String=displayName
+enum photos.assetType PhotoAssetType
+enum photos.albumType PhotoAlbumType
+enum photos.filterType PhotoFilterEffectType
+enum photos.rotationDirection PhotoRotationDirection
+intent presentation.create CreatePresentationIntent : template:presentation.template? -> presentation.document
+intent presentation.open OpenPresentationIntent OpenIntent : target:presentation.document
+intent presentation.update UpdatePresentationIntent : name:String? target:presentation.document=entityUpdating
+intent presentation.startPlayback StartPlaybackPresentationIntent : presentation:presentation.document target:presentation.slide?
+intent presentation.stopPlayback StopPlaybackPresentationIntent : presentation:presentation.document
+intent presentation.createSlide CreatePresentationSlideIntent : presentation:presentation.document slideLayout:String? -> presentation.slide
+intent presentation.openSlide OpenPresentationSlideIntent OpenIntent : target:presentation.slide
+intent presentation.setSlideTitle UpdatePresentationSlideIntent : target:presentation.slide=entityUpdating title:String
+intent presentation.addImageToSlide AddImageToPresentationSlideIntent : image(image):File target:presentation.slide
+intent presentation.addVideoToSlide AddVideoToPresentationSlideIntent : target:presentation.slide video(movie):File
+intent presentation.addAudioToSlide AddAudioToPresentationSlideIntent : audio(audio):File target:presentation.slide
+intent presentation.addTextBoxToSlide AddTextBoxToPresentationSlideIntent : target:presentation.slide text:String
+intent presentation.addCommentToSlide AddCommentToPresentationSlideIntent : comment:String? target:presentation.slide
+intent presentation.addWebVideoToSlide AddWebVideoToPresentationSlideIntent : target:presentation.slide url:URL
+intent presentation.deleteSlide DeletePresentationSlideIntent DeleteIntent : entities:[presentation.slide]
+entity presentation.slide PresentationSlideEntity : presentation:presentation.document slideIndex:Int? title:String?=title
+entity presentation.template PresentationTemplateEntity : name:String=displayName
+entity presentation.document PresentationEntity : name:String=displayName
+intent reader.rotateDocuments ReaderRotateDocumentsIntent : documents:[reader.document] isClockwise:Bool
+intent reader.resizeDocuments ReaderResizeDocumentsIntent : documents:[reader.document] height:Double? width:Double?
+intent reader.openPage ReaderOpenPageIntent OpenIntent : target:reader.page
+intent reader.enhanceDocuments ReaderEnhanceDocumentsIntent : target:[reader.document]
+intent reader.searchDocuments SearchReaderDocumentsIntent : criteria:String documents:[reader.document]
+intent reader.openDocument ReaderOpenDocumentsIntent : files:[File]
+intent reader.rotatePages ReaderRotatePagesIntent : isClockwise:Bool pages:[reader.page]
+intent reader.deletePages ReaderDeletePagesIntent DeleteIntent : entities:[reader.page]
+intent reader.insertPages ReaderInsertPagesIntent : files:[File] isAfter:Bool page:reader.page
+entity reader.page ReaderPageEntity : label:String=keywords
+entity reader.document ReaderDocumentEntity : height:Int?=pixelHeight kind:reader.documentKind=kind title:String=title width:Int?=pixelWidth
+enum reader.documentKind ReaderDocumentKind
+intent spreadsheet.create CreateSpreadsheetIntent : template:spreadsheet.template? -> spreadsheet.document
+intent spreadsheet.open OpenSpreadsheetIntent OpenIntent : target:spreadsheet.document
+intent spreadsheet.update UpdateSpreadsheetIntent : name:String? target:spreadsheet.document=entityUpdating
+intent spreadsheet.delete DeleteSpreadsheetIntent DeleteIntent : entities:[spreadsheet.document]
+intent spreadsheet.createSheet CreateSheetIntent : spreadsheet:spreadsheet.document -> spreadsheet.sheet
+intent spreadsheet.openSheet OpenSheetIntent OpenIntent : target:spreadsheet.sheet
+intent spreadsheet.updateSheet UpdateSheetIntent : name:String? position:Int? target:spreadsheet.sheet=entityUpdating
+intent spreadsheet.addImageToSheet AddImageToSheetIntent : image(image):File target:spreadsheet.sheet
+intent spreadsheet.addVideoToSheet AddVideoToSheetIntent : target:spreadsheet.sheet video(movie):File
+intent spreadsheet.addAudioToSheet AddAudioToSheetIntent : audio(audio):File target:spreadsheet.sheet
+intent spreadsheet.addTextBoxToSheet AddTextboxToSheetIntent : target:spreadsheet.sheet text:String
+intent spreadsheet.addCommentToSheet AddCommentToSheetIntent : comment:String? target:spreadsheet.sheet
+intent spreadsheet.addWebVideoToSheet AddWebVideoToSheetIntent : target:spreadsheet.sheet url:URL
+intent spreadsheet.deleteSheet DeleteSheetIntent DeleteIntent : entities:[spreadsheet.sheet]
+entity spreadsheet.sheet SheetEntity : name:String=displayName sheetIndex:Int spreadsheet:spreadsheet.document
+entity spreadsheet.document SpreadsheetEntity : name:String=displayName
+entity spreadsheet.template SpreadsheetTemplateEntity : name:String=displayName
+intent system.search ShowInAppSearchResultsIntent ShowInAppSearchResultsIntent : criteria
+intent whiteboard.createItem CreateCanvasItemIntent : itemType:whiteboard.itemType? mediaItems:[File]=default target:whiteboard.board text:AttributedString? url:URL?
+intent whiteboard.createBoard CreateCanvasBoardIntent : title:String? -> whiteboard.board
+intent whiteboard.openBoard OpenCanvasBoardIntent OpenIntent : target:whiteboard.board
+intent whiteboard.updateBoard UpdateCanvasBoardIntent : target:whiteboard.board=entityUpdating title:String?
+intent whiteboard.deleteBoard DeleteCanvasBoardIntent DeleteIntent : entities:[whiteboard.board]
+intent whiteboard.updateItem UpdateCanvasItemIntent : color:whiteboard.color? label:String? target:whiteboard.item=entityUpdating
+intent whiteboard.deleteItem DeleteCanvasItemIntent DeleteIntent : entities:[whiteboard.item]
+entity whiteboard.board CanvasEntity : creationDate:Date=contentCreationDate lastModificationDate:Date=contentModificationDate title:String=title
+entity whiteboard.item CanvasItemEntity : height:Double? label:String?=displayName type:whiteboard.itemType=kind width:Double? x:Double y:Double
+enum whiteboard.itemType CanvasItemType
+enum whiteboard.color CanvasColor
+intent wordProcessor.create CreateWordProcessorDocumentIntent : template:wordProcessor.template?
+intent wordProcessor.open OpenWordProcessorDocumentIntent OpenIntent : target:wordProcessor.document
+intent wordProcessor.createPage CreateWordProcessorPageIntent : target:wordProcessor.document template:String?
+intent wordProcessor.openPage OpenWordProcessorPageIntent OpenIntent : target:wordProcessor.page
+intent wordProcessor.addTextBoxToPage AddTextBoxToWordProcessorPageIntent : target:wordProcessor.page text:String
+intent wordProcessor.addVideoToPage AddVideoToWordProcessorPageIntent : target:wordProcessor.page video(movie):File
+intent wordProcessor.addImageToPage AddImageToWordProcessorPageIntent : image(image):File target:wordProcessor.page
+intent wordProcessor.addAudioToPage AddAudioToWordProcessorPageIntent : audio(audio):File target:wordProcessor.page
+intent wordProcessor.addWebVideoToPage AddWebVideoToWordProcessorPageIntent : target:wordProcessor.page url:URL
+entity wordProcessor.document WordProcessorDocumentEntity : creationDate:Date?=contentCreationDate modificationDate:Date?=contentModificationDate name:String=displayName
+entity wordProcessor.template WordProcessorDocumentTemplateEntity : name:String=displayName
+entity wordProcessor.page WordProcessorPageEntity : document:wordProcessor.document pageIndex:Int
+
+intent visualIntelligence.semanticContentSearch ShowVisualSearchResultsInAppIntent : semanticContent:VisualIntelligence.SemanticContentDescriptorEntity

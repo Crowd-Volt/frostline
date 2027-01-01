@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "app-intents"
+version = "0.1.36"
+dependencies = [
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12,6 +20,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "fl-ibtool"
 version = "0.1.36"
 dependencies = [
+ "app-intents",
  "base64",
  "libc",
  "serde_json",

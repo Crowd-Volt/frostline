@@ -47,8 +47,9 @@ SceneKit's shader caches (`.scncache`) stop the build.
 
 ## App Intents and intent definitions
 
-The build writes what Siri and Shortcuts read about the app's actions, entities, queries and phrases. What is written in a form that these tools do
-not know yet is left out, and the build ends with its name.
+The build writes what Siri and Shortcuts read about the app's actions, entities, queries and phrases, and those of its static libraries. What is
+written in a form that these tools do not know yet is left out, and the build ends with its name. A mistake that stops Xcode, such as two actions with
+one name, stops the build here too, with the place in the code.
 
 The classes of an `.intentdefinition` work inside the app. Whether Siri offers such an intent is not known, because only Xcode can write the number
 that Siri looks for.

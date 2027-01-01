@@ -147,3 +147,5 @@ done
 said=$("${ib[@]}" --warnings --compile "$out/CellSizes.storyboardc" "$files/CellSizes.storyboard" 2>&1) || fail "CellSizes.storyboard does not compile: $said"
 [ -z "$said" ] || fail "CellSizes.storyboard brings a warning: $said"
 python3 -I "$here/sizes.py" "$out/CellSizes.storyboardc" | diff "$files/CellSizes.txt" - >&2 || fail "a cell has lost what changes in it with the size class (patch 0021)"
+# App Intents: the description of the intents of examples/tiles and some more, what is left out of it and what is refused.
+python3 -I "$here/intents.py" "$bin" >&2 || fail "App Intents are described in another way than by Xcode"
