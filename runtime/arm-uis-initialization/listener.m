@@ -19,6 +19,7 @@
 #import <objc/message.h>   /* lab 2 C18 */
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
+#include "../arm-genuine-ca/file_digest.h"   /* fl_file_is: a pinned framework is read through once a process */
 #if CV_HID_TOLERANT
 #include <stdio.h>
 /* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
@@ -571,20 +572,11 @@ extern int cv_system_sheet_accept(void *connection,long pid,int workspace) __att
         ? [self loadCachedFramework:path image:cached class:className selector:selector classMethod:classMethod offset:offset] : EACCES;
     int fd = open(path, O_RDONLY);
     if (fd < 0) return errno;
-    CC_SHA256_CTX hash;
-    CC_SHA256_Init(&hash);
-    unsigned char buffer[65536], digest[CC_SHA256_DIGEST_LENGTH], code[32];
-    ssize_t count;
-    while ((count = read(fd, buffer, sizeof(buffer))) > 0)
-        CC_SHA256_Update(&hash, buffer, (CC_LONG)count);
-    if (count < 0 || pread(fd, code, sizeof(code), (off_t)offset) != sizeof(code)) {
-        int error = errno ?: EIO; close(fd); return error;
-    }
-    CC_SHA256_Final(digest, &hash);
+    unsigned char code[32];
+    int error = fl_file_is(fd, expected.UTF8String);
+    if (!error && pread(fd, code, sizeof(code), (off_t)offset) != sizeof(code)) error = errno ?: EIO;
     close(fd);
-    NSMutableString *actual = [NSMutableString stringWithCapacity:64];
-    for (unsigned i = 0; i < sizeof(digest); i++) [actual appendFormat:@"%02x", digest[i]];
-    if (![actual isEqualToString:expected]) return EACCES;
+    if (error) return error;
     /* Keep ObjC framework handles until finite process exit; unloading a
      * registered class image is unsafe. This never loads a replacement. */
     void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -611,15 +603,9 @@ extern int cv_system_sheet_accept(void *connection,long pid,int workspace) __att
     }
     if (fd < 0) return errno;
     struct stat mappedStat;
-    if (fstat(fd, &mappedStat)) { int error = errno; close(fd); return error; }
-    CC_SHA256_Init(&hash);
-    while ((count = read(fd, buffer, sizeof(buffer))) > 0)
-        CC_SHA256_Update(&hash, buffer, (CC_LONG)count);
-    if (count < 0) { int error = errno; close(fd); return error; }
-    CC_SHA256_Final(digest, &hash); close(fd);
-    actual = [NSMutableString stringWithCapacity:64];
-    for (unsigned i = 0; i < sizeof(digest); i++) [actual appendFormat:@"%02x", digest[i]];
-    if (![actual isEqualToString:expected]) return EACCES;
+    if (fstat(fd, &mappedStat)) { error = errno; close(fd); return error; }
+    error = fl_file_is(fd, expected.UTF8String); close(fd);
+    if (error) return error;
     [self record:@{@"event": @"framework-authenticated", @"requested_path": @(path),
                   @"mapped_path": @(mapped), @"sha256": expected,
                   @"device": @((uint64_t)mappedStat.st_dev), @"inode": @((uint64_t)mappedStat.st_ino),
