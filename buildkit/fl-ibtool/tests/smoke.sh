@@ -187,3 +187,12 @@ for text in "NSAttributedString: NSAttributes=NSDictionary{'NSColor': UIColor([^
   '_UIAttributeTraitStorageRecord: .*UIFontPointSize=16.000'; do
   grep -q "$text" <<< "$said" || fail "a text looks different from Xcode's: $text (patch 0029)"
 done
+# Classes of the app's own for a bar button, a tab item, a navigation item and a constraint: UIKit makes the named class, with the runtime attributes of the document.
+said=$("${ib[@]}" --warnings --compile "$out/Own.storyboardc" "$files/Own.storyboard" 2>&1) || fail "Own.storyboard does not compile: $said"
+[ -z "$said" ] || fail "Own.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/Own.storyboardc")
+for text in "UIClassName='_TtC5Smoke6Button'.*UIOriginalClassName='UIBarButtonItem'" "UIClassName='Tab'.*UIOriginalClassName='UITabBarItem'" \
+  "UIClassName='_TtC5Smoke4Item'.*UIOriginalClassName='UINavigationItem'" "NSConstant=70.*UIClassName='_TtC5Smoke5Ruler'.*UIOriginalClassName='NSLayoutConstraint'" \
+  "UINibKeyValuePair: .*UIValue='calm'" "UINibKeyValuePair: .*UIValue='tall'"; do
+  grep -q "$text" <<< "$said" || fail "a class of the app's own is missing: $text (patch 0030)"
+done

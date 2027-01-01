@@ -1,0 +1,110 @@
+SweetPad: classes of the app's own. A bar button, a tab item, a navigation item or a constraint can name a class of the app; UIKit's own was made instead. The runtime attributes of a navigation item and of a constraint are kept too.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 8276ef7..830f087 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -887,6 +887,21 @@ impl<'a> Encoder<'a> {
+     }
+ 
+     fn view_custom_class(&mut self, element: &Element, object: Id) -> Result<(), String> {
++        self.own_class(element, object, view_class(element)?);
++        Ok(())
++    }
++
++    /// Frostline: the object for an element that may name a class of the app.
++    fn swapped(&mut self, element: &Element, class: &'static str) -> Id {
++        self.graph.object(if element.attr("customClass").is_some() {
++            "UIClassSwapper"
++        } else {
++            class
++        })
++    }
++
++    /// The class of the app that UIKit makes instead of its own.
++    fn own_class(&mut self, element: &Element, object: Id, original: &str) {
+         if let Some(class) = custom_class(
+             element,
+             &Options {
+@@ -895,11 +910,10 @@ impl<'a> Encoder<'a> {
+             },
+         ) {
+             let class = self.graph.string(&class);
+-            let original = self.graph.string(view_class(element)?);
++            let original = self.graph.string(original);
+             self.graph.set(object, "UIClassName", class);
+             self.graph.set(object, "UIOriginalClassName", original);
+         }
+-        Ok(())
+     }
+ 
+     fn view_geometry(&mut self, element: &Element, object: Id) -> Result<[f64; 4], String> {
+@@ -1257,7 +1271,7 @@ impl<'a> Encoder<'a> {
+         let first = self.item(element.attr("firstItem").unwrap_or(owner))?;
+         let first_attribute = layout_attribute(element.attr("firstAttribute"), id)?;
+         let mut second_attribute = 0_i64;
+-        let object = self.graph.object("NSLayoutConstraint");
++        let object = self.swapped(element, "NSLayoutConstraint");
+         self.bind(id, object);
+         self.graph.set(object, "NSFirstItem", first);
+         self.graph
+@@ -1337,6 +1351,8 @@ impl<'a> Encoder<'a> {
+             self.graph.set(object, "NSLayoutIdentifier", identifier);
+         }
+         self.constraint_variations(element, object)?;
++        self.own_class(element, object, "NSLayoutConstraint");
++        self.runtime_attributes(element, object)?;
+         Ok(object)
+     }
+ 
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+index d82fbf6..37ac9e2 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+@@ -211,7 +211,7 @@ impl Encoder<'_> {
+     }
+ 
+     pub fn navigation_item(&mut self, element: &Element, bar: Option<Id>) -> Result<Id, String> {
+-        let object = self.graph.object("UINavigationItem");
++        let object = self.swapped(element, "UINavigationItem");
+         self.bind(id_of(element)?, object);
+         self.objects.push(object);
+         if let Some(title) = element.attr("title") {
+@@ -300,11 +300,13 @@ impl Encoder<'_> {
+         if let Some(bar) = bar {
+             self.graph.set(object, "UINavigationBar", bar);
+         }
++        self.own_class(element, object, "UINavigationItem");
++        self.runtime_attributes(element, object)?;
+         Ok(object)
+     }
+ 
+     pub fn tab_item(&mut self, element: &Element) -> Result<Id, String> {
+-        let object = self.graph.object("UITabBarItem");
++        let object = self.swapped(element, "UITabBarItem");
+         self.bind(id_of(element)?, object);
+         self.objects.push(object);
+         if !no(element, "enabled") {
+@@ -350,12 +352,13 @@ impl Encoder<'_> {
+             }
+         }
+         self.words(element, object)?;
++        self.own_class(element, object, "UITabBarItem");
+         self.runtime_attributes(element, object)?;
+         Ok(object)
+     }
+ 
+     pub fn bar_button(&mut self, element: &Element) -> Result<Id, String> {
+-        let object = self.graph.object("UIBarButtonItem");
++        let object = self.swapped(element, "UIBarButtonItem");
+         self.bind(id_of(element)?, object);
+         self.objects.push(object);
+         if let Some(view) = element
+@@ -428,6 +431,7 @@ impl Encoder<'_> {
+             );
+         }
+         self.words(element, object)?;
++        self.own_class(element, object, "UIBarButtonItem");
+         self.runtime_attributes(element, object)?;
+         Ok(object)
+     }
