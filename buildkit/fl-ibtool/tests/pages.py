@@ -20,7 +20,7 @@ import compare
 import values
 
 PAGES = pathlib.Path(__file__).resolve().parent / 'pages'
-QUIET = ('corder', 'dorder', 'copies', 'awake')
+QUIET = ('corder', 'dorder', 'copies', 'awake', 'number')
 
 
 def cases():

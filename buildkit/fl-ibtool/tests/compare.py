@@ -153,6 +153,8 @@ class Compare:
             return None
         if same_value(a, b):
             return None
+        if all(isinstance(one, bytes) and one.startswith(b'UpstreamPlaceholder-') for one in (a, b)):
+            return self.tell('number', holder, key, 'ours %s, Apple %s' % (self.ours.say(a), self.theirs.say(b)), path)
         both_numbers = all(isinstance(one, (int, float)) for one in (a, b))
         self.tell('form' if both_numbers and a == b else 'value', holder, key, 'ours %s %s, Apple %s %s' % (type(a).__name__, self.ours.say(a), type(b).__name__, self.theirs.say(b)), path)
         return None
@@ -207,6 +209,14 @@ class Compare:
         theirs, their_rest, their_order = read(self.theirs, their_values)
         if [one for one in rest] != [one for one in their_rest]:
             self.tell('form', name, '', 'ours %r, Apple %r' % (rest, their_rest), path)
+        outside = [[key for key in some if key.startswith("'UpstreamPlaceholder-")] for some in (ours, theirs)]
+        if len(outside[0]) == len(outside[1]) and outside[0]:
+            # The numbers are given by each compiler as it likes: what they lead to is found by what it is.
+            first, left = dict(ours), list(outside[0])
+            for key in outside[1]:
+                best = max(left, key=lambda one: (self.alike(first[one], theirs[key]), one == key))
+                left.remove(best)
+                ours[key] = first[best]
         for key, value in theirs.items():
             if key not in ours:
                 self.tell('missing', name, key, 'Apple %s' % self.theirs.say(value), path)

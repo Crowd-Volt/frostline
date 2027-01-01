@@ -9,17 +9,17 @@
 |                        | settings | as Xcode | another value | left out, told | no effect, not told |
 |------------------------|---------:|---------:|--------------:|---------------:|--------------------:|
 | Size classes           |       36 |       12 |             0 |             24 |                   0 |
-| Gestures               |       29 |       19 |             3 |              2 |                   5 |
+| Gestures               |       29 |       29 |             0 |              0 |                   0 |
 | Bars and their buttons |      148 |      141 |             0 |              0 |                   7 |
-| Tables and collections |      138 |      129 |             2 |              1 |                   6 |
-| Screens and segues     |       73 |       62 |             3 |              7 |                   1 |
+| Tables and collections |      138 |      131 |             1 |              1 |                   5 |
+| Screens and segues     |       73 |       71 |             0 |              2 |                   0 |
 | Menus                  |       15 |       15 |             0 |              0 |                   0 |
 | Texts and fonts        |       60 |       44 |             5 |              7 |                   4 |
 | Colours and pictures   |       50 |       38 |             7 |              4 |                   1 |
 | Places and constraints |       45 |       32 |             5 |              1 |                   7 |
 | Controls               |      348 |      300 |             9 |             25 |                  14 |
-| Other views and things |      239 |      197 |             6 |             23 |                  13 |
-| **All**                |     1181 |      989 |            40 |             94 |                  58 |
+| Other views and things |      239 |      198 |             6 |             23 |                  12 |
+| **All**                |     1181 |     1011 |            33 |             87 |                  50 |
 
 - **as Xcode**: the setting brings our file nearer to the one of Xcode.
 - **another value**: it is written, with a value that Xcode does not have.
@@ -32,9 +32,9 @@ Settings that are in none of these pages are not counted.
 
 |                                                  | outputs |
 |--------------------------------------------------|--------:|
-| every value as in Xcode                          |      17 |
-| everything there, a value or an order is another |      31 |
-| something of Xcode is missing                    |      97 |
+| every value as in Xcode                          |      23 |
+| everything there, a value or an order is another |      35 |
+| something of Xcode is missing                    |      87 |
 | refused                                          |       0 |
 
 The pages are a hard test, not a picture of usual apps. Nothing here says how a page looks on a phone.
@@ -54,18 +54,12 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `mtkView`: `clearStencil`
 - `mutableString`: `base64-UTF8`
 - `outlet`: `property`
-- `pongPressGestureRecognizer`: `minimumPressDuration`
 - `preferredSymbolConfiguration`: `pointSize`
 - `progressView`: `verticalHuggingPriority`
 - `refreshControl`: `tintColor`
-- `segue`: `popoverArrowDirection`, `animates`
-- `splitViewController`: `preferredDisplayMode`
 - `state`: `titleColor`
 - `string`: `base64-UTF8`
-- `swipeGestureRecognizer`: `direction`
 - `tableView`: `backgroundColor`
-- `tableViewController`: `clearsSelectionOnViewWillAppear`
-- `tapGestureRecognizer`: `numberOfTapsRequired`
 - `userDefinedRuntimeAttribute`: `value`
 - `view`: `contentStretch`, `layoutMargins`
 - `webView`: `dataDetectorTypes`
@@ -81,11 +75,10 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `button`: `translatesAutoresizingMaskIntoConstraints`
 - `buttonConfiguration`: `attributedSubtitle`, `attributedTitle`
 - `collectionReusableView`: `autoresizingMask`
-- `collectionView`: `dataMode`, `translatesAutoresizingMaskIntoConstraints`
+- `collectionView`: `translatesAutoresizingMaskIntoConstraints`
 - `collectionViewCell`: `autoresizingMask`
 - `control`: `toolTip`
 - `datePicker`: `contentHorizontalAlignment`
-- `eventButtonMask`: `primary`, `secondary`
 - `fontDescription`: `family`
 - `frame`: `height`, `maxX`, `maxY`, `minX`, `minY`, `width`
 - `glkView`: `autoresizingMask`
@@ -93,15 +86,12 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `mtkView`: `autoresizingMask`
 - `navigationBar`: `translatesAutoresizingMaskIntoConstraints`
 - `navigationBarAppearance`: `buttonAppearance`
-- `nil`: `name`
 - `paragraphStyle`: `tighteningFactorForTruncation`
 - `preferredSymbolConfiguration`: `configurationType`
-- `pressTypeMask`: `playPause`, `select`, `upArrow`
 - `refreshControl`: `contentHorizontalAlignment`, `contentVerticalAlignment`
 - `sceneKitView`: `autoresizingMask`
 - `searchBar`: `searchResultsButtonSelected`, `selectedScopeButtonIndex`
 - `segmentedControl`: `alpha`, `segmentControlStyle`
-- `segue`: `customModule`
 - `skView`: `autoresizingMask`
 - `slider`: `contentHorizontalAlignment`, `contentVerticalAlignment`
 - `switch`: `toolTip`
@@ -129,7 +119,6 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `font`: `metaFont`
 - `fontDescription`: `weight`
 - `hybridMapConfiguration`: `showsTraffic`
-- `imagePickerController`: `allowsImageEditing`
 - `imageReference`: `variableValue`
 - `imageView`: `heightClass=compact`, `image`
 - `label`: `backgroundColor`, `displayGamut=P3-userInterfaceIdiom=mac`, `displayGamut=P3`, `displayGamut=sRGB`, `heightClass=compact-userInterfaceStyle=dark`, `heightClass=regular-widthClass=regular-userInterfaceIdiom=mac`, `heightClass=regular-widthClass=regular`, `userInterfaceIdiom=mac`, `userInterfaceStyle=dark`, `userInterfaceStyle=light`, `widthClass=regular-userInterfaceIdiom=mac`
@@ -145,12 +134,10 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `segue`: `inheritsFrom`
 - `skView`: `allowsTransparency`, `asynchronous`, `ignoresSiblingOrder`, `paused`, `preferredFramesPerSecond`, `sceneName`, `shouldCullNonVisibleNodes`
 - `slider`: `heightClass=compact`
-- `splitViewController`: `maximumSupplementaryColumnWidth`, `minimumSupplementaryColumnWidth`, `preferredSupplementaryColumnWidthFraction`, `primaryEdge`
 - `stackView`: `widthClass=regular-heightClass=regular`
 - `standardMapConfiguration`: `emphasisStyle`, `showsTraffic`
 - `switch`: `heightClass=compact`, `on`, `showsMenuAsPrimaryAction`
 - `tableView`: `heightClass=compact`
-- `tapGestureRecognizer`: `allowedPressTypes`, `buttonMaskRequired`
 - `textView`: `textColor`, `layoutManager`, `text`
 - `variation`: `color`, `currentPageIndicatorTintColor`, `directionalLayoutMargins`, `layoutMargins`, `maximumTrackTintColor`, `minimumTrackTintColor`, `onTintColor`, `pageIndicatorTintColor`, `progressTintColor`, `sectionIndexColor`, `selectedColor`, `selectedSegmentTintColor`, `separatorColor`, `shadowColor`, `thumbTintColor`, `trackTintColor`, `baselineRelativeArrangement`, `catalog`, `highlightedImage`, `insetsLayoutMarginsFromSafeArea`, `layoutMarginsFollowReadableWidth`, `preservesSuperviewLayoutMargins`, `spacing`, `spacingType`
 - `view`: `frameInset`, `heightClass=compact`, `userInterfaceIdiom=mac`, `userInterfaceStyle=dark`, `widthClass=compact`, `contentMode`
