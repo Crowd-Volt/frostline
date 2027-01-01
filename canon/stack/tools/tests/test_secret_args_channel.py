@@ -5,6 +5,8 @@ __mldr_secret_argv, and mldr points the guest argv at them (Darling series D320)
 Run: python3 -m unittest canon/stack/tools/tests/test_secret_args_channel.py"""
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import stat
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from _scratch import scratch_dir
 from test_runner_park_state import runner
@@ -578,6 +581,64 @@ class ChildSecretFilesAfterAKill(unittest.TestCase):
             },
         )
         self.tree.cleanup(self.state, ctl, self.prefix)  # again: fine
+
+    def ended_launches(self) -> dict[str, tuple[Path, Path]]:
+        """three launches: one ended, one whose unit is alive, one that was made just now -> their two files"""
+        made = {}
+        for n, name in enumerate(("ended", "alive", "new")):
+            ctl = self.state / f"controller-runs/app-h85-I-20270101T00000{n}Z-0a1b2c"
+            run = f"20270101T00000{n}Z-0a1b"
+            (ctl / "tmp").mkdir(parents=True)
+            (self.state / "control" / run).mkdir(parents=True)
+            plan = {"argv": ["run.py", "--run-name", run]}
+            (ctl / "launch.json").write_text(json.dumps(plan))
+            files = (
+                ctl / "tmp/child-env.json",
+                self.state / f"control/{run}/launch.json",
+            )
+            for file in files:
+                file.write_text("hunter2")
+            if name != "new":
+                os.utime(ctl, (1, 1))
+            made[name] = files
+        return made
+
+    def units(self, script: str) -> None:
+        """a systemctl of the test's own, first on PATH"""
+        tool = self.root / "bin/systemctl"
+        tool.parent.mkdir()
+        tool.write_text("#!/bin/sh\n" + script)
+        tool.chmod(0o755)
+        path = f"{tool.parent}:{os.environ['PATH']}"
+        self.enterContext(mock.patch.dict(os.environ, PATH=path))
+
+    def test_after_an_update_only_ended_launches_are_cleaned(self) -> None:
+        import frostline_unit
+
+        made = self.ended_launches()
+        unit = "ios-linux-app-h85-I-20270101T000001Z-0a1b2c.service"
+        self.units(f'echo "{unit} loaded active running x"\n')
+        outside = self.root / "outside/tmp"
+        outside.mkdir(parents=True)
+        (outside / "child-env.json").write_text("keep")
+        link = self.state / "controller-runs/app-h85-I-20270101T000009Z-0a1b2c"
+        os.symlink(outside.parent, link)
+        self.assertEqual(frostline_unit.cleanup_ended(self.state), 1)
+        left = {name: [f.exists() for f in files] for name, files in made.items()}
+        self.assertEqual(
+            left, {"ended": [False, False], "alive": [True, True], "new": [True, True]}
+        )
+        self.assertEqual((outside / "child-env.json").read_text(), "keep")
+        self.assertEqual(frostline_unit.cleanup_ended(self.state), 0)
+
+    def test_nothing_goes_when_the_units_cannot_be_read(self) -> None:
+        import frostline_unit
+
+        made = self.ended_launches()
+        self.units("exit 1\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(frostline_unit.main(["ended", str(self.state)]), 1)
+        self.assertTrue(all(f.exists() for files in made.values() for f in files))
 
     def test_cleanup_takes_no_other_folder_for_a_run(self) -> None:
         ctl, outside = self.root / "ctl", self.root / "outside"
