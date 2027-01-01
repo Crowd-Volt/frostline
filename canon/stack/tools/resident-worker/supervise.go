@@ -553,7 +553,7 @@ func (s *supervisor) unitOOM() bool {
 }
 
 // unitEnded: the launch unit's stop record is there (it stopped for any reason). Python's frostline_runs.unit_ended ends a
-// ready session before its bound on it, so the device does not list as ready with nothing left to serve.
+// session that is ready or relaunches before its bound on it, so the device does not list as ready with nothing left to serve.
 func (s *supervisor) unitEnded() bool {
 	return s.unitRecord != "" && recordExists(s.unitRecord)
 }

@@ -164,8 +164,13 @@ def listing(group: Path | None) -> list[str]:
     return [f"owned {pid} {' '.join(_argv(pid))[:160]}" for pid in pids(group)][:40]
 
 
+LOOK_AGAIN_S = 0.25
+
+
 def wait_empty(group: Path, timeout: float) -> bool:
-    """Until the kernel says the cgroup holds no process: `cgroup.events` raises POLLPRI when `populated` changes."""
+    """Until the kernel says the cgroup holds no process: `cgroup.events` raises POLLPRI when `populated` changes. The event is late
+    when another came just before it, and lost when systemd removes the cgroup meanwhile: then the file is read again all the same
+    (MEASURED 2027-01-01: 5 of 450 downs waited out their 60 s for a unit that had gone at once)."""
     try:
         fd = os.open(group / "cgroup.events", os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
@@ -183,7 +188,7 @@ def wait_empty(group: Path, timeout: float) -> bool:
             left = end - time.monotonic()
             if left <= 0:
                 return False
-            watch.poll(left * 1000)
+            watch.poll(min(left, LOOK_AGAIN_S) * 1000)
     finally:
         os.close(fd)
 

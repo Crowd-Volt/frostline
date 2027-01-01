@@ -176,14 +176,18 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 			// The flows are over by now: Run waits for every device before it returns.
 			downCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 			defer cancel()
+			var downs sync.WaitGroup // all at once: one that hangs takes nothing from the others' time
 			for i, d := range started {
 				if i < len(s.Ups) && s.Ups[i].Held { // never started: there is nothing to take down
 					continue
 				}
-				if code, last := env.Call(downCtx, d, []string{"down"}, nil); code != 0 && slices.Contains(devices, d) {
-					env.Say(fmt.Sprintf("down %s: exit %d %s", d, code, message(last)))
-				}
+				downs.Go(func() {
+					if code, last := env.Call(downCtx, d, []string{"down"}, nil); code != 0 && slices.Contains(devices, d) {
+						env.Say(fmt.Sprintf("down %s: exit %d %s", d, code, message(last)))
+					}
+				})
 			}
+			downs.Wait()
 		}()
 		// Every up starts at once (the core starts devices in parallel), and each device joins as its own up ends. Only this
 		// goroutine touches started, devices and s.Ups.

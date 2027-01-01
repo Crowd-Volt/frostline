@@ -468,6 +468,13 @@ def server_death_line(d):
                                            ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
 
 
+def phone_over(s: dict) -> str | None:
+    """why no app can start any more in the launch of session S: its darlingserver died, or its unit stopped. None while one can"""
+    if death := server_death(s.get('app_run')):
+        return "the phone's server died: " + server_death_line(death)
+    return ENDED_REASON if (rec := unit_record(s)) and os.path.lexists(rec) else None
+
+
 def phone_died(s: dict, app_run: object) -> tuple[str, str] | None:
     """(kind, why) when the app is gone because its whole phone is: its darlingserver died, or the kernel ended the unit for memory.
     None while only the app has ended."""
@@ -1319,10 +1326,13 @@ ENDED_REASON = 'the launch ended before its bound: its unit stopped (run show sa
 
 def unit_ended(s: dict, update: Callable[..., None]) -> bool:
     """the launch unit stopped (ExecStopPost wrote its record) while the session is ready, before its bound: run.sh would wait
-    on the bound with nothing to serve and the device would list as ready. True, with ENDED_REASON, ends the session now."""
-    if s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf')) or not ((rec := unit_record(s)) and os.path.lexists(rec)):
+    on the bound with nothing to serve and the device would list as ready. True, with ENDED_REASON, ends the session now.
+    A relaunch changes nothing of that: it starts the app again inside the same unit, so none comes once the unit stopped (a phone
+    whose server died in the middle of one stayed `relaunching`, and `down` waited 200 s for a monitor that nobody had told)."""
+    if s.get('state') not in ('ready', 'relaunching') or time.time() >= (s.get('bound_end') or float('inf')) or not ((rec := unit_record(s)) and os.path.lexists(rec)):
         return False
-    if not s.get('app_exit'):   # a recorded app exit keeps _supervise_end's own reason, 'app exited'
+    # a recorded app exit, a dead server or a relaunch that brought no app keeps _supervise_end's own reason (end_reason)
+    if s['state'] == 'ready' and not s.get('app_exit') and not server_death(s.get('app_run')):
         update(reason=ENDED_REASON)
     return True
 

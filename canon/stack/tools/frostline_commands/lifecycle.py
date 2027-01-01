@@ -748,6 +748,12 @@ ABANDONED_NEXT = ERR.Step("relaunch", hint="or take the device down if you start
 EXIT_RECEIPT_S = (
     1.0  # the launcher writes how the app ended right after its process is gone
 )
+PHONE_OVER_S = 0.5  # how often a relaunch looks whether its phone is still there
+PHONE_OVER_NEXT = ERR.Step(
+    "run",
+    "show",
+    hint="what died and its last lines. Then start the app again with up, once the device is down",
+)
 
 
 def _settled_fail(
@@ -982,6 +988,29 @@ def _relaunch(
                 fields=(app_only.SESSION_FIELD,),
             )
 
+    looked = t0
+
+    def still_there() -> None:
+        """fail at once when no new app can come any more, for the phone's server died or its launch ended: the supervisor
+        lives on for a while, and the waits below would all run out (MEASURED: 40 s, then `timeout`). Looked up twice a second"""
+        nonlocal looked
+        if 0 <= host.time.time() - looked < PHONE_OVER_S:
+            return
+        looked = host.time.time()
+        if over := FRU.phone_over(s):
+            out["next"] = PHONE_OVER_NEXT
+            fail("gone", f"{over}, during the relaunch")
+
+    def new_app(but: int | None, within: float) -> int | None:
+        """the pid of an app other than BUT, waited for while the phone is there"""
+        until = host.time.time() + within
+        while True:
+            still_there()
+            left = until - host.time.time()
+            pid = host._new_app(s, but, min(PHONE_OVER_S, left))
+            if pid is not None or left <= PHONE_OVER_S:
+                return pid
+
     archive = fr.parent / (f"frames.g{int(gen):d}")
     deadline = _until(end, t0 + 40)
     while host.time.time() < deadline:
@@ -1002,6 +1031,7 @@ def _relaunch(
                 break
         if not host.supervisor_alive(s):
             fail("gone", "the session ended during the relaunch")
+        still_there()
         host.time.sleep(0.01 if alone else 0.05)
     else:
         fail(
@@ -1022,11 +1052,12 @@ def _relaunch(
     while host.time.time() < deadline and new is None:
         if "displayhost" not in phase and (fr / "provider-stage-pid.txt").exists():
             phase["displayhost"] = round(host.time.time() - t0, 2)
+        still_there()
         new = host._new_app(s, old, 0.1)
     device_restarted()
     if new is None:
         # the runner starts a relaunched generation that dies early once more (P70 auto-retry): a further frames switch
-        new = host._new_app(s, old, _left(host, end, 90))
+        new = new_app(old, _left(host, end, 90))
         phase["auto_retry"] = host._generation(fr) > gen + 1
         if new is None:
             fail(
@@ -1067,6 +1098,7 @@ def _relaunch(
                 break
         else:
             watch.poll()
+        still_there()
         if device_restarted() or not host.app_pid(s):
             ended = _ended_at_start(host, s, new, _left(host, end, EXIT_RECEIPT_S))
             before, out["app_exit"] = out.get("app_exit"), ended["app_exit"]
@@ -1077,9 +1109,7 @@ def _relaunch(
             if alone and not _restarted(host, fr, gen, _left(host, end, 2)):
                 out["next"] = ended["next"]
                 fail("gone", ended["what"])
-            nxt = host._new_app(
-                s, new, _left(host, end, 90)
-            )  # P70 auto-retry of an early death
+            nxt = new_app(new, _left(host, end, 90))  # P70 auto-retry of an early death
             device_restarted()
             if nxt is None:
                 out["next"] = ended["next"]

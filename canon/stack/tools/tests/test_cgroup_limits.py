@@ -418,6 +418,19 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         self.assertTrue(FRU.unit_ended(ready, update))
         update.assert_called_once_with(reason=FRU.ENDED_REASON)
 
+    def test_a_stopped_unit_ends_a_session_in_the_middle_of_a_relaunch(self) -> None:
+        """a relaunch starts the app again inside the same unit: none comes once it stopped, and `down` waited for run.sh, which
+        waited for a monitor that nobody had told to end"""
+        update, midway = mock.Mock(), dict(self.session, state='relaunching', bound_end=time.time() + 300)
+        self.assertFalse(FRU.unit_ended(midway, update))   # the unit runs
+        self.stop_record('success', oom_kill=0)
+        self.assertFalse(FRU.unit_ended(dict(midway, bound_end=time.time() - 1), update))
+        self.assertTrue(FRU.unit_ended(midway, update))
+        update.assert_not_called()   # end_reason says it: the server died, or the relaunch brought no app up
+        with mock.patch.object(FRU, 'server_death', return_value={'pid': 5}):
+            self.assertTrue(FRU.unit_ended(dict(midway, state='ready'), update))
+        update.assert_not_called()   # nor is a dead server called a launch that ended
+
     def test_both_loops_and_the_parked_return_end_on_a_stopped_unit(self) -> None:
         checks = [ast.unparse(n.test) for n in ast.walk(self._core_fn('_supervise_tail')) if isinstance(n, ast.If)
                   and 'FRU.unit_oom' in ast.unparse(n.test)]
@@ -594,6 +607,9 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         ready = dict(self.session, runsh_pid=455, bound_end=time.time() + 300)
         self.assertEqual(self._resume('unit-ended', ready), (
             [{'reason': FRU.ENDED_REASON}, {'state': 'stopping'}], ['stop_run', ('end', FRU.ENDED_REASON, 'stopping')]))
+        # in the middle of a relaunch: the monitor is told to end as well
+        self.assertEqual(self._resume('unit-ended', dict(self.session, state='relaunching', runsh_pid=455, bound_end=time.time() + 300)),
+                         ([{'state': 'stopping'}], ['stop_run', ('end', None, 'stopping')]))
         # past its bound (run.sh is stopping the unit itself): no stop, no reason, one end that waits for run.sh
         self.assertEqual(self._resume('unit-ended', dict(self.session, runsh_pid=455, bound_end=time.time() - 1)),
                          ([], [('end', None, 'ready')]))
@@ -1096,6 +1112,7 @@ class LaunchExecStopPost(unittest.TestCase):
             self.assertNotIn('sudo', ' '.join(cmd).replace('--property', ''))
             self.assertIn('--property=NoNewPrivileges=yes', cmd)   # every process of the unit: the core's admission relies on it
             self.assertIn('--property=OOMPolicy=kill', cmd)   # DESIGN-team-mem: one memory kill ends the whole device, not one of its processes
+            self.assertIn('--property=KillMode=mixed', cmd)   # nothing that ignores a SIGTERM holds the unit for 90 s once its runner has ended
             self.assertFalse([a for a in cmd if a.startswith(('--property=WorkingDirectory=', '--property=StandardOutput='))])   # the supervisor makes them inside the namespace
             self.assertEqual(cmd[cmd.index(launcher):cmd.index(launcher) + 2], [launcher, 'supervise'])
             tree = cmd.index(launcher, cmd.index(launcher) + 1)
