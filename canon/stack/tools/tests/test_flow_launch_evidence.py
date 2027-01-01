@@ -116,9 +116,28 @@ class LaunchEvidence(unittest.TestCase):
             try:
                 result = dict(F.cmd_flow(args))
             except F.Fail as failure:
-                result = dict(failure.extra, message=failure.message)
+                result = dict(failure.extra, message=failure.message, kind=failure.kind)
         result["report_file"] = json.loads((self.out / "report.json").read_text())
         return result
+
+    def test_a_phone_whose_server_died_is_no_failed_flow(self) -> None:
+        """a suite runs a flow again unless it ended at a step (11) or was refused (2): this one counted as FAILED"""
+        died = {"pid": 5, "exit_signal": "SIGABRT", "generation": 7}
+        for death, kind, code in (
+            (died, "gone", 6),
+            (dict(died, teardown=True), "flow-failed", 11),
+        ):
+            with self.subTest(kind=kind):
+                (self.app_run / "result.json").write_text(
+                    json.dumps({"server_death": death})
+                )
+                result = self.run_flow()
+                self.assertEqual((result["kind"], F.EXIT[result["kind"]]), (kind, code))
+                self.assertEqual("server_died" in result["report_file"], kind == "gone")
+                self.assertEqual(
+                    "the phone's server died" in result["message"], kind == "gone"
+                )
+                self.assertEqual(result["report_file"]["steps"][-1]["status"], "failed")
 
     def test_the_app_died_by_a_signal(self) -> None:
         pid = dead_pid()

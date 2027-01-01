@@ -33,6 +33,19 @@ class ColdLaunch(unittest.TestCase):
                 self.assertEqual(UP_SPEC.bind(up.call_args.args[0]), expected)
                 self.assertEqual(state['session']['id'], 'new')
 
+    def test_a_phone_on_its_way_down_is_waited_for(self) -> None:
+        """a flow right after the phone's server died: an `up` is refused as busy until the supervisor has cleared up, and the phone's
+        next flows failed on it one after the other"""
+        import frostline_runs as FRU
+        for state, death in (('stopping', None), ('relaunching', {'pid': 5})):
+            going, gone = {'id': 'old', 'state': state}, {'id': 'old', 'state': 'ended'}
+            with self.subTest(state=state), patch.object(F, 'read_session', side_effect=[going, going, gone, gone, gone]), \
+                 patch.object(F, 'supervisor_alive', return_value=True), patch.object(FRU, 'server_death', return_value=death), \
+                 patch.object(up_effects, 'execute', return_value={'ok': True, 'session': 'new'}) as up, \
+                 patch.object(F, 'live_session', return_value={'id': 'new'}):
+                self.launch({})
+                up.assert_called_once()
+
     def test_a_code_mode_run_never_cold_launches(self):
         """goru review finding 5: a recipe forwarded by a run must not start a session that outlives the run."""
         with patch.object(F, 'IN_RUN', True), patch.object(F, 'read_session', return_value=None), \

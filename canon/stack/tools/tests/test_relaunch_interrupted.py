@@ -242,6 +242,29 @@ class RelaunchInterrupted(RelaunchCase):
                 )
                 self.assertTrue(list((self.d / "control").glob("*.withdrawn")))
 
+    def test_a_relaunch_on_a_phone_whose_server_died_ends_at_once(self) -> None:
+        """it polled on for 40 s and said `timeout`: the supervisor lives on while it clears up, and no new app can come"""
+        for taken in (False, True):
+            with self.subTest(taken=taken):
+                self.setUp()
+                (self.d / "app-pid").write_text(str(os.getpid()))
+                child = self.start()
+                self.wait_for(child, lambda: self.request() is not None, "no request")
+                if taken:
+                    self.take(child)
+                died = {"pid": 5, "exit_signal": "SIGABRT", "generation": 7}
+                result = self.d / "app" / "result.json"
+                result.with_suffix(".new").write_text(
+                    json.dumps({"server_death": died})
+                )
+                result.with_suffix(".new").rename(result)
+                said = json.loads(child.communicate(timeout=10)[0])
+                self.assertEqual(said["error"], "gone")
+                self.assertIn(
+                    "the phone's server died: darlingserver died (SIGABRT) into generation 7",
+                    said["message"],
+                )
+
     def test_p4_a_taken_request_with_no_new_app_is_reported_abandoned(self) -> None:
         (self.d / "app-pid").write_text(str(os.getpid()))  # a process that runs
         child = self.start()

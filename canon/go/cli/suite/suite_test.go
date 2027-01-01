@@ -256,6 +256,7 @@ func TestRunSpreadsFlowsOverDevicesAndWritesOneJUnit(t *testing.T) {
 		}
 	}
 	slices.Sort(ups)
+	slices.Sort(downs)
 	if len(ups) != 3 || ups[0] != "suite-1" || ups[2] != "suite-2" || !slices.Equal(downs, []string{"suite-1", "suite-2"}) {
 		t.Errorf("ups %v downs %v", ups, downs)
 	}
@@ -464,6 +465,29 @@ func TestTheLastDeviceIsNeverQuarantined(t *testing.T) {
 	code, s := runSuite(t, b, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 1})
 	if code != 1 || s.Totals["infra"] != 3 || b.flowCalls()["suite-1"] != 6 {
 		t.Fatalf("exit %d totals %v flow calls %v", code, s.Totals, b.flowCalls())
+	}
+}
+
+// A down that hangs kept every device after it up, and the suite's answer waited for it alone.
+func TestADownThatHangsHoldsNoOtherDeviceUp(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}}
+	other := make(chan struct{})
+	call := func(ctx context.Context, device string, args []string, progress io.Writer) (int, []byte) {
+		if args[0] == "down" && device == "suite-1" {
+			select {
+			case <-other:
+			case <-time.After(5 * time.Second):
+				t.Error("suite-2 was not taken down while the down of suite-1 ran")
+			}
+		}
+		if args[0] == "down" && device == "suite-2" {
+			close(other)
+		}
+		return b.call(ctx, device, args, progress)
+	}
+	code, s := runCall(t.Context(), t, &suite.Options{Dir: flatTree(t, 4), App: "X", Output: filepath.Join(t.TempDir(), "out"), Devices: 2}, call)
+	if code != 0 || s.Totals["passed"] != 4 {
+		t.Errorf("exit %d totals %v", code, s.Totals)
 	}
 }
 

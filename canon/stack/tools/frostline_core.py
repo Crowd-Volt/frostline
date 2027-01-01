@@ -13162,6 +13162,19 @@ def flow_app_end(s: dict, error: str) -> str:
 
 
 LAUNCH_LOGS = {'native': ('app_run', 'stderr.log'), 'stdout': ('app_run', 'stdout.log'), 'js': ('frames', 'frostline-js-console.log')}
+def _session_once_down(wait_s: float = 120.0) -> dict[str, Any] | None:
+    """This device's record, after its phone is down when it is on its way there: a `down` runs, or its server died and the supervisor is
+    clearing up. Until then an `up` is refused as busy, and a relaunch has nothing to start the app in."""
+    import frostline_runs as FRU
+    until = time.monotonic() + wait_s
+    while True:
+        s = read_session()
+        if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s) or time.monotonic() >= until or \
+                s.get('state') != 'stopping' and not FRU.server_death(s.get('app_run')):
+            return s
+        time.sleep(0.2)
+
+
 def flow_launch_evidence(s: dict, mark: dict, failed: dict, secrets: list) -> dict[str, Any] | None:
     """p-launch-log (CI 12-08..10: launch.yaml 1.2 failed after a relaunch, no observer answer or a splash, nothing said why): a step started within 180 s of the
     last launchApp, or failing with the app gone or its observer idle, keeps whether the app lives (or how it ended), the observer's state and, scrubbed, the last 200 lines
@@ -14066,7 +14079,7 @@ def _flow_step(s, st, out_dir, state):
     if cmd == 'launchApp':
         was_background = state.pop('background', False)   # a cold launch or a relaunch is in the foreground
         first_start = _first_start(state)
-        cur = read_session()
+        cur = _session_once_down()
         if not cur or cur.get('state') in ('ended', 'failed') or _free_standby(cur) or not supervisor_alive(cur):   # a free standby: nobody's
             if IN_RUN:
                 raise StepFailed('launchApp: a code-mode run does not start a session that would outlive it; '
@@ -15079,8 +15092,10 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if out_dir is None:   # the flow ended before it had a session (launchApp failed)
         out_dir = Path(a.output) if a.output else STATE / 'flows' / ('%s-%s' % (name, time.strftime('%H%M%S', time.gmtime())))
         out_dir.mkdir(parents=True, exist_ok=True)
-    failure = {}
+    failure, died = {}, None
     if failed:
+        import frostline_runs as FRU
+        died = FRU.server_death((read_session() or {}).get('app_run'))   # the phone ended under the flow: its steps say nothing of the app
         failed['error'] = flow_app_end(read_session() or {}, str(failed.get('error', '')))
         if indicators := forward_failure_indicators((read_session() or {}).get('id')):
             failed['error'] += ' (' + ', '.join(indicators) + ')'
@@ -15089,6 +15104,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
         # open: in --output when given, else the file the caller named (--failure-as: the core hands it over)
         s1 = None
         try:
+            if died:   # nothing answers any more
+                raise Fail('gone', FRU.server_death_line(died))
             s1 = live_session(need_ready=False)
             raw = _failure_frame(s1, runner.state, failure)
             if raw:
@@ -15123,6 +15140,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
               'passed': sum(r.get('status') == 'passed' for r in rows), 'warned': sum(r.get('status') == 'warned' for r in rows),
               'failed': 1 if failed else 0, 'skipped': sum(r.get('status') == 'skipped' for r in rows),
               'retried': sum(r.get('status') == 'retried' for r in rows), 'output': str(out_dir), 'steps': rows, **failure}
+    if died:
+        report['server_died'] = FRU.server_death_line(died)
     left = flow_left_up()   # DOGFOOD-2 N6: the device a flow started stays up; say so
     if left:
         report['device'] = left
@@ -15141,6 +15160,12 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
         failed.pop('hint', None)
         failed.pop('or', None)
         failed.update(ERR.flow_no_app_next(a.file, getattr(a, 'app', None), header.get('appId')).said(DEVICE))
+    if failed and died:   # no `flow-failed`: a suite then runs the flow once more, as after any other end of the phone
+        raise Fail('gone', "the phone's server died while the flow ran (%s), at step %s (%s)%s" % (
+                       report['server_died'], failed['n'], failed['cmd'], '' if report['server_died'] in failed['error'] else ': ' + failed['error']),
+                   failure={'step': failed['n'], 'cmd': failed['cmd'], 'error': failed['error']},
+                   **{k: v for k, v in report.items() if k != 'ok'},
+                   next=ERR.Step('run', 'show', hint='what died and its last lines. This is no result of the flow: run it again, and --app starts the phone again'))
     if failed:
         raise Fail('flow-failed', 'step %s (%s) failed: %s%s' % (failed['n'], failed['cmd'], failed['error'], flow_failure_tail(report, failed['error'])),
                    failure={'step': failed['n'], 'cmd': failed['cmd'], 'error': failed['error'], 'screenshot': failed.get('screenshot')},
