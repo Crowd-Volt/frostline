@@ -296,14 +296,14 @@ class Scheme:
         """Whether a target that is linked and not named as a dependency is built first ("Find Implicit Dependencies"). A new scheme has it on."""
         return self.build.get('buildImplicitDependencies') != 'NO'
 
-    def actions(self, phase):
-        """The actions before (PHASE 'Pre') or after ('Post') a build"""
-        return self.build.findall('%sActions/ExecutionAction' % phase)
+    def actions(self, phase, archive=False):
+        """The actions before (PHASE 'Pre') or after ('Post') a build, or before and after what was built becomes an ARCHIVE"""
+        return self.xml.findall('ArchiveAction/%sActions/ExecutionAction' % phase) if archive else self.build.findall('%sActions/ExecutionAction' % phase)
 
-    def run_actions(self, phase, settings, env, folder, built=True, action='build'):
-        """Run the actions of PHASE for ACTION, build or clean, and say whether all went well. SETTINGS(project, identity, name) gives the build settings of a target, ENV is the environment for all, FOLDER takes the scripts. BUILT:
+    def run_actions(self, phase, settings, env, folder, built=True, action='build', archive=False):
+        """Run the actions of PHASE for ACTION, build, install or clean, and say whether all went well. ARCHIVE: those of the page Archive. SETTINGS(project, identity, name) gives the build settings of a target, ENV is the environment for all, FOLDER takes the scripts. BUILT:
         whether the build came out well; after one that did not the scripts run only when the scheme says so."""
-        found = self.actions(phase)
+        found, own = self.actions(phase, archive), 'archive-' * archive
         if found and 'xcshareddata' not in self.file.parts:
             say('warning: the scheme %s is one person\'s own and not shared, so its scripts for the build do not run' % self.name)
             return True
@@ -324,14 +324,15 @@ class Scheme:
                 asked = self.reference(provider)
                 more = settings(asked['project'], asked['identity'], asked['name'])
                 more = more and {**more, 'ACTION': action}
-            why = self.run_script(content, {**env, **more, 'SCHEME_NAME': self.name, 'WORKSPACE_PATH': whole, 'PATH': env['PATH']}, Path(folder, '%s-%d.sh' % (phase.lower(), number)))
+            why = self.run_script(content, {**env, **more, 'SCHEME_NAME': self.name, 'WORKSPACE_PATH': whole, 'PATH': env['PATH']}, Path(folder, '%s%s-%d.sh' % (own, phase.lower(), number)),
+                                  '. The archive is made all the same, as with Xcode' if archive else ', so the whole has failed, as with Xcode')
             if why:                                             # in the engine's form, which can hold more than one line
-                say(json.dumps({'kind': 'error', 'message': '%s %s' % (what, why)}))
+                say(json.dumps({'kind': 'warning' if archive else 'error', 'message': '%s %s' % (what, why)}))
                 well = False
         return well
 
-    def run_script(self, content, env, file):
-        """What went wrong with the script of CONTENT, or None"""
+    def run_script(self, content, env, file, then):
+        """What went wrong with the script of CONTENT and what comes of it, THEN; or None"""
         import scripts
         shell = shlex.split(content.get('shellToInvoke') or '/bin/sh')
         text = content.get('scriptText', '')
@@ -350,6 +351,6 @@ class Scheme:
         said = log.read_text(errors='replace')
         say(said.rstrip('\n')) if said.strip() else None
         if done.returncode:
-            return 'ended with status %d, so the whole has failed, as with Xcode%s' % (done.returncode, ''.join('\n  ' + line[:600] for line in [one for one in said.splitlines() if one.strip()][-8:]))
+            return 'ended with status %d%s%s' % (done.returncode, then, ''.join('\n  ' + line[:600] for line in [one for one in said.splitlines() if one.strip()][-8:]))
         return None
 

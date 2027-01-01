@@ -29,12 +29,24 @@ class Iphone(flb.Project):
         if self.kind == 'flutter':
             raise Fail("a Flutter app for a real iPhone cannot be made here: Flutter's compiler for it runs on a Mac alone. `flb build` makes the one for the simulator")
         self.work = self.work.with_name(self.work.name + '-iphone')
-        self.derived = self.work / 'xcode/dd'
+        self.derived, self.archive = self.derived if vars(options).get('data') else self.work / 'xcode/dd', None
+        if vars(options).get('words') is None and self.kind not in ('package', 'swift'):               # not for a line of xcodebuild, which says itself what it makes
+            self.archive = self.work / 'App.xcarchive'
+            self.words = ['--for', 'Archiving', '--archive', self.archive]
 
     def build(self):
         if self.kind not in ('package', 'swift') and flb.ours('kotlin.phases').Part(self.root, self.options.target, self.base):
             raise Fail('the Kotlin of this app is made for the simulator alone here, so there is no app for a real iPhone. `flb build` makes the one for the simulator')
         return super().build()
+
+    def product(self, work, name):
+        """The app as Xcode would archive it, without the symbols that lie beside it then"""
+        if not self.archive:
+            return super().product(work, name)
+        app = self.archive / 'Products/Applications' / json.loads((work / 'product.json').read_text())['name']
+        if app.suffix != '.app' or not app.is_dir():
+            raise Fail('%s was built, but it is no app that is installed. An app needs SKIP_INSTALL = NO, and INSTALL_PATH = /Applications' % name)
+        return app
 
     def environment(self, info=None):
         return dict(super().environment(info), BKIT_SDK=str(SDK.resolve()))
@@ -69,6 +81,14 @@ def version():
     return json.loads((SDK / 'SDKSettings.json').read_text())['Version']
 
 
+def ready():
+    """Raise when the kit cannot build for an iPhone"""
+    if not SDK.is_dir():
+        raise Fail(WITHOUT % flb.KIT)
+    if not (flb.KIT / 'darwin-resource/iphoneos/CxxStdlib.swiftmodule').exists():
+        raise Fail('the kit %s has an SDK of an iPhone and not all that is made of it. Its setup was stopped. Run toolchain/setup.sh again; it makes only what is missing' % flb.KIT)
+
+
 def archived(path, scheme):
     """The configuration that the SCHEME archives with, None without one"""
     if not scheme:
@@ -98,10 +118,7 @@ def pack(app, out):
 
 def command(options):
     began = time.monotonic()
-    if not SDK.is_dir():
-        raise Fail(WITHOUT % flb.KIT)
-    if not (flb.KIT / 'darwin-resource/iphoneos/CxxStdlib.swiftmodule').exists():
-        raise Fail('the kit %s has an SDK of an iPhone and not all that is made of it. Its setup was stopped. Run toolchain/setup.sh again; it makes only what is missing' % flb.KIT)
+    ready()
     project, app, _ = flb.build(options, Iphone)
     programs = flb.ours('programs')
     for text in programs.wrong(app):
@@ -113,6 +130,8 @@ def command(options):
     pack(app, out)
     for one, claims in programs.claims(app):
         say('%s claims: %s' % (one, ', '.join(claims) or 'nothing'))
+    if project.archive:
+        say('the names for its crash reports (.dSYM): %s' % (project.archive / 'dSYMs'))
     say('built for a real iPhone in %.1f s, %.2f MB. It is signed for nobody: an iPhone takes it only when it is signed again with a certificate and a profile of yours'
         % (time.monotonic() - began, out.stat().st_size / 1e6))
     print(out)

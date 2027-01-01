@@ -1,0 +1,5 @@
+#!/bin/sh
+# chmod for the engine's step SetMode of an archive, which gives it the words of a Mac's: -RH. Linux's has no -H and does the same without it: a link that is named is
+# followed, one on the way is not.
+if [ "$1" = -RH ]; then shift; exec chmod -R "$@"; fi
+exec chmod "$@"
