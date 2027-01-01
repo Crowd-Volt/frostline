@@ -1,0 +1,21 @@
+== UIViewController-bes-vc-001.nib
+UpstreamPlaceholder-1 is UIViewController
+UpstreamPlaceholder-2 is _TtC5Smoke6Helper
+UpstreamPlaceholder-3 is UITapGestureRecognizer
+perform:: UITapGestureRecognizer to UIViewController-nxt-vc-001
+sceneViewController: IBFilesOwner to UIViewController
+storyboard: UIViewController to UIStoryboardPlaceholder
+tap: UIViewController to UITapGestureRecognizer
+viewController: UIViewController-nxt-vc-001 to UIViewController
+== UIViewController-nxt-vc-001.nib
+sceneViewController: IBFilesOwner to UIViewController
+storyboard: UIViewController to UIStoryboardPlaceholder
+== bes-vc-001-view-bes-vw-001.nib
+close:: UIButton to UpstreamPlaceholder-1
+delegate: UpstreamPlaceholder-3 to UIButton
+gestureRecognizers: UIView to UpstreamPlaceholder-3
+help:: UIButton to UpstreamPlaceholder-2
+paste:: UIButton to IBFirstResponder
+view: IBFilesOwner to UIView
+== nxt-vc-001-view-nxt-vw-001.nib
+view: IBFilesOwner to UIView

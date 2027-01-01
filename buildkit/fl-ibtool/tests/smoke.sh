@@ -206,3 +206,9 @@ for text in "UIListContentTextProperties: .*text='Bread'" "UIListContentTextProp
   'UITableView: .*UICellLayoutMarginsFollowReadableWidth=True.*UIUsingCustomLayoutMargins=True'; do
   grep -q "$text" <<< "$said" || fail "a cell with a configuration has no $text (patch 0031)"
 done
+# What stands beside a page: a tap opens the next page and has a button as its delegate; a button asks the First Responder, one an object of the app, one the
+# controller. Beside.txt has what leads to what. The outlet to a view of the other scene is the one thing that cannot be.
+said=$("${ib[@]}" --warnings --compile "$out/Beside.storyboardc" "$files/Beside.storyboard" 2>&1) || fail "Beside.storyboard does not compile: $said"
+[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: the outlet other leads to nxt-vw-001, which is in another scene, so it is nil when the app runs, in the scene bes-vc-001'* ]] ||
+  fail "an outlet to another scene is not told as that: $said (patch 0023)"
+python3 -I "$here/leads.py" "$out/Beside.storyboardc" | diff "$files/Beside.txt" - >&2 || fail "something beside a page leads to another thing than the document says (patch 0023)"
