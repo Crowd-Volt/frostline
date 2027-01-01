@@ -26,8 +26,9 @@ clearance yet (see NOTICE in the source repository).
      Library Exception (its LICENSE.txt is beside the macros); MIT: buildkit/fl-ibtool (parts of SweetPad and changes
      to it, Copyright (c) 2024 Yevenii Hyzyla; parts of Paron, Copyright (c) 2026 Matin Zadeh Dolatabad),
      buildkit/swb/text_names.py (translated from Paron, Copyright (c) 2026 Matin Zadeh Dolatabad),
-     buildkit/macros/Sources/SwiftDataMacros/Checks.swift (after Paron, Copyright (c) 2026 Matin Zadeh Dolatabad) and
-     buildkit/swb/kotlin/flb.init.gradle (from x86sim, Copyright (c) 2026 Joshua Warren); GPL-3.0-or-later, translated from x86sim or written after it (Copyright (C) 2025-2026 the x86Sim
+     buildkit/macros/Sources/SwiftDataMacros/Checks.swift, buildkit/macros/Sources/AppIntentsMacros/EntityProperty.swift
+     and buildkit/macros/Sources/AppIntentsMacros/UnionValue.swift (after Paron, Copyright (c) 2026 Matin Zadeh Dolatabad)
+     and buildkit/swb/kotlin/flb.init.gradle (from x86sim, Copyright (c) 2026 Joshua Warren); GPL-3.0-or-later, translated from x86sim or written after it (Copyright (C) 2025-2026 the x86Sim
      authors): buildkit/swb/xcproj.py, buildkit/swb/coreml, buildkit/swb/kotlin/native.py and
      buildkit/swb/kotlin/framework.py; 0BSD: buildkit/metal/more_functions.h, which goes with the compiler in
      runtime/indium-metal/msl;

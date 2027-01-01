@@ -288,7 +288,7 @@ macro_plugins() {
   cp "$src/Sources/FoundationMacros/PredicateMacro.swift" "$src/Sources/TipKitMacros/"         # #Rule is made of a #Predicate
   (cd "$src" && PATH=$PREFIX/swift/usr/bin:$PATH "${NICE[@]}" swift build -c release -j "$JOBS" --force-resolved-versions "${RELOCATABLE[@]}") >"$LOG/macros.log" 2>&1 \
     || { tail -30 "$LOG/macros.log" >&2; exit 1; }
-  for m in Foundation FoundationModels Previews SwiftData SwiftUI TipKit; do install -m 755 "$src/.build/release/${m}Macros" "$PREFIX/macros/bin/"; done
+  for m in AppIntents Foundation FoundationModels Previews SwiftData SwiftUI TipKit; do install -m 755 "$src/.build/release/${m}Macros" "$PREFIX/macros/bin/"; done
   "$BUILDKIT/macros/tests/plugin-exit.sh" "$PREFIX/macros/bin" >"$LOG/macros-exit.log" 2>&1 || { cat "$LOG/macros-exit.log" >&2; exit 1; }
   rm -rf "$src"; record_built "$PREFIX/macros" "$MACROS_KEY"
 }
