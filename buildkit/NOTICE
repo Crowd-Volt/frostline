@@ -259,6 +259,13 @@ fl-ibtool/patches/0039-fl-ibtool-constraint-owners-and-framework-views.patch
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/patches/0040-fl-ibtool-first-frames-and-small-settings.patch
+    after crates/paron/src/ib/storyboard/layout.rs, crates/paron/src/ib/storyboard/table.rs, crates/paron/src/ib/storyboard/effect.rs, crates/paron/src/ib/storyboard/text.rs, crates/paron/src/ib/storyboard/button.rs, crates/paron/src/ib/storyboard/controller_nib.rs, crates/paron/src/ib/storyboard/controls.rs, crates/paron/src/ib/storyboard/view.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: where the views of a page stand before its first layout, and which values effects, texts, buttons, table heads and bar items have.
+    The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/tests/pages
     the storyboards and xibs are from fixtures/StoryboardSample of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there but for ids that began with sec- and now begin with prt-; SafeLayoutGuides and Versions-old are LayoutGuides and Versions with the change that

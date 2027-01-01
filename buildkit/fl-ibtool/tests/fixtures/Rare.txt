@@ -17,5 +17,6 @@ MKLookAroundViewController: MKNavigationEnabled=True, MKPointOfInterestFilter=No
 UIClassSwapper: UIChildViewControllerSelectors=NSArray('makeRoot:'), UIChildViewControllers=NSMutableArray(UIClassSwapper), UIClassName='UINavigationController', UINavigationBar=UINavigationBar, UIOriginalClassName='UINavigationController', UIViewControllers=NSMutableArray(UIClassSwapper)
 UIClassSwapper: UIClassName='_TtC5Other8Scribble', UIGestureRecognizer.allowedTouchTypes=15, UIGestureRecognizer.requiresExclusiveTouchType=True, UIOriginalClassName='UIGestureRecognizer'
 UINavigationItem: UIAttributedTitle=NSAttributedString, UICenterItemGroups=NSArray(), UILargeTitleDisplayMode=0, UITitle='Beside the page'
+UINavigationItem: UILargeTitleDisplayMode=0, UINavigationBar=UINavigationBar
 UIScreenEdgePanGestureRecognizer: UIGestureRecognizer.allowedTouchTypes=11, UIGestureRecognizer.requiresExclusiveTouchType=True, UIPanGestureRecognizer.allowedScrollTypesMask=0, UIScreenEdgePanGestureRecognizer.edges=6
 UIVisualEffectView: UIAutoresizeSubviews=True, UIAutoresizingMask=36, UIBounds=(0 0 120 44), UICenter=(76 182), UIDeepDrawRect=True, UIShouldNotAdaptToMaterials=True, UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0, UIVisualEffectViewContentView=None, UIVisualEffectViewEffect=UIBlurEffect, UIVisualEffectViewGroupName=None

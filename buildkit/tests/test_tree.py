@@ -61,6 +61,7 @@ class Tree(unittest.TestCase):
                  'fl-ibtool/patches/0011-fl-ibtool-predicates-and-expressions-in-Core-Data-models.patch',
                  'fl-ibtool/patches/0012-fl-ibtool-the-words-of-older-pages.patch',
                  'fl-ibtool/patches/0038-fl-ibtool-size-classes.patch',      # writes the part for size classes anew, so it holds the old one and the new one
+                 'fl-ibtool/patches/0040-fl-ibtool-first-frames-and-small-settings.patch',     # moves the part for the places of views into a file of its own
                  'fl-ibtool/tests/fixtures/Tiles.swiftconstvalues',   # what the Swift compiler says of 21 types of App Intents, as it writes it
                  'swb/flutter/releases.json',             # the sums of 133 engines of Flutter, 12 files each
                  'tests/tiles-values.json'}               # what 216 kernels of examples/tiles give on a Mac, 64 numbers each

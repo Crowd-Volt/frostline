@@ -1,0 +1,1608 @@
+fix(buildkit): put views where Xcode puts them, and keep tooltips and menus
+
+The places of views before the phone lays a page out the first time were
+those of the document's screen. They now follow Xcode's rule for the
+screen of each page, with its rounding, also for pages inside tab bars,
+navigation bars and split views and for an app in half an iPad's screen.
+Heads and feet of tables have the width of their table and stand in
+Xcode's order.
+
+Settings that were lost, with a warning, or had their default:
+- tooltips, and a menu that opens with a tap, for every control
+- a plain control that is disabled or selected
+- a spinner that turns while it is hidden
+- the extra dark blur, and the tint of vibrancy
+- line breaks in texts, and long texts of text views
+
+A page in a navigation bar without a bar item of its own gets one with the
+page's title, as Xcode writes it.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/frames.rs b/sweetpad-cli/src/cli/ibtool/frames.rs
+new file mode 100644
+index 0000000..8afa926
+--- /dev/null
++++ b/sweetpad-cli/src/cli/ibtool/frames.rs
+@@ -0,0 +1,683 @@
++//! Frostline: where the views of a page stand, and how large they are.
++//!
++//! Interface Builder's compiler does not take the frames of the document as they
++//! are. A page gets the size of the screen that the document was drawn for, or of
++//! what it stands in, and the views in it move as their autoresizing masks say.
++//! Without a screen that it knows, the deployment target decides.
++//!
++//! The rules are those of `layout.rs` in Paron (<https://github.com/matinzd/paron>),
++//! Copyright (c) 2026 Matin Zadeh Dolatabad, MIT License, written anew for
++//! this compiler.
++
++use std::collections::{HashMap, HashSet};
++
++use sweetpad_lib::xcscheme::Element;
++
++use super::uikit;
++
++type Size = (f64, f64);
++/// The corner, the width and the height.
++type Frame = [f64; 4];
++
++const PHONE: Size = (393.0, 852.0);
++const PAD: Size = (820.0, 1180.0);
++/// What a view without a frame gets, and one that is empty at the corner.
++const WITHOUT: Frame = [0.0, 0.0, 1000.0, 1000.0];
++
++/// Gives the views of `document` their places for a deployment target of iOS
++/// `major`, and says which size classes its screen has.
++pub(super) fn place(document: &mut Element, major: Option<u32>) -> uikit::Condition {
++    let screen = screen(document);
++    let old = of_old(document, major);
++    let storyboard = document.child("scenes").is_some();
++    let frames = if storyboard {
++        Layout::of(document, screen, old)
++    } else {
++        of_xib(document, screen, old)
++    };
++    write(document, &frames.placed);
++    match screen {
++        // A xib for iOS 17 or later has what is there without a condition.
++        Some(screen) if old || storyboard => size_class(screen),
++        _ => uikit::Condition::default(),
++    }
++}
++
++/// Whether the pages of a document are laid out as before iOS 17: for an app
++/// that runs there, and always for a document of Xcode 4.
++fn of_old(document: &Element, major: Option<u32>) -> bool {
++    major.is_some_and(|major| major < 17) || document.attr("version") == Some("1.0")
++}
++
++fn for_pads(document: &Element) -> bool {
++    document.attr("targetRuntime") == Some("iOS.CocoaTouch.iPad")
++}
++
++fn with_traits(document: &Element) -> bool {
++    document.attr("useTraitCollections") == Some("YES")
++}
++
++/// The size of the screen that the document was drawn for, if it names one that
++/// ibtool knows.
++fn screen(document: &Element) -> Option<Size> {
++    let device = document.child("device")?;
++    let name = device.attr("id")?;
++    let lying = device.attr("orientation") == Some("landscape");
++    let turned = |(width, height): Size| if lying { (height, width) } else { (width, height) };
++    let phone = match name {
++        "retina4_0" => (320.0, 568.0),
++        "retina4_7" => (375.0, 667.0),
++        "retina5_5" => (414.0, 736.0),
++        "retina5_9" => (375.0, 812.0),
++        "retina6_0" => (390.0, 844.0),
++        "retina6_1" | "retina6_5" => (414.0, 896.0),
++        "retina6_12" => (393.0, 852.0),
++        "retina6_3" => (402.0, 874.0),
++        "retina6_54" => (420.0, 912.0),
++        "retina6_7" => (430.0, 932.0),
++        "retina6_9" => (440.0, 956.0),
++        // No phones of today: another stands in for them, always upright.
++        "retina3_5" | "retina6_72" => PHONE,
++        _ => (0.0, 0.0),
++    };
++    if phone != (0.0, 0.0) {
++        return Some(match name {
++            _ if !with_traits(document) && for_pads(document) => PAD,
++            "retina3_5" | "retina6_72" => phone,
++            _ => turned(phone),
++        });
++    }
++    // An iPad, and how wide an app is that has a third of it.
++    let (pad, third) = match name {
++        "ipad7_9" => ((744.0, 1133.0), 320.0),
++        "ipad8_5" => ((756.0, 1158.0), 375.0),
++        "ipad9_7" => ((768.0, 1024.0), 320.0),
++        "ipad10_2" => ((810.0, 1080.0), 320.0),
++        "ipad10_9rounded" => ((820.0, 1180.0), 375.0),
++        "ipad11_0rounded" => ((834.0, 1210.0), 375.0),
++        "ipad12_9rounded" => ((1024.0, 1366.0), 375.0),
++        _ => return None,
++    };
++    let (width, height) = turned(pad);
++    let layout = device
++        .attr("layout")
++        .or_else(|| device.child("adaptation")?.attr("id"));
++    let width = match (layout, name) {
++        (Some("splitview1_2"), "ipad8_5") => if lying { 574.5 } else { 375.5 },
++        (Some("splitview1_3" | "splitview2_3"), "ipad8_5") if !lying => return None,
++        // With a bar between the two.
++        (Some("splitview1_2"), _) if lying => (width - 10.0) / 2.0,
++        (Some("splitview1_2"), _) => return None,
++        (Some("splitview1_3"), _) => third,
++        (Some("splitview2_3"), _) => width - 10.0 - third,
++        _ => width,
++    };
++    // Without size classes a document is for one kind of device.
++    Some(if with_traits(document) || for_pads(document) {
++        (width, height)
++    } else {
++        PHONE
++    })
++}
++
++/// The size of a page for a system before iOS 17 when no screen is known: with
++/// size classes the square page of Xcode 6 and 7 that stood for every device.
++fn any_screen(document: &Element) -> Size {
++    if with_traits(document) {
++        (600.0, 600.0)
++    } else if for_pads(document) {
++        PAD
++    } else {
++        PHONE
++    }
++}
++
++/// The size classes of a screen. Only a large phone on its side is wide.
++fn size_class((width, height): Size) -> uikit::Condition {
++    if height < 500.0 {
++        uikit::Condition::of_screen(height > 400.0, false)
++    } else {
++        uikit::Condition::of_screen(width > 650.0, true)
++    }
++}
++
++/// Where the views are, by id. One that is missing is where the document has it.
++#[derive(Default)]
++struct Frames {
++    /// What the page has.
++    placed: HashMap<String, Frame>,
++    /// The views without a frame and what is in them, before the screen counts.
++    /// With a screen these are not whole points.
++    filled: HashMap<String, Frame>,
++}
++
++impl Frames {
++    fn filled_of(&self, view: &Element) -> Frame {
++        let own = view.peek("id").and_then(|id| self.filled.get(id));
++        own.copied().unwrap_or_else(|| frame_of(view))
++    }
++
++    fn placed_of(&self, view: &Element) -> Frame {
++        let own = view.peek("id").and_then(|id| self.placed.get(id));
++        own.copied().unwrap_or_else(|| frame_of(view))
++    }
++
++    /// Gives [`WITHOUT`] to the views that need it, in `view` and under it.
++    fn fill(&mut self, view: &Element) {
++        for part in parts(view).into_iter().chain(cells(view)) {
++            self.fill(part);
++        }
++        if let Some(id) = view.peek("id").filter(|_| frame_of(view) == [0.0; 4]) {
++            self.filled.insert(id.to_string(), WITHOUT);
++            self.placed.insert(id.to_string(), WITHOUT);
++            if moves_parts(view) {
++                self.move_parts(view, (0.0, 0.0), (1000.0, 1000.0), None, &HashSet::new());
++            }
++        }
++    }
++
++    /// Gives each switch the size that it had before iOS 7: its right side and its
++    /// middle stay.
++    fn old_switches(&mut self, view: &Element) {
++        if let Some(id) = view.peek("id").filter(|_| view.name == "switch") {
++            let old = |[x, y, width, height]: Frame| {
++                [(x + width - 79.0).floor(), (y + (height - 27.0) / 2.0).floor(), 79.0, 27.0]
++            };
++            let (filled, placed) = (old(self.filled_of(view)), old(self.placed_of(view)));
++            self.filled.insert(id.to_string(), filled);
++            self.placed.insert(id.to_string(), placed);
++        }
++        for child in &view.children {
++            self.old_switches(child);
++        }
++    }
++
++    /// Gives a page its size, and moves what is in it.
++    fn page(&mut self, page: &Element, [x, y, width, height]: Frame, screen: bool) {
++        let Some(id) = page.peek("id") else { return };
++        let [.., old_width, old_height] = self.filled_of(page);
++        self.placed.insert(id.to_string(), [x, y, width, height]);
++        // With a screen ibtool also moves the views that have constraints. Without
++        // one it does not ask the page whether it moves the others.
++        let fixed = if screen { HashSet::new() } else { constrained(page) };
++        if !screen || moves_parts(page) {
++            // It rounds to the points of a screen whose corner is at the bottom.
++            let corner = Some((x, -y - height));
++            self.move_parts(page, (old_width, old_height), (width, height), corner, &fixed);
++        }
++    }
++
++    /// Moves the views in `parent`, but not the ones in `fixed`, for its new size.
++    /// `corner` is where `parent` is on the screen, if it is on one.
++    fn move_parts(
++        &mut self,
++        parent: &Element,
++        old: Size,
++        new: Size,
++        corner: Option<(f64, f64)>,
++        fixed: &HashSet<&str>,
++    ) {
++        if old == new
++            || matches!(
++                parent.name.as_str(),
++                "tableViewCell" | "collectionViewCell" | "collectionView"
++            )
++        {
++            return;
++        }
++        let absent = uikit::left_out_views(parent);
++        for part in parts(parent) {
++            let Some(id) = part.peek("id") else { continue };
++            if fixed.contains(id) || absent.contains(&id) {
++                continue;
++            }
++            let [x, y, width, height] = self.filled_of(part);
++            let (across, down) = masks(part);
++            let (left, bottom) = corner.unwrap_or_default();
++            let side = moved(across, (x, width), old.0, new.0);
++            let rise = moved(down, (y, height), old.1, new.1);
++            let (new_x, new_width) = whole(across, side, left);
++            let (new_y, new_height) = whole(down, rise, bottom);
++            self.placed
++                .insert(id.to_string(), [new_x, new_y, new_width, new_height]);
++            let size = if corner.is_some() {
++                (new_width, new_height)
++            } else {
++                self.filled
++                    .insert(id.to_string(), [side.0, rise.0, side.1, rise.1]);
++                (side.1, rise.1)
++            };
++            if moves_parts(part) {
++                let corner = corner.map(|(x, y)| (x + new_x, y + new_y));
++                self.move_parts(part, (width, height), size, corner, fixed);
++            }
++        }
++    }
++}
++
++fn of_xib(document: &Element, screen: Option<Size>, old: bool) -> Frames {
++    let mut frames = Frames::default();
++    let objects = document.child("objects").map_or(&[][..], |one| &one.children);
++    for root in objects.iter().filter(|one| one.name != "placeholder") {
++        let (page, typed) = if has_place(root) {
++            (Some(root), None)
++        } else {
++            (page_of(root), typed_size(root))
++        };
++        let Some(page) = page else { continue };
++        frames.fill(page);
++        // A page with a size of its own keeps it, and so does a cell.
++        let drawn = matches!(
++            page.name.as_str(),
++            "collectionView" | "scrollView" | "tableView" | "textView" | "view"
++        ) && plug_in(document) >= 6171
++            && !page.children.iter().any(|one| {
++                one.peek("key") == Some("simulatedDestinationMetrics")
++                    && one.name != "simulatedScreenMetrics"
++            });
++        if old && drawn {
++            let [x, y, ..] = frames.filled_of(page);
++            let (width, height) = typed.or(screen).unwrap_or(any_screen(document));
++            frames.page(page, [x, y, width, height], screen.is_some());
++        }
++    }
++    frames
++}
++
++/// The version of Interface Builder that saved the document, 0 without one.
++fn plug_in(document: &Element) -> u32 {
++    document
++        .child("dependencies")
++        .and_then(|list| list.child("plugIn"))
++        .and_then(|one| one.attr("version"))
++        .and_then(|version| version.split('.').next()?.parse().ok())
++        .unwrap_or(0)
++}
++
++/// A scene: its controller, and what stands beside it.
++struct Scene<'a> {
++    controller: &'a Element,
++    beside: Vec<&'a Element>,
++}
++
++impl<'a> Scene<'a> {
++    fn of(scene: &'a Element) -> Option<Self> {
++        let objects = &scene.child("objects")?.children;
++        let controller = objects
++            .iter()
++            .find(|one| one.peek("sceneMemberID") == Some("viewController"))
++            .or_else(|| objects.iter().find(|one| page_of(one).is_some()))?;
++        let beside = objects
++            .iter()
++            .filter(|one| !std::ptr::eq(*one, controller) && one.name != "placeholder")
++            .collect();
++        Some(Scene { controller, beside })
++    }
++}
++
++struct Layout<'a> {
++    scenes: Vec<Scene<'a>>,
++    /// Where each controller starts, by id: the scene of the navigation or tab
++    /// controller that holds it, the container view that shows it with its scene,
++    /// and the scene of the first segue that leads to it.
++    holders: HashMap<&'a str, usize>,
++    containers: HashMap<&'a str, (usize, &'a Element)>,
++    presenters: HashMap<&'a str, usize>,
++    screen: Option<Size>,
++    /// The size of a page without a screen; the one in the document when nothing.
++    unknown: Option<Size>,
++    old: bool,
++    /// What [`Layout::size_around`] found for each scene.
++    given: HashMap<usize, Option<Size>>,
++    done: HashSet<usize>,
++    frames: Frames,
++}
++
++impl<'a> Layout<'a> {
++    fn of(document: &'a Element, screen: Option<Size>, old: bool) -> Frames {
++        let scenes: Vec<Scene<'a>> = document
++            .children_named("scenes")
++            .flat_map(|scenes| &scenes.children)
++            .filter_map(Scene::of)
++            .collect();
++        let any = old || (for_pads(document) && with_traits(document));
++        let mut layout = Layout {
++            scenes,
++            holders: HashMap::new(),
++            containers: HashMap::new(),
++            presenters: HashMap::new(),
++            screen,
++            unknown: any.then(|| any_screen(document)),
++            old,
++            given: HashMap::new(),
++            done: HashSet::new(),
++            frames: Frames::default(),
++        };
++        layout.read_segues();
++        for at in 0..layout.scenes.len() {
++            let scene = &layout.scenes[at];
++            let views = page_of(scene.controller)
++                .into_iter()
++                .chain(scene.beside.iter().copied().filter(|one| has_place(one)));
++            for view in views {
++                layout.frames.fill(view);
++                if plug_in(document) < 879 {
++                    layout.frames.old_switches(view);
++                }
++            }
++        }
++        // Without a screen it goes on from the whole points.
++        if screen.is_none() {
++            layout.frames.filled = layout.frames.placed.clone();
++        }
++        for at in 0..layout.scenes.len() {
++            layout.scene(at);
++        }
++        layout.frames
++    }
++
++    fn read_segues(&mut self) {
++        for (at, scene) in self.scenes.iter().enumerate() {
++            for (source, segue) in std::iter::once(scene.controller)
++                .chain(scene.beside.iter().copied())
++                .flat_map(segues)
++            {
++                let Some(to) = segue.peek("destination") else {
++                    continue;
++                };
++                match segue.peek("kind") {
++                    Some("relationship") if std::ptr::eq(source, scene.controller) => {
++                        self.holders.entry(to).or_insert(at);
++                    }
++                    Some("embed") => {
++                        self.containers.entry(to).or_insert((at, source));
++                    }
++                    Some("custom" | "relationship") => {}
++                    _ => {
++                        self.presenters.entry(to).or_insert(at);
++                    }
++                }
++            }
++        }
++    }
++
++    fn scene(&mut self, at: usize) {
++        if !self.done.insert(at) {
++            return;
++        }
++        let controller = self.scenes[at].controller;
++        let Some(page) = page_of(controller) else {
++            return;
++        };
++        let [x, y, width, height] = self.frames.filled_of(page);
++        let (width, height) = match (self.screen, self.unknown) {
++            (Some(screen), _) => self.given_size(at).unwrap_or(screen),
++            (None, Some(size)) => typed_size(controller).unwrap_or(size),
++            (None, None) => (width, height),
++        };
++        // It may have stood below a bar of the canvas.
++        let (x, y) = if self.old { (0.0, 0.0) } else { (x, y) };
++        self.frames
++            .page(page, [x, y, width, height], self.screen.is_some());
++    }
++
++    /// The size a controller has from itself or from what is around it; nothing is
++    /// the whole screen.
++    fn given_size(&mut self, at: usize) -> Option<Size> {
++        typed_size(self.scenes[at].controller).or_else(|| self.size_around(at))
++    }
++
++    /// The size from what holds the controller, or from around the one that leads
++    /// to it.
++    fn size_around(&mut self, at: usize) -> Option<Size> {
++        if let Some(size) = self.given.get(&at) {
++            return *size;
++        }
++        // Scenes can lead to each other, and in a broken document hold each other.
++        self.given.insert(at, None);
++        let id = self.scenes[at].controller.peek("id").unwrap_or_default();
++        let (holder, container, presenter) = (
++            self.holders.get(id).copied(),
++            self.containers.get(id).copied(),
++            self.presenters.get(id).copied(),
++        );
++        let size = holder
++            .and_then(|holder| self.given_size(holder))
++            .or_else(|| {
++                let (outside, view) = container?;
++                self.scene(outside);
++                let [.., width, height] = self.frames.placed_of(view);
++                Some((width, height))
++            })
++            .or_else(|| self.size_around(presenter?));
++        self.given.insert(at, size);
++        size
++    }
++}
++
++/// Every segue in `element`, with what it starts from.
++fn segues(element: &Element) -> Vec<(&Element, &Element)> {
++    let mut found = Vec::new();
++    let mut open = vec![element];
++    while let Some(one) = open.pop() {
++        found.extend(
++            one.children_named("connections")
++                .flat_map(|list| list.children_named("segue"))
++                .map(|segue| (one, segue)),
++        );
++        open.extend(one.children.iter().rev());
++    }
++    found
++}
++
++/// The page that a controller loads.
++fn page_of(controller: &Element) -> Option<&Element> {
++    controller
++        .children
++        .iter()
++        .find(|one| one.peek("key") == Some("view") && one.name != "nil")
++}
++
++/// The size that was typed in for a controller.
++fn typed_size(controller: &Element) -> Option<Size> {
++    let size = controller
++        .children
++        .iter()
++        .find(|one| one.name == "size" && one.peek("key") == Some("freeformSize"))?;
++    Some((side(size, "width")?, side(size, "height")?))
++}
++
++/// Whether `element` is a view. A gesture and the layout of a list have a class
++/// here too, but no place.
++fn has_place(element: &Element) -> bool {
++    !element.name.ends_with("GestureRecognizer")
++        && !element.name.ends_with("gestureRecognizer")
++        && !element.name.ends_with("Layout")
++        && uikit::view_class(element).is_ok()
++}
++
++/// The views that move with `view`.
++fn parts(view: &Element) -> Vec<&Element> {
++    let keyed = |keys: &[&str]| {
++        keys.iter()
++            .filter_map(|key| view.children.iter().find(|one| one.peek("key") == Some(key)))
++            .collect()
++    };
++    match view.name.as_str() {
++        "tableView" => keyed(&["tableFooterView", "tableHeaderView"]),
++        "tableViewCell" => view.children_named("tableViewCellContentView").collect(),
++        "collectionViewCell" | "visualEffectView" => keyed(&["contentView"]),
++        "collectionView" => keyed(&["backgroundView"]),
++        _ => view
++            .children_named("subviews")
++            .flat_map(|list| &list.children)
++            .collect(),
++    }
++}
++
++/// The cells of a list: rows of its own, and the ones that code asks for.
++fn cells(view: &Element) -> impl Iterator<Item = &Element> {
++    let rows = view
++        .children_named("sections")
++        .flat_map(|list| &list.children)
++        .flat_map(|section| section.children_named("cells"));
++    let asked = view
++        .children_named("prototypes")
++        .chain(view.children_named("cells"));
++    let heads = view
++        .children
++        .iter()
++        .filter(|one| one.name == "collectionReusableView");
++    rows.chain(asked).flat_map(|list| &list.children).chain(heads)
++}
++
++/// Whether a new size of `view` moves what is in it.
++fn moves_parts(view: &Element) -> bool {
++    view.peek("autoresizesSubviews") != Some("NO")
++}
++
++/// The views under `page` that constraints or a stack place, and not their
++/// frames.
++fn constrained(page: &Element) -> HashSet<&str> {
++    let (mut related, mut without) = (HashSet::new(), HashSet::new());
++    let mut open = vec![page];
++    while let Some(one) = open.pop() {
++        for constraint in one
++            .children_named("constraints")
++            .flat_map(|list| &list.children)
++        {
++            related.extend(constraint.peek("firstItem").or(one.peek("id")));
++            related.extend(constraint.peek("secondItem"));
++        }
++        if one.name == "stackView" {
++            let absent = uikit::left_out_views(one);
++            let held: Vec<_> = one
++                .children_named("subviews")
++                .flat_map(|list| &list.children)
++                .filter_map(|view| view.peek("id"))
++                .filter(|id| !absent.contains(id))
++                .collect();
++            if !held.is_empty() {
++                related.extend(one.peek("id"));
++                related.extend(held);
++            }
++        }
++        if one.peek("translatesAutoresizingMaskIntoConstraints") == Some("NO") {
++            without.extend(one.peek("id"));
++        }
++        open.extend(&one.children);
++    }
++    &related & &without
++}
++
++/// What changes with the space around a view, across and down: the part before
++/// it, the view, and the part behind it.
++fn masks(view: &Element) -> ([bool; 3], [bool; 3]) {
++    match (view.name.as_str(), view.peek("key")) {
++        ("tabBar", Some("tabBar")) => return ([false, true, false], [true, false, false]),
++        ("navigationBar", Some("navigationBar")) => return ([false, true, false], [false; 3]),
++        _ => {}
++    }
++    let Some(mask) = view.child("autoresizingMask") else {
++        return ([false, false, true], [false, false, true]);
++    };
++    let may = |word: &str| mask.peek(word) == Some("YES");
++    (
++        [may("flexibleMinX"), may("widthSizable"), may("flexibleMaxX")],
++        [may("flexibleMinY"), may("heightSizable"), may("flexibleMaxY")],
++    )
++}
++
++/// Where a view starts and how long it is after the space around it has gone from
++/// `old` to `new`.
++#[allow(clippy::float_cmp)]
++fn moved(may: [bool; 3], (start, long): Size, old: f64, new: f64) -> Size {
++    let grown = new - old;
++    let after = old - start - long;
++    // The fractions of a document do not always add up.
++    let nothing = |sum: f64| sum.abs() < 1e-6;
++    // Two parts change by what they are.
++    let shared = |first: f64, second: f64| {
++        let total = first + second;
++        let part = |part: f64| {
++            if nothing(total) {
++                grown / 2.0
++            } else {
++                part * (total + grown) / total
++            }
++        };
++        (part(first).max(0.0), part(second).max(0.0))
++    };
++    match may {
++        [true, false, false] => (start + grown, long),
++        [false, true, false] => (start, (long + grown).max(0.0)),
++        [true, true, false] => shared(start, long),
++        // One point beside the full length counts as the middle.
++        [true, false, true] if start == 0.0 && nothing(after.abs() - 1.0) => {
++            (after.midpoint(grown).max(0.0), long)
++        }
++        [true, false, true] if start == 0.0 && after != 0.0 => ((after + grown).max(0.0), long),
++        [true, false, true] => (shared(start, after).0, long),
++        [false, true, true] if long == 0.0 => (start, (after + grown).max(0.0)),
++        [false, true, true] if nothing(long + after) => (start, 0.0),
++        [false, true, true] => (start, shared(long, after).0),
++        [true, true, true] if old == 0.0 => (grown / 3.0, grown / 3.0),
++        [true, true, true] => (start * new / old, long * new / old),
++        _ => (start, long),
++    }
++}
++
++/// The same in whole points of the screen, on which the view around it starts at
++/// `origin`. A view that does not change keeps its fractions.
++fn whole(may: [bool; 3], (start, long): Size, origin: f64) -> Size {
++    if matches!(may, [false, false, _]) {
++        return (start, long);
++    }
++    // The largest whole number that is not above the value, or 1/256 above it.
++    let whole = |value: f64| (origin + value + 1.0 / 256.0).ceil() - 1.0 - origin;
++    let first = whole(start);
++    (first, whole(start + long) - first)
++}
++
++fn side(rect: &Element, name: &str) -> Option<f64> {
++    rect.attr(name)?.parse().ok()
++}
++
++fn own_rect(view: &Element) -> Option<&Element> {
++    view.children
++        .iter()
++        .find(|one| one.name == "rect" && one.peek("key") == Some("frame"))
++}
++
++const SIDES: [&str; 4] = ["x", "y", "width", "height"];
++
++fn frame_of(view: &Element) -> Frame {
++    own_rect(view).map_or([0.0; 4], |rect| SIDES.map(|name| side(rect, name).unwrap_or(0.0)))
++}
++
++/// Writes the frames into the document.
++fn write(element: &mut Element, placed: &HashMap<String, Frame>) {
++    if let Some(frame) = element.peek("id").and_then(|id| placed.get(id)).copied()
++        && has_place(element)
++        && (frame != frame_of(element) || own_rect(element).is_none())
++    {
++        let attributes = std::iter::once(("key".to_string(), "frame".to_string()))
++            .chain(SIDES.iter().zip(frame).map(|(name, value)| ((*name).to_string(), value.to_string())))
++            .collect();
++        element
++            .children
++            .retain(|one| one.name != "rect" || one.peek("key") != Some("frame"));
++        element.children.insert(
++            0,
++            Element {
++                name: "rect".to_string(),
++                attributes,
++                children: Vec::new(),
++                text: String::new(),
++            },
++        );
++    }
++    for child in &mut element.children {
++        write(child, placed);
++    }
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/mod.rs b/sweetpad-cli/src/cli/ibtool/mod.rs
+index 5d40c4f..8f836a1 100644
+--- a/sweetpad-cli/src/cli/ibtool/mod.rs
++++ b/sweetpad-cli/src/cli/ibtool/mod.rs
+@@ -14,6 +14,7 @@
+ 
+ mod localization;
+ mod nib;
++mod frames;
+ mod older;
+ mod output;
+ mod package;
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index acf2f85..f2a85be 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
+-use super::{remarks, uikit};
++use super::{frames, remarks, uikit};
+ 
+ /// Prepares a document for a deployment target of iOS `major`.
+ /// Gives the size classes of the screen that it was drawn for.
+@@ -27,95 +27,13 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) -> uikit::Cond
+     if document.child("scenes").is_some() {
+         cells_by_name(document, false);
+     }
+-    alone(document, major);
+-    let known = canvas(document, major);
+-    let old = of_old(document, major);
+-    // A page in another's container view is as big as that view, where the
+-    // document names a device. The container has its size only when the page
+-    // that it stands in has its own, so pages in pages come later.
+-    let mut waiting = match document.child("device") {
+-        Some(_) => embedded_pages(document),
+-        None => HashMap::new(),
+-    };
+-    for controller in controllers(document) {
+-        if !controller.attr("id").is_some_and(|id| waiting.contains_key(id)) {
+-            page(controller, known, old);
+-        }
+-    }
+-    while !waiting.is_empty() {
+-        let ready: Vec<_> = waiting
+-            .iter()
+-            .filter(|(_, (_, parent))| !waiting.contains_key(parent))
+-            .map(|(id, _)| id.clone())
+-            .collect();
+-        for id in &ready {
+-            let size = waiting
+-                .remove(id)
+-                .and_then(|(container, _)| document.descendants_named("containerView")
+-                    .into_iter()
+-                    .find(|view| view.attr("id") == Some(&container))
+-                    .and_then(size_of));
+-            for controller in controllers(document) {
+-                if controller.attr("id") == Some(id) {
+-                    page(controller, size, old);
+-                }
+-            }
+-        }
+-        // Pages that hold each other: the file's word stands.
+-        if ready.is_empty() {
+-            break;
+-        }
+-    }
+     constraints_to_their_views(document);
+-    // A xib for iOS 17 or later has what is there without a condition.
+-    let screen = match screen(document) {
+-        Some(screen) if old || document.child("scenes").is_some() => size_class(screen),
+-        _ => uikit::Condition::default(),
+-    };
++    own_views_first(document);
++    let screen = frames::place(document, major);
+     uikit::settle(document, screen);
+     screen
+ }
+ 
+-/// Everything that stands in the scenes of a storyboard.
+-fn controllers(document: &mut Element) -> impl Iterator<Item = &mut Element> {
+-    document
+-        .children
+-        .iter_mut()
+-        .filter(|scenes| scenes.name == "scenes")
+-        .flat_map(|scenes| &mut scenes.children)
+-        .flat_map(|scene| &mut scene.children)
+-        .filter(|objects| objects.name == "objects")
+-        .flat_map(|objects| &mut objects.children)
+-}
+-
+-/// Gives the page of a controller its own free size, or `known`; an `old` one
+-/// goes to the corner of the screen as well.
+-fn page(controller: &mut Element, known: Option<(f64, f64)>, old: bool) {
+-    let own = controller
+-        .children
+-        .iter()
+-        .find(|size| size.name == "size" && size.attr("key") == Some("freeformSize"))
+-        .and_then(|size| Some((of(size, "width")?, of(size, "height")?)));
+-    if let Some(size) = own.or(known)
+-        && let Some(view) = controller
+-            .children
+-            .iter_mut()
+-            .find(|view| view.attr("key") == Some("view"))
+-    {
+-        // It may have stood below a bar of the canvas.
+-        if old
+-            && let Some(frame) = view
+-                .children
+-                .iter_mut()
+-                .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))
+-        {
+-            put(frame, "x", 0.0);
+-            put(frame, "y", 0.0);
+-        }
+-        resize(view, size);
+-    }
+-}
+-
+ /// An outlet may lead to a constraint that stands in the file and not in the
+ /// app: one with "remove at build time", or any in a document without Auto
+ /// Layout. The app has nothing there, as from a Mac, and nobody is told.
+@@ -342,42 +260,27 @@ fn plain_color(element: &mut Element, exact: bool, rich: bool, named: bool) {
+     put("colorSpace", if exact && !given { "deviceRGB" } else { "sRGB" });
+ }
+ 
+-/// Gives the pages of a XIB the size of the device that it was drawn for, as
+-/// Interface Builder's compiler does it for an app that runs before iOS 17.
+-/// Cells, and pages with a size of their own, keep theirs. That what is in the
+-/// page moves too was seen in storyboards only; without it a view that is as
+-/// wide as its page comes out narrow on a phone.
+-fn alone(document: &mut Element, major: Option<u32>) {
+-    if major.is_none_or(|major| major >= 17)
+-        || !matches!(
+-            document.attr("targetRuntime"),
+-            Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad")
+-        )
+-    {
+-        return;
+-    }
+-    let Some(size) = canvas(document, major) else {
+-        return;
+-    };
+-    for view in document
+-        .children
+-        .iter_mut()
+-        .filter(|objects| objects.name == "objects")
+-        .flat_map(|objects| &mut objects.children)
+-        .filter(|view| {
+-            matches!(
+-                view.name.as_str(),
+-                "view" | "scrollView" | "tableView" | "collectionView" | "textView"
+-            )
+-        })
+-    {
+-        if !view.children.iter().any(|metrics| {
+-            metrics.attr("key") == Some("simulatedDestinationMetrics")
+-                && metrics.name == "freeformSimulatedSizeMetrics"
+-        }) {
+-            resize(view, size);
++/// Puts the texts and the image of a cell with a style below its other views, as
++/// the cell does when it adds them itself.
++fn own_views_first(element: &mut Element) {
++    if element.name == "tableViewCell" {
++        let own: Vec<_> = ["textLabel", "detailTextLabel", "imageView"]
++            .iter()
++            .filter_map(|word| element.peek(word).map(str::to_string))
++            .collect();
++        for views in element
++            .children
++            .iter_mut()
++            .filter(|content| content.name == "tableViewCellContentView")
++            .flat_map(|content| &mut content.children)
++            .filter(|part| part.name == "subviews")
++        {
++            views
++                .children
++                .sort_by_key(|view| !own.iter().any(|id| view.peek("id") == Some(id)));
+         }
+     }
++    element.children.iter_mut().for_each(own_views_first);
+ }
+ 
+ /// Gives each constraint to the view that holds it in the page. It stays where
+@@ -490,7 +393,7 @@ fn give_constraints(element: &mut Element, moved: &mut HashMap<String, Vec<Eleme
+ 
+ /// Gives a frame to each view whose place the document has as distances to the
+ /// edges of the view around it, which is as large as `outer`. The rule is that of
+-/// `layout.rs` in Paron, see [`screen`].
++/// `layout.rs` in Paron, see [`frames`].
+ fn place_insets(element: &mut Element, outer: Option<(f64, f64)>) {
+     let may = |word: &str| {
+         element
+@@ -564,229 +467,7 @@ fn content_views(element: &mut Element) {
+     element.children.iter_mut().for_each(content_views);
+ }
+ 
+-/// How big ibtool of Xcode 27.3 makes the pages of a storyboard, whatever their
+-/// file says: as the screen that the document was drawn for. Without one that
+-/// it knows, a page keeps its size from iOS 17 on, but for documents of Xcode 4.
+-fn canvas(document: &Element, major: Option<u32>) -> Option<(f64, f64)> {
+-    match screen(document) {
+-        Some(size) => Some(size),
+-        None if !of_old(document, major) => None,
+-        None if for_pads(document) => Some(PAD),
+-        // The square page of Xcode 6 and 7 that stood for every device.
+-        None if document.attr("useTraitCollections") == Some("YES") => Some((600.0, 600.0)),
+-        None => Some(PHONE),
+-    }
+-}
+-
+-const PHONE: (f64, f64) = (393.0, 852.0);
+-const PAD: (f64, f64) = (820.0, 1180.0);
+-
+-fn for_pads(document: &Element) -> bool {
+-    document.attr("targetRuntime") == Some("iOS.CocoaTouch.iPad")
+-}
+-
+-/// The size of the screen that the document was drawn for, if it names one that
+-/// ibtool knows. The rule for two apps beside each other on an iPad is that of
+-/// `layout.rs` in Paron (<https://github.com/matinzd/paron>), Copyright (c) 2026
+-/// Matin Zadeh Dolatabad, MIT License.
+-fn screen(document: &Element) -> Option<(f64, f64)> {
+-    let device = document.child("device")?;
+-    let name = device.attr("id")?;
+-    let lying = device.attr("orientation") == Some("landscape");
+-    let turned = |(width, height): (f64, f64)| if lying { (height, width) } else { (width, height) };
+-    let traits = document.attr("useTraitCollections") == Some("YES");
+-    let phone = match name {
+-        "retina4_0" => (320.0, 568.0),
+-        "retina4_7" => (375.0, 667.0),
+-        "retina5_5" => (414.0, 736.0),
+-        "retina5_9" => (375.0, 812.0),
+-        "retina6_0" => (390.0, 844.0),
+-        "retina6_1" | "retina6_5" => (414.0, 896.0),
+-        "retina6_12" => (393.0, 852.0),
+-        "retina6_3" => (402.0, 874.0),
+-        "retina6_54" => (420.0, 912.0),
+-        "retina6_7" => (430.0, 932.0),
+-        "retina6_9" => (440.0, 956.0),
+-        // No phones of today: another stands in for them, always upright.
+-        "retina3_5" | "retina6_72" => PHONE,
+-        _ => (0.0, 0.0),
+-    };
+-    if phone != (0.0, 0.0) {
+-        return Some(match name {
+-            _ if !traits && for_pads(document) => PAD,
+-            "retina3_5" | "retina6_72" => phone,
+-            _ => turned(phone),
+-        });
+-    }
+-    // An iPad, and how wide an app is that has a third of it.
+-    let (pad, third) = match name {
+-        "ipad7_9" => ((744.0, 1133.0), 320.0),
+-        "ipad8_5" => ((756.0, 1158.0), 375.0),
+-        "ipad9_7" => ((768.0, 1024.0), 320.0),
+-        "ipad10_2" => ((810.0, 1080.0), 320.0),
+-        "ipad10_9rounded" => ((820.0, 1180.0), 375.0),
+-        "ipad11_0rounded" => ((834.0, 1210.0), 375.0),
+-        "ipad12_9rounded" => ((1024.0, 1366.0), 375.0),
+-        _ => return None,
+-    };
+-    let (width, height) = turned(pad);
+-    let layout = device
+-        .attr("layout")
+-        .or_else(|| device.child("adaptation")?.attr("id"));
+-    let width = match (layout, name) {
+-        (Some("splitview1_2"), "ipad8_5") => if lying { 574.5 } else { 375.5 },
+-        (Some("splitview1_3" | "splitview2_3"), "ipad8_5") if !lying => return None,
+-        // With a bar between the two.
+-        (Some("splitview1_2"), _) if lying => (width - 10.0) / 2.0,
+-        (Some("splitview1_2"), _) => return None,
+-        (Some("splitview1_3"), _) => third,
+-        (Some("splitview2_3"), _) => width - 10.0 - third,
+-        _ => width,
+-    };
+-    // Without size classes a document is for one kind of device.
+-    Some(if traits || for_pads(document) {
+-        (width, height)
+-    } else {
+-        PHONE
+-    })
+-}
+-
+-/// The size classes of a screen. Only a large phone on its side is wide.
+-fn size_class((width, height): (f64, f64)) -> uikit::Condition {
+-    if height < 500.0 {
+-        uikit::Condition::of_screen(height > 400.0, false)
+-    } else {
+-        uikit::Condition::of_screen(width > 650.0, true)
+-    }
+-}
+-
+-/// Whether the pages of a document are laid out as before iOS 17: for an app
+-/// that runs there, and always for a document of Xcode 4.
+-fn of_old(document: &Element, major: Option<u32>) -> bool {
+-    major.is_some_and(|major| major < 17) || document.attr("version") == Some("1.0")
+-}
+-
+-/// The controllers whose page stands in a container view, each with that view
+-/// and the controller of the page around it.
+-fn embedded_pages(document: &Element) -> HashMap<String, (String, String)> {
+-    let mut pages = HashMap::new();
+-    for objects in document.descendants_named("objects") {
+-        for controller in &objects.children {
+-            for container in controller.descendants_named("containerView") {
+-                for segue in container.descendants_named("segue") {
+-                    if segue.attr("kind") == Some("embed")
+-                        && let (Some(page), Some(view), Some(around)) = (
+-                            segue.attr("destination"),
+-                            container.attr("id"),
+-                            controller.attr("id"),
+-                        )
+-                    {
+-                        pages.insert(page.to_string(), (view.to_string(), around.to_string()));
+-                    }
+-                }
+-            }
+-        }
+-    }
+-    pages
+-}
+-
+-fn size_of(view: &Element) -> Option<(f64, f64)> {
+-    let frame = view
+-        .children
+-        .iter()
+-        .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))?;
+-    Some((of(frame, "width")?, of(frame, "height")?))
+-}
+-
+ fn of(element: &Element, attribute: &str) -> Option<f64> {
+     element.attr(attribute)?.parse().ok()
+ }
+ 
+-/// Gives `view` another size, and moves what is in it as the autoresizing masks
+-/// in the file say, of views with constraints too. A view without one stays; its
+-/// constraints move it later.
+-fn resize(view: &mut Element, to: (f64, f64)) {
+-    let Some(frame) = view
+-        .children
+-        .iter_mut()
+-        .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))
+-    else {
+-        return;
+-    };
+-    let (Some(width), Some(height)) = (of(frame, "width"), of(frame, "height")) else {
+-        return;
+-    };
+-    if (width, height) == to {
+-        return;
+-    }
+-    put(frame, "width", to.0);
+-    put(frame, "height", to.1);
+-    for child in view
+-        .children
+-        .iter_mut()
+-        .filter(|subviews| subviews.name == "subviews")
+-        .flat_map(|subviews| &mut subviews.children)
+-    {
+-        let Some(mask) = child.child("autoresizingMask") else {
+-            continue;
+-        };
+-        let may = |word: &str| mask.attr(word) == Some("YES");
+-        let across = [may("flexibleMinX"), may("widthSizable"), may("flexibleMaxX")];
+-        let down = [may("flexibleMinY"), may("heightSizable"), may("flexibleMaxY")];
+-        let Some(frame) = child
+-            .children
+-            .iter_mut()
+-            .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))
+-        else {
+-            continue;
+-        };
+-        let (Some(x), Some(y), Some(w), Some(h)) = (
+-            of(frame, "x"),
+-            of(frame, "y"),
+-            of(frame, "width"),
+-            of(frame, "height"),
+-        ) else {
+-            continue;
+-        };
+-        let (x, w) = share((x, w), width, to.0, across);
+-        let (y, h) = share((y, h), height, to.1, down);
+-        put(frame, "x", x);
+-        put(frame, "y", y);
+-        resize(child, (w, h));
+-    }
+-}
+-
+-/// Where a view stands along one side that grows from `old` to `new`: the space
+-/// before it, its own length and the space behind it take their part of the
+-/// difference, each by its size, when the mask lets them.
+-fn share((at, long): (f64, f64), old: f64, new: f64, may: [bool; 3]) -> (f64, f64) {
+-    let parts = [at, long, old - at - long];
+-    let free = may.iter().filter(|may| **may).count();
+-    if free == 0 || new == old {
+-        return (at, long);
+-    }
+-    let sum: f64 = parts.iter().zip(may).filter(|(_, may)| *may).map(|(part, _)| part).sum();
+-    let gain = |which: usize| match (may[which], sum == 0.0) {
+-        (false, _) => 0.0,
+-        #[allow(clippy::cast_precision_loss)]
+-        (true, true) => (new - old) / free as f64,
+-        (true, false) => (new - old) * parts[which] / sum,
+-    };
+-    // It stands on whole points; the last digits of the parts are no point.
+-    let start = at + gain(0);
+-    let end = start + long + gain(1);
+-    let whole = (start + 1e-6).floor();
+-    if may[1] {
+-        (whole, (end - 1e-6).ceil() - whole)
+-    } else {
+-        (whole, long)
+-    }
+-}
+-
+-fn put(element: &mut Element, attribute: &str, value: f64) {
+-    for (name, text) in &mut element.attributes {
+-        if name == attribute {
+-            *text = value.to_string();
+-        }
+-    }
+-}
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+index ce2d38b..1659a43 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+@@ -900,8 +900,7 @@ fn navigation_items(
+                 .copied();
+             let object = encoder.navigation_item(item, parent_bar)?;
+             nav_items.insert(id(controller)?.to_string(), object);
+-        } else if controller.name == "viewControllerPlaceholder"
+-            && let Some(bar) = group
++        } else if let Some(bar) = group
+                 .iter()
+                 .find(|parent| {
+                     parent.name == "navigationController"
+@@ -909,9 +908,12 @@ fn navigation_items(
+                 })
+                 .and_then(|parent| bars.get(parent.attr("id").unwrap_or("")))
+         {
++            // Frostline: a page in the bar that says nothing has its own title there.
++            let bar = *bar;
+             let object = encoder.graph.object("UINavigationItem");
++            encoder.title_in_bar(controller, object);
+             encoder.graph.set(object, "UILargeTitleDisplayMode", 0_i64);
+-            encoder.graph.set(object, "UINavigationBar", *bar);
++            encoder.graph.set(object, "UINavigationBar", bar);
+             nav_items.insert(id(controller)?.to_string(), object);
+         }
+     }
+@@ -1086,6 +1088,12 @@ fn controller_metadata(
+         let title = encoder.text(controller, "title", title);
+         encoder.graph.set(object, "UITitle", title);
+     }
++    if let Some(name) = controller.attr("interactionActivityTrackingBaseName") {
++        let name = encoder.graph.string(name);
++        encoder
++            .graph
++            .set(object, "UIViewControllerInteractionActivityTrackingBaseName", name);
++    }
+     if let Some(item) = nav_items.get(controller_id) {
+         encoder.graph.set(object, "UINavigationItem", *item);
+     }
+diff --git a/sweetpad-cli/src/cli/ibtool/texts.rs b/sweetpad-cli/src/cli/ibtool/texts.rs
+index 7387df7..0ec7ea8 100644
+--- a/sweetpad-cli/src/cli/ibtool/texts.rs
++++ b/sweetpad-cli/src/cli/ibtool/texts.rs
+@@ -37,6 +37,10 @@ pub(super) fn plain(element: &mut Element) {
+         }
+     }
+     element.attributes.retain(|(name, _)| name != BASE64);
++    for (_, value) in &mut element.attributes {
++        one_line_break(value);
++    }
++    one_line_break(&mut element.text);
+     element.children.iter_mut().for_each(plain);
+     // The attributes of a rich text's piece are values, not texts of its own.
+     if element.name != "attributes" {
+@@ -52,3 +56,15 @@ pub(super) fn plain(element: &mut Element) {
+         }
+     }
+ }
++
++/// Gives `text` a line feed for each other kind of line break, and takes a byte
++/// order mark off its start, as ibtool does. It leaves a text alone that has
++/// nothing but breaks and spaces.
++fn one_line_break(text: &mut String) {
++    if text.starts_with('\u{feff}') {
++        *text = text.trim_start_matches('\u{feff}').to_string();
++    }
++    if text.contains('\r') && !text.trim_ascii().is_empty() {
++        *text = text.replace("\r\n", "\n").replace('\r', "\n");
++    }
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 8cc4784..17a4d7d 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -37,7 +37,7 @@ mod system_colors;
+ pub(super) mod words;
+ pub(super) use prototype::prepare as prepare_cell;
+ mod traits;
+-pub(super) use presence::Condition;
++pub(super) use presence::{Condition, left_out_views};
+ pub(super) use traits::settle;
+ 
+ /// Encodes one nib's objects, from the document they're in.
+@@ -70,8 +70,9 @@ pub(super) struct Encoder<'a> {
+     legacy_guide_definitions: HashMap<String, Vec<(String, bool)>>,
+     legacy_guides: HashMap<String, (Vec<Id>, Vec<Id>)>,
+     table_labels: HashSet<String>,
+-    /// Frostline: where the foot of the table that is being written stands.
+-    foot: f64,
++    /// Frostline: where the head and the foot of the table that is being written
++    /// stand.
++    foot: TableEnds,
+     /// Frostline: the windows a XIB shows when it is loaded.
+     pub visible_windows: Vec<Id>,
+     /// Frostline: with some ids here, only connections from or to one of them.
+@@ -106,6 +107,15 @@ pub(super) struct Encoder<'a> {
+     presence: presence::Presence,
+ }
+ 
++/// Frostline: where the views at the ends of a table stand.
++#[derive(Default)]
++struct TableEnds {
++    gap: f64,
++    at: f64,
++    /// The width of the head, when the table gives it.
++    width: Option<f64>,
++}
++
+ /// Frostline: whether `child` is a view that a list has beside its rows.
+ fn own_view(list: &Element, child: &Element) -> bool {
+     matches!(
+@@ -569,7 +579,7 @@ impl<'a> Encoder<'a> {
+             legacy_guide_definitions: HashMap::new(),
+             legacy_guides: HashMap::new(),
+             table_labels: HashSet::new(),
+-            foot: 0.0,
++            foot: TableEnds::default(),
+             visible_windows: Vec::new(),
+             only_with: None,
+             field_shadow: None,
+@@ -902,6 +912,7 @@ impl<'a> Encoder<'a> {
+                 self.newer_view(element, object)?;
+             }
+             "window" => self.window(element, object),
++            "control" => self.control(element, object)?,
+             _ => {}
+         }
+         self.words(element, object)?;
+@@ -934,7 +945,8 @@ impl<'a> Encoder<'a> {
+             && element.name != "visualEffectView"
+         {
+             let mut views = Vec::new();
+-            for child in children.iter().chain(headers.iter()) {
++            // The foot of a table comes before its head.
++            for child in children.iter().chain(headers.iter().rev()) {
+                 views.push(self.object_for(child)?);
+             }
+             if let Some((guides, _)) = self.legacy_guides.get(id) {
+@@ -1038,10 +1050,10 @@ impl<'a> Encoder<'a> {
+             (width, height)
+         };
+         // Frostline: the table lays its head and its foot out by itself.
+-        let y = match element.attr("key") {
+-            Some("tableHeaderView") => 0.0,
+-            Some("tableFooterView") => self.foot,
+-            _ => y,
++        let (x, y, width) = match element.attr("key") {
++            Some("tableHeaderView") => (0.0, self.foot.gap, self.foot.width.unwrap_or(width)),
++            Some("tableFooterView") => (x, self.foot.at, width),
++            _ => (x, y, width),
+         };
+         if element.name == "tableView" {
+             let head = element
+@@ -1049,11 +1061,32 @@ impl<'a> Encoder<'a> {
+                 .iter()
+                 .find(|child| child.attr("key") == Some("tableHeaderView"))
+                 .and_then(|head| keyed(head, "rect", "frame"));
+-            self.foot = head
++            let head = head
+                 .map(|frame| number(frame, "height"))
+                 .transpose()?
+                 .flatten()
+                 .unwrap_or(0.0);
++            // A grouped table starts with a gap when it has no head, and its foot
++            // stands below the one of a section.
++            let grouped = matches!(element.attr("style"), Some("grouped" | "insetGrouped"));
++            let gap = if grouped && head == 0.0 { 35.0 } else { 0.0 };
++            let below = match number(element, "sectionFooterHeight")? {
++                _ if !grouped => 0.0,
++                Some(-1.0) => 17.0,
++                None => 22.0,
++                Some(height) => height,
++            };
++            // The head is as wide as the table, but for wheels, which have one size.
++            let wheels = element.children.iter().any(|child| {
++                child.attr("key") == Some("tableHeaderView")
++                    && child.name == "datePicker"
++                    && child.attr("style") == Some("wheels")
++            });
++            self.foot = TableEnds {
++                gap,
++                at: head + gap + below,
++                width: (!wheels).then_some(width),
++            };
+         }
+         let [x, y, width, height] = self
+             .frame_overrides
+@@ -1088,11 +1121,10 @@ impl<'a> Encoder<'a> {
+             self.graph
+                 .set(object, "UIBounds", doubles(&[0.0, 0.0, width, height]));
+         }
+-        self.graph.set(
+-            object,
+-            "UICenter",
+-            doubles(&[x + width / 2.0, y + height / 2.0]),
+-        );
++        let center = [x + width / 2.0, y + height / 2.0];
++        if center != [0.0; 2] {
++            self.graph.set(object, "UICenter", doubles(&center));
++        }
+ 
+         Ok([x, y, width, height])
+     }
+@@ -1164,6 +1196,13 @@ impl<'a> Encoder<'a> {
+         let mask = match autoresizing_mask(element) {
+             _ if element.attr("key") == Some("navigationBar") => 2,
+             0 if element.name == "toolbar" => 10,
++            // Frostline: a page with a width or a height of its own.
++            _ if element.attr("key") == Some("view")
++                && self.document.child("scenes").is_some()
++                && has_size(element) =>
++            {
++                36
++            }
+             mask => mask,
+         };
+         if mask != 0 {
+@@ -1198,8 +1237,11 @@ impl<'a> Encoder<'a> {
+             for key in ["x", "y", "width", "height"] {
+                 values.push(number(stretch, key)?.unwrap_or(0.0));
+             }
+-            self.graph
+-                .set(object, "UIContentStretch", doubles(&values));
++            // The whole view is what it has without the setting.
++            if values != [0.0, 0.0, 1.0, 1.0] {
++                self.graph
++                    .set(object, "UIContentStretch", doubles(&values));
++            }
+         }
+         // A text view that does not scroll shows all of its text.
+         if yes(element, "clipsSubviews")
+@@ -1840,6 +1882,17 @@ fn white(color: &Element) -> bool {
+     }
+ }
+ 
++/// Frostline: whether `view` holds a constraint for its own width or height.
++fn has_size(view: &Element) -> bool {
++    view.children_named("constraints")
++        .flat_map(|list| &list.children)
++        .filter(|one| one.peek("placeholder") != Some("YES"))
++        .any(|one| {
++            one.peek("secondItem").is_none()
++                && one.peek("firstItem").is_none_or(|first| view.peek("id") == Some(first))
++        })
++}
++
+ /// Frostline: how firmly a new object of the class keeps to the size of its
+ /// content, across and down.
+ fn own_hugging(element: &Element) -> (f64, f64) {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+index 9ea04c8..efbde7c 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+@@ -98,14 +98,21 @@ impl Encoder<'_> {
+                     .children
+                     .iter()
+                     .find(|e| e.attr("key") == Some("contentView"));
+-                let tinted = content.is_some_and(|view| keyed(view, "color", "tintColor").is_some());
+                 let content = content.map(|view| self.object_for(view)).transpose()?;
+                 if let Some(content) = content
+-                    && vibrancy.is_some()
+-                    && !tinted
++                    && let Some(vibrancy) = vibrancy
+                 {
+-                    let white = self.system_color("whiteColor", Fallback::White(1.0, 1.0));
+-                    self.graph.set(content, "UITintColor", white);
++                    // Whatever the document says: nearly black or white for a label
++                    // on a material of the system, white for all else.
++                    let blur = vibrancy.child("blurEffect").map_or(4, blur_style);
++                    let tint = if blur < 6 || vibrancy.attr("style") != Some("label") {
++                        self.system_color("whiteColor", Fallback::White(1.0, 1.0))
++                    } else {
++                        let gray = if blur < 16 { 0.0 } else { 1.0 };
++                        let parts = super::color_values_precision(Fallback::White(gray, 0.96), false);
++                        self.graph.shared("UIColor", parts)
++                    };
++                    self.graph.put(content, "UITintColor", tint);
+                 }
+                 self.graph
+                     .set(object, "UIVisualEffectViewContentView", content);
+@@ -141,11 +148,15 @@ impl Encoder<'_> {
+             .set(object, "UIActivityIndicatorViewStyle", legacy);
+         // Frostline: one that hides starts hidden, unless it turns already.
+         // The word hidden counts for none that stays when it stops.
+-        if !yes(element, "hidesWhenStopped") {
++        let hides = yes(element, "hidesWhenStopped");
++        if !hides {
+             self.graph.set(object, "UIHidesWhenStopped", false);
++        }
++        if !yes(element, "animating") {
+             self.graph.remove(object, "UIHidden");
+-        } else if !yes(element, "animating") {
+-            self.graph.replace(object, "UIHidden", true);
++            if hides {
++                self.graph.set(object, "UIHidden", true);
++            }
+         }
+         if yes(element, "animating") {
+             self.graph.set(object, "UIAnimating", true);
+@@ -316,7 +327,8 @@ impl Encoder<'_> {
+         let (automatic, old) = match style {
+             4 | 6..=9 => (Some(4_i64), 1_i64),
+             5 | 10 => (Some(5), 0),
+-            11..=15 => (None, 1),
++            11..=14 => (None, 1),
++            15 => (None, 0),
+             16.. => (None, 2),
+             old => (None, old),
+         };
+@@ -401,6 +413,7 @@ fn blur_style(element: &Element) -> i64 {
+             ("extraLight", 0),
+             ("light", 1),
+             ("dark", 2),
++            ("extraDark", 3),
+             ("regular", 4),
+             ("prominent", 5),
+             ("systemUltraThinMaterial", 6),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index 004e705..479cf19 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -414,6 +414,26 @@ impl Encoder<'_> {
+         Ok(None)
+     }
+ 
++    /// A text of a text view. One that takes more than 512 bytes in memory can
++    /// change: a letter takes one byte when all are of the old Mac's letters, and
++    /// two otherwise.
++    fn long_text(&mut self, text: &str) -> Id {
++        const MAC: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø\
++            ¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
++        let long = if text.chars().all(|one| one.is_ascii() || MAC.contains(one)) {
++            text.chars().count() > 512
++        } else {
++            text.encode_utf16().count() > 256
++        };
++        if !long {
++            return self.graph.string(text);
++        }
++        let object = self.graph.object("NSMutableString");
++        self.graph
++            .set(object, "NS.bytes", Value::Data(text.as_bytes().to_vec()));
++        object
++    }
++
+     /// The text of a text view; the alignment too where the text is rich.
+     fn text_view_content(&mut self, element: &Element, object: Id) -> Result<Option<i64>, String> {
+         // Frostline: Interface Builder keeps the rich text beside a plain one.
+@@ -465,6 +485,7 @@ impl Encoder<'_> {
+         let short = self.localized && !text.is_empty() && text.len() <= 9 && text.is_ascii();
+         let string = match self.short_texts.get(text).filter(|_| short) {
+             Some(string) => *string,
++            None if !self.localized => self.long_text(text),
+             None => self.text(element, "text", text),
+         };
+         if short {
+@@ -494,7 +515,7 @@ impl Encoder<'_> {
+         let plain = if short {
+             string
+         } else {
+-            self.graph.string(text)
++            self.long_text(text)
+         };
+         self.graph.set(styled, "NSString", plain);
+         self.graph.set(styled, "NSAttributes", attributes);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+index cc9c057..075d299 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+@@ -243,12 +243,21 @@ impl Encoder<'_> {
+         Ok(self.graph.dictionary("NSDictionary", &entries))
+     }
+ 
+-    pub fn navigation_item(&mut self, element: &Element, bar: Option<Id>) -> Result<Id, String> {
+-        let object = self.swapped(element, "UINavigationItem");
+-        self.bind(id_of(element)?, object);
+-        self.objects.push(object);
++    /// The title in a bar: without the spaces around it, and one of spaces alone in
++    /// quotes. Then it is no text for a translation.
++    fn bar_title(&mut self, element: &Element, title: &str) -> Id {
++        let space = |letter: char| letter.is_whitespace() || letter == '\u{200b}';
++        match title.trim_matches(space) {
++            "" => self.graph.string(&format!("“{title}”")),
++            shown if shown != title => self.graph.string(shown),
++            _ => self.text(element, "title", title),
++        }
++    }
++
++    /// What a bar shows for the title of `element`, when it has one.
++    pub fn title_in_bar(&mut self, element: &Element, object: Id) {
+         if let Some(title) = element.attr("title").filter(|title| !title.is_empty()) {
+-            let title = self.text(element, "title", title);
++            let title = self.bar_title(element, title);
+             self.graph.set(object, "UITitle", title);
+             let attributes = self.graph.dictionary("NSDictionary", &[]);
+             let styled = self.graph.object("NSAttributedString");
+@@ -256,6 +265,13 @@ impl Encoder<'_> {
+             self.graph.set(styled, "NSAttributes", attributes);
+             self.graph.set(object, "UIAttributedTitle", styled);
+         }
++    }
++
++    pub fn navigation_item(&mut self, element: &Element, bar: Option<Id>) -> Result<Id, String> {
++        let object = self.swapped(element, "UINavigationItem");
++        self.bind(id_of(element)?, object);
++        self.objects.push(object);
++        self.title_in_bar(element, object);
+         for (key, single, multiple) in [
+             (
+                 "leftBarButtonItem",
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+index f4839e7..e5df16d 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+@@ -317,6 +317,18 @@ pub(super) fn views(element: &Element) -> Vec<Record> {
+         .collect()
+ }
+ 
++/// The views in `element` that are not there without a condition, by id. They keep
++/// their frames, also when a size class has them.
++pub(in crate::cli::ibtool) fn left_out_views(element: &Element) -> Vec<&str> {
++    element
++        .children_named("variation")
++        .filter(|variation| variation.peek("key") == Some("default"))
++        .flat_map(|variation| changes(variation, "subviews"))
++        .filter(|change| change.name == "exclude")
++        .filter_map(|change| change.peek("reference"))
++        .collect()
++}
++
+ /// The views that `element` does not have on `screen`, by id.
+ pub(super) fn absent_views(element: &Element, screen: Condition) -> Vec<String> {
+     let own = Presence::of_element(element, "subviews");
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/words.rs b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+index c45f557..e79dcc3 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/words.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+@@ -104,6 +104,22 @@ type Row = (
+     Kind,
+ );
+ 
++/// Everything that a finger works.
++const CONTROLS: &[&str] = &[
++    "button",
++    "colorWell",
++    "control",
++    "datePicker",
++    "pageControl",
++    "pasteControl",
++    "refreshControl",
++    "segmentedControl",
++    "slider",
++    "stepper",
++    "switch",
++    "textField",
++];
++
+ #[rustfmt::skip]
+ const ROWS: &[Row] = &[
+     (&["label"], "enablesMarqueeWhenAncestorFocused", "UIEnablesMarqueeWhenAncestorFocused", Kind::Says(true)),
+@@ -127,10 +143,11 @@ const ROWS: &[Row] = &[
+     (&["button"], "reversesTitleShadowWhenHighlighted", "UIReversesTitleShadowWhenHighlighted", Kind::Says(true)),
+     (&["button"], "showsTouchWhenHighlighted", "UIShowsTouchWhenHighlighted", Kind::Says(true)),
+     (&["button"], "role", "UIButtonRole", Kind::Word(&[("normal", 0), ("primary", 1), ("cancel", 2), ("destructive", 3)])),
+-    (&["button"], "showsMenuAsPrimaryAction", "UIContextMenuIsPrimary", Kind::Says(true)),
++    (CONTROLS, "showsMenuAsPrimaryAction", "UIContextMenuIsPrimary", Kind::Says(true)),
+     (&["button"], "changesSelectionAsPrimaryAction", "UIButtonChangesSelectionAsPrimaryAction", Kind::Says(true)),
+     (&["button", "slider"], "preferredBehavioralStyle", "UIBehavioralStyle", Kind::Word(IDIOMS)),
+-    (&["button", "segmentedControl", "datePicker"], "toolTip", "UIToolTip", Kind::Text),
++    (&["textView"], "layoutManager", "UITextViewTextKitCodingFlavor", Kind::Word(&[("textKit1", 1), ("textKit2", 2)])),
++    (CONTROLS, "toolTip", "UIToolTip", Kind::Text),
+     (&["button", "imageView"], "adjustsImageSizeForAccessibilityContentSizeCategory", "UIAdjustsImageSizeForAccessibilityContentSizeCategory", Kind::Says(true)),
+     (&["button"], "titleShadowOffset", "UITitleShadowOffset", Kind::Size),
+     (&["textField"], "clearsOnBeginEditing", "UIClearsOnBeginEditing", Kind::Says(true)),
