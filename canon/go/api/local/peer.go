@@ -123,12 +123,22 @@ func inspect(p *Peer, pidfd int, hidden Hidden) error {
 		if ferr != nil {
 			return errors.Join(err, ferr) // the process is gone or cannot be read: refuse
 		}
-		nnp, cgroup = f.NoNewPrivs, "0::"+f.Cgroup+"\n"
+		p.takeHidden(&f, pidfd)
+		return nil
 	}
+	p.take(nnp, cgroup, pidfd)
+	return nil
+}
+
+// take puts what was read of the peer into p, and only then asks pidfd whether the peer lived through the reads.
+func (p *Peer) take(nnp bool, cgroup string, pidfd int) {
 	p.NoNewPrivs, p.Cgroup = nnp, cgroup
 	p.DeviceCgroup = devicecg.ActsForDevice(p.Cgroup)
 	p.Alive = !exited(pidfd)
-	return nil
+}
+
+func (p *Peer) takeHidden(f *procfacts.Facts, pidfd int) {
+	p.take(f.NoNewPrivs, "0::"+f.Cgroup+"\n", pidfd)
 }
 
 // hiddenFacts asks hidden about a peer /proc did not show: only while the peer lives, named by its pidfd's inode, and only when
@@ -161,11 +171,13 @@ func InspectSender(s *wire.Sender, hidden Hidden) (Peer, error) {
 	}
 	p := Peer{PID: s.PID, UID: s.UID, GID: s.GID}
 	ids, err := statusIdentity(procRoot+"/"+strconv.Itoa(int(s.PID))+"/status", "sender")
-	if err != nil {
-		if _, ferr := hiddenFacts(&p, int(s.Pidfd.Fd()), hidden); ferr != nil { // its ids are all the credentials, or refused
+	if err != nil { // hidden: one answer, read now, says its ids (all the credentials, or refused) and what inspect reads
+		f, ferr := hiddenFacts(&p, int(s.Pidfd.Fd()), hidden)
+		if ferr != nil {
 			return Peer{}, errors.Join(err, ferr)
 		}
-		ids = [4]uint32{s.UID, s.UID, s.GID, s.GID}
+		p.takeHidden(&f, int(s.Pidfd.Fd()))
+		return p, nil
 	}
 	// The kernel's credentials were attached when the call was written; the process's credentials now must still be
 	// those (a setuid exec or a setresuid since then is refused).

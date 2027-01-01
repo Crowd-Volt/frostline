@@ -479,17 +479,44 @@ func TestAHiddenSenderIsReadByTheNamespaceService(t *testing.T) {
 	uid, gid := me(), uint32(os.Getgid())                                            //nolint:gosec // a gid
 	sender := &wire.Sender{Pidfd: file, PID: int32(os.Getpid()), UID: uid, GID: gid} //nolint:gosec // a pid
 	mine := procfacts.Facts{Cgroup: "/user.slice/x.scope", UIDs: [4]uint32{uid, uid, uid, uid}, GIDs: [4]uint32{gid, gid, gid, gid}}
-	p, err := InspectSender(sender, func(int32, uint64) (procfacts.Facts, error) { return mine, nil })
-	if err != nil || !p.Alive || p.Cgroup != "0::/user.slice/x.scope\n" {
+	asked := 0
+	says := func(f procfacts.Facts) Hidden {
+		return func(int32, uint64) (procfacts.Facts, error) { asked++; return f, nil }
+	}
+	p, err := InspectSender(sender, says(mine))
+	if err != nil || !p.Alive || p.NoNewPrivs || p.DeviceCgroup || p.Cgroup != "0::/user.slice/x.scope\n" {
 		t.Fatalf("%+v %v", p, err)
+	}
+	if asked != 1 { // each costs the caller two milliseconds and more, and one answer holds all that is checked
+		t.Fatalf("the service was asked %d times about one sender", asked)
+	}
+	sealed := mine
+	sealed.NoNewPrivs = true
+	if p, err = InspectSender(sender, says(sealed)); err != nil || !p.NoNewPrivs {
+		t.Fatalf("a hidden sender that set NoNewPrivs: %+v %v", p, err)
 	}
 	if _, err = InspectSender(sender, nil); err == nil {
 		t.Fatal("a hidden sender was admitted with no namespace service")
 	}
 	changed := mine
 	changed.GIDs[1] = gid + 1
-	if _, err = InspectSender(sender, func(int32, uint64) (procfacts.Facts, error) { return changed, nil }); err == nil {
+	if _, err = InspectSender(sender, says(changed)); err == nil {
 		t.Fatal("a hidden sender whose effective gid changed was admitted")
+	}
+	gone := exec.CommandContext(t.Context(), "true")
+	if err = gone.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := unix.PidfdOpen(gone.Process.Pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := os.NewFile(uintptr(ended), "pidfd")
+	defer func() { _ = other.Close() }()
+	during := func(int32, uint64) (procfacts.Facts, error) { _ = gone.Wait(); return mine, nil } // it ends while the service reads it
+	p, err = InspectSender(&wire.Sender{Pidfd: other, PID: sender.PID, UID: uid, GID: gid}, during)
+	if err == nil && p.Alive {
+		t.Fatal("a hidden sender that ended during the reads is said to live")
 	}
 }
 
