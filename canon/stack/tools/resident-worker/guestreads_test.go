@@ -54,6 +54,8 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"ctrldispatch.go:expireRows":        "host: the launch's own run folder's rows.json (the session's run, not the app run)",
 	"clockhold.go:clockHoldMain":        "host: the runner's lock on the phone's time page, a descriptor the runner opened; it waits for the runner's whole life",
 	"clockhold.go:writeClockNote":       "host: the run's control folder (R/control), O_NOFOLLOW",
+	"serviceclient.go:toolsDir":         "host: this program's own path, in the kit",
+	"serviceclient.go:insideNamespace":  "host: the record of the namespace service, in a folder that only root writes",
 	"shaderservice.go:again":            "host: the launch's own run folder's flmsl.log, O_NOFOLLOW, and /dev/null",
 	"dnssd.go:followResolver":           "host: the machine's resolver file, or the namespace service's copy of it, which the device sees read-only",
 	"framelogs.go:flushTail":            "host: the copied frame logs' tail in the launch's run folder",
