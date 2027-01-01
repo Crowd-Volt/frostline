@@ -1,6 +1,6 @@
-# Frostline 0.6.0: known issues and limits
+# Frostline 0.6.1: known issues and limits
 
-Release 0.6.0 is build 4.41.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.6.1 is build 4.42.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -167,6 +167,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   `--expect-*` to learn it in the call. `key back` always waits.
 - **A covered element is not what you tap.** A sheet or a floating window (a dev-tools button, a debug overlay) takes the
   touch. `look` leaves covered elements out and `tap` names what is on top in `covered_by`.
+- **A value given with `--secrets`** is on no disk once the app has read it, and `down` removes what a stopped start left. The memory of Frostline's own
+  service can still hold it after `down`, until that service ends. Other programs of your account cannot read that memory; root can.
 - **No session** is the error `no-session` (exit 3): run `frostline up APP` first. Another person's device is
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
@@ -287,7 +289,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   works without them.
 - A `test xctest` session ends at its `--minutes` (default 10, up to 1440). Run a long suite in parts:
   `--max-tests-per-session auto` sizes each part to end before that bound. `--devices N` runs it on several devices at once, and
-  `--shard K/N` on several machines (TESTING.md, "Several devices, several machines").
+  `--shard K/N` on several machines (TESTING.md, "Several devices, several machines"). All shards need the same release of Frostline.
+- Code coverage and the answers to `simctl` were not tried on iOS 27.2 yet.
 
 ## Team boxes and isolation
 

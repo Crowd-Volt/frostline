@@ -40,7 +40,7 @@ jobs:
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
 ```
 
-A failed XCTest or Swift Testing test stands in the comment with its reason, and as an error on its line under *Files changed* (GitHub shows ten of one
+From 0.6.1, a failed XCTest or Swift Testing test stands in the comment with its reason, and as an error on its line under *Files changed* (GitHub shows ten of one
 step). The path that the build machine wrote is cut to the one in your repository, so check the repository out in the job that runs the tests. When XCTest
 names no line, as for a tap on a button that is not there, the error stands where the test begins and says so. No token is needed for these errors: a
 pull request from a fork gets them too.
@@ -233,7 +233,7 @@ Several: each job of a matrix runs one shard, and a last job puts them together.
 ```
 
 No server shares the suite out: every job reads the same products and works out the same parts. So the report checks them. It is red, and says why, when
-a shard left no results, when two jobs ran the same shard, or when the shards were not parts of one plan (other products, another N, other timings).
+a shard left no results, when two jobs ran the same shard, or when the shards were not parts of one plan (other products, another N, other timings, or another release of Frostline on one of the runners).
 Make `report` the required check of the branch. It writes one JUnit file, one comment, and a `summary.json` whose times share a later run out
 evenly: keep it in the actions cache and pass it as `xctest-timings`, the same file to every shard. Flows are not sharded: give them a job of their own.
 
@@ -288,8 +288,8 @@ The recording shows the phone fold. XCUITests fold it with Xcode's own `XCUIDevi
 | `devices` | `1` | devices a suite of flows runs on at once, 1 to 8 |
 | `xctest-devices` | `1` | devices an XCTest target runs on at once, 1 to 8 |
 | `xctest-shard` | | `I/N`: the part of the XCTest targets this job of a matrix runs |
-| `xctest-iterations` | `1` | the most runs of a test that fails, 1 to 20: with 2 or more it runs again, and one that passes then is called flaky and does not fail the job |
-| `xctest-coverage` | `false` | `true` writes which lines the tests reached, as `lcov.info` beside each target's results ([code coverage](../canon/docs/TESTING.md#code-coverage)). Takes `llvm-profdata` and `llvm-cov` on the runner |
+| `xctest-iterations` | `1` | from 0.6.1: the most runs of a test that fails, 1 to 20: with 2 or more it runs again, and one that passes then is called flaky and does not fail the job |
+| `xctest-coverage` | `false` | from 0.6.1: `true` writes which lines the tests reached, as `lcov.info` beside each target's results ([code coverage](../canon/docs/TESTING.md#code-coverage)). Takes `llvm-profdata` and `llvm-cov` on the runner |
 | `xctest-timings` | | the `summary.json` of an earlier run, whose times share the test classes out |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |
 | `comment` | `true` | post (and update) a results comment on the pull request |
