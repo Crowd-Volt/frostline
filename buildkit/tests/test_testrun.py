@@ -1,4 +1,6 @@
 """swb/testrun.py: the file that describes a run, and what comes out of Frostline's answer. Every sentence of a log here is one that a phone wrote."""
+import contextlib
+import io
 import json
 import os
 import plistlib
@@ -56,7 +58,7 @@ class Runs(Case):
         return one
 
     def phone(self):
-        return testrun.Phone('p', 'flb-my_shop-', self.dir / 'products/ShopTests', self.dir / 'results', 30)
+        return testrun.Phone('p', 'flb-my_shop-', self.dir / 'products/ShopTests', self.dir / 'results', 30, runs=getattr(self, 'runs', 1))
 
     def ran(self, bundle, tests=(), log=(), app=(), answer=(), junit=None, pictures=()):
         """What Phone.run() makes of a run with these TESTS, [(name, result, more)], and this LOG"""
@@ -251,6 +253,48 @@ class Runs(Case):
         self.assertEqual({one.name[-3:]: one.state for one in results}, {'a()': 'passed', 'b()': 'crashed', 'c()': 'crashed', 'd()': 'passed'})
         self.assertEqual(len(lacking), 1, 'the last run says no reason for its exit status')
         self.assertEqual([[words[at + 1] for at, one in enumerate(words) if one == '--only'] for words in self.said(self.frostline)], [[], ['ShopTests.Suite/c()', 'ShopTests.Suite/d()'], ['ShopTests.Suite/d()']])
+
+    def test_failed_tests_run_again_when_that_is_asked(self):
+        asked = ['--retry-tests-on-failure', '--test-iterations', '4']
+        passed = '<testsuites><testcase classname="ShopTests.ShopTests" name="testOne" time="0.1"/></testsuites>'
+        for kind in ('hosted', 'logic'):
+            for runs, words in ((1, []), (4, asked)):
+                self.runs = runs
+                self.ran(self.bundle(kind, tests=('testOne',)), [('testOne', 'passed')], junit=passed)
+                self.assertEqual([self.words()[at:at + 3] for at, one in enumerate(self.words()) if one == asked[0]], [words] if words else [])
+                self.assertEqual('--test-iterations' in self.words(), bool(words))
+
+    def test_a_test_that_passes_when_it_runs_again(self):
+        """It is right, and what it said the first time stays: in an app from summary.json, without one from JUnit's file"""
+        said = 'ShopTests/ShopTests.swift:4: XCTAssertTrue failed - planted'
+        first = [(str(self.source), '4', 'XCTAssertTrue failed - planted')]
+        log = ["Test Case '-[ShopTests.ShopTests testOne]' started.", "Test Case '-[ShopTests.ShopTests testOne]' passed (0.1 seconds)."]
+        results, lacking = self.ran(self.bundle(tests=('testOne',)), [('testOne', 'flaky', {'failures': [said]})], log)
+        self.assertEqual([(one.state, one.right, one.failures) for one in results], [('flaky', True, first)])
+        self.assertEqual(lacking, [])
+        written = '<testsuites><testcase classname="ShopTests.ShopTests" name="testOne" time="0.1"><flakyFailure message="x">%s</flakyFailure><flakyFailure message="y">another</flakyFailure></testcase></testsuites>' % said
+        bundle = self.bundle('logic', tests=('testOne',))
+        results, lacking = self.ran(bundle, junit=written, log=log)
+        self.assertEqual([(one.state, one.right, one.failures) for one in results], [('flaky', True, first)])
+        suite = ElementTree.fromstring(testrun.junit([(bundle, results, lacking)])).find('testsuite')
+        self.assertEqual((suite.get('failures'), suite.get('errors'), suite.find('testcase/flakyFailure').text, suite.find('testcase/failure')), ('0', '0', '%s:4: XCTAssertTrue failed - planted' % self.source, None))
+
+    def test_the_tests_after_a_program_that_ended_and_passed_later(self):
+        """The test that ended the program is flaky then, and those behind it still have to run"""
+        def junit(**tests): return '<testsuites>%s</testsuites>' % ''.join('<testcase classname="ShopTests.SwiftTesting" name="%s()">%s</testcase>' % (name, inside) for name, inside in tests.items())
+        results, lacking = self.ran(self.bundle('logic', tests=(), swift=[('Suite', name + '()') for name in 'abc']), junit=[junit(a='', b='<flakyFailure>it ended</flakyFailure>'), junit(c='')])
+        self.assertEqual(({one.name[-3:]: one.state for one in results}, lacking), ({'a()': 'passed', 'b()': 'flaky', 'c()': 'passed'}, []))
+
+    def test_what_a_person_is_told_of_a_flaky_test(self):
+        command, flaky = load('swb/commands/test.py'), testrun.Result('ShopTests/ShopTests/testOne', 'flaky', 0.5, [('/a/B.swift', '4', 'planted')])
+        for results, code, last in (([flaky, testrun.Result('T/S/testTwo', 'passed')], 0, '2 tests: 1 passed, 1 flaky, in 1.0 s'), ([flaky], 0, '1 test: 0 passed, 1 flaky, in 1.0 s'),
+                                    ([flaky, testrun.Result('T/S/testTwo', 'failed')], 1, '2 tests: 0 passed, 1 failed, 1 flaky, in 1.0 s')):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                command.tell_failures(self.bundle(), results, [], self.dir)
+                self.assertEqual(command.tell([(self.bundle(), results, [])], 1.0, ''), code)
+            self.assertEqual(out.getvalue().splitlines()[-1], last)
+            self.assertIn('/a/B.swift:4: warning: ShopTests/ShopTests/testOne: failed at first and passed when it ran again: planted\n', out.getvalue())
+            self.assertIn('flaky    ShopTests/ShopTests/testOne (0.500 s)\n', out.getvalue())
 
     def test_a_class_that_ends_in_its_setup(self):
         said = {'ok': False, 'finished': True, 'skipped_classes': ['ShopTests.ShopTests']}

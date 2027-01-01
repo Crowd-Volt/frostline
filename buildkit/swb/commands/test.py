@@ -349,6 +349,10 @@ def tell_failures(bundle, results, lacking, kept):
             print('  after the step: %s' % one.step)
         if one.picture:
             print('  the screen at that moment: %s' % one.picture)
+    for one in results:
+        if one.state == 'flaky':
+            path, line, text = (one.failures or [('', '', 'it did not say why')])[0]
+            print('%swarning: %s: failed at first and passed when it ran again: %s' % ('%s:%s: ' % (path, line) if path else '', one.name, short(text)))
     for sentence in lacking:
         print('error: %s: %s' % (bundle.name, sentence))
     sys.stdout.flush()
@@ -364,11 +368,11 @@ def tell(outcomes, seconds, asked):
     for one in results:
         print('%-8s %s%s%s' % ({'missing': 'no result', 'expected_failure': 'passed'}.get(one.state, one.state), one.name, ' (%.3f s)' % one.seconds if one.seconds is not None else '',
                                ' (a failure that it expects)' if one.state == 'expected_failure' else ': ' + told(one.failures[0]) if one.state == 'skipped' and one.failures else ''))
-    count = {state: sum(one.state == state for one in results) for state in ('failed', 'crashed', 'skipped', 'missing')}
-    right = sum(one.right and one.state != 'skipped' for one in results)
+    count = {state: sum(one.state == state for one in results) for state in ('failed', 'crashed', 'flaky', 'skipped', 'missing')}
+    right = sum(one.right and one.state not in ('skipped', 'flaky') for one in results)
     words = ['%d passed' % right, *('%d %s' % (many, {'missing': 'without a result'}.get(state, state)) for state, many in count.items() if many)]
     print('%d test%s%s: %s, in %.1f s' % (len(results), '' if len(results) == 1 else 's', asked, ', '.join(words), seconds), flush=True)
-    return 1 if wrong else UNPROVED if lacking or not right else 0
+    return 1 if wrong else UNPROVED if lacking or not (right or count['flaky']) else 0
 
 
 def test(options):
@@ -395,7 +399,7 @@ def tested(options, project=None):
     kept, phones = project.work / 'tests', {}
     for one in bundles:
         one.shown += [runs.seen(each, kept / 'shown') for each in runs.reads_its_source(one.sources)]
-        phones[one.name] = phone = runs.Phone(options.device, 'flb-%s-' % project.work.name, kept / 'products' / re.sub(r'[^\w.-]', '_', one.name), kept / 'results', options.minutes, options.hang)
+        phones[one.name] = phone = runs.Phone(options.device, 'flb-%s-' % project.work.name, kept / 'products' / re.sub(r'[^\w.-]', '_', one.name), kept / 'results', options.minutes, options.hang, options.runs)
         phone.describe(lean(one, phone.products, project.failures()))
         phone.names(one)
     choose(bundles, options)
@@ -438,7 +442,7 @@ def parsed(words):
 
 def add(commands):
     one = flb.project_words(commands.add_parser('test', help='build the tests and run them on a phone', description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter))
-    one.set_defaults(call=test, config=None, configurations=((), ()))
+    one.set_defaults(call=test, config=None, configurations=((), ()), runs=1)
     one.add_argument('--only', action='append', metavar='NAME', help='run only these: TARGET, TARGET/SUITE, TARGET/SUITE/TEST, or a suite or a test by its name alone; may be given several times')
     one.add_argument('--skip', action='append', metavar='NAME', help='leave these out, named in the same way')
     one.add_argument('--no-scripts', action='store_true', help='without the scripts that the scheme has for a build')

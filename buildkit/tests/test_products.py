@@ -27,6 +27,14 @@ class Products(Stands):
         return self.run_tool(sys.executable, self.dir / 'kit/bin/flb', 'xcodebuild', *words, code=code, cwd=self.dir / cwd,
                              env={'FLB_CACHE': str(self.dir / 'cache'), 'BKIT_PREFIX': str(self.dir / 'kit'), 'FROSTLINE': str(self.frostline)})
 
+    def runs(self, *words, **more):
+        """What the phone was asked about tests that fail, for the xcodebuild line WORDS, once for each bundle that ran"""
+        before = len(self.said(self.frostline))
+        self.line(*words, **more)
+        ran = [one for one in self.said(self.frostline)[before:] if '--junit' in one]
+        self.assertTrue(ran)
+        return {one[one.index('--test-iterations') + 1] if '--retry-tests-on-failure' in one else None for one in ran}
+
     @property
     def folder(self):
         return self.dir / 'checklist/out/Build/Products'
@@ -104,6 +112,10 @@ class Products(Stands):
         self.assertEqual((few['ChecklistTests']['EnvironmentVariables'], few['ChecklistTests']['CommandLineArguments'], few['ChecklistTests']['SkipTestIdentifiers']), ({'HERE': 'yes'}, ['-few'], ['TitleTests/testB']))
         self.assertIn('1 test of 2: 1 passed'.replace('1 test of 2: 1', '2 tests: 2'), self.line('test-without-building', *LINE).stdout, 'the default plan')
         self.assertIn('2 tests of 3: 2 passed', self.line('test-without-building', *LINE, '-testPlan', 'Few').stdout)
+        again = ['-retry-tests-on-failure', '-test-iterations', '5']
+        for action in ('test-without-building', 'test'):
+            self.assertEqual((self.runs(action, *LINE), self.runs(action, *LINE, *again)), ({None}, {'5'}), action)
+        self.assertEqual(self.runs('test-without-building', '-xctestrun', self.folder / names[1], '-retry-tests-on-failure'), {'3'})
         self.line('build-for-testing', *LINE, '-testPlan', 'Few')
         self.assertEqual(self.made(), names, 'the file of the other plan stays as it is')
         self.assertIn('has no test plan No', self.line('build-for-testing', *LINE, '-testPlan', 'No', code=65).stderr)
@@ -188,6 +200,7 @@ class Products(Stands):
         self.assertIn('passed   Kit/KitTests/testA', self.line('test-without-building', '-xctestrun', self.dir / 'elsewhere/Kit-Package_iphonesimulator27.3-arm64.xctestrun', cwd='.').stdout)
         self.assertNotIn('--same-path', self.said(self.frostline)[-2], 'no folder of the machine that built it')
         self.assertIn('passed   Kit/KitTests/testA', self.line('test', *line, cwd='Kit').stdout)
+        self.assertEqual(self.runs('test', *line, '-retry-tests-on-failure', cwd='Kit'), {'3'})
         self.assertIn('does not contain a scheme named "No"', self.line('build-for-testing', '-scheme', 'No', '-sdk', 'iphonesimulator', code=65, cwd='Kit').stderr)
         self.assertIn('there is no test target Nope; there are: KitTests', self.line('build-for-testing', *line, '-only-testing:Nope', code=65, cwd='Kit').stderr)
 

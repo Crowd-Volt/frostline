@@ -22,11 +22,11 @@ REFUSED_ACTIONS = {
 # ---- options with a word behind them
 TAKEN = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-sdk', '-arch', '-destination', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-xcconfig', '-jobs',
          '-testPlan', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration', '-testProductsPath', '-xctestrun', '-toolchain', '-resultBundlePath',
-         '-downloadPlatform', '-downloadComponent', '-convert-project'}
+         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project'}
 SWITCHES = {'-enableCodeCoverage': 'the tests run and no line is counted: make products with build-for-testing and run them with frostline test xctest --enable-code-coverage', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
 IDLE_VALUES = {'-resultStreamPath', '-resultBundleVersion', '-packageCachePath', '-packageAuthorizationProvider', '-defaultPackageRegistryURL', '-scmProvider', '-collect-test-diagnostics',
-               '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance', '-test-iterations',
-               '-test-repetition-relaunch-enabled', '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
+               '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance',
+               '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
                '-maximum-concurrent-test-simulator-destinations', '-maximum-concurrent-test-device-destinations', '-testLanguage', '-testRegion', '-enablePerformanceTestsDiagnostics',
                '-test-enumeration-style', '-test-enumeration-format', '-test-enumeration-output-path',
                '-archivePath', '-exportPath', '-exportOptionsPlist', '-localizationPath', '-exportLanguage', '-defaultLanguage', '-importPath', '-buildVersion', '-architectureVariant',
@@ -35,10 +35,10 @@ FULFILLED_VALUES = {'-packageFingerprintPolicy', '-packageSigningEntityPolicy', 
 
 # ---- options that stand alone
 QUESTIONS = ('-version', '-list', '-showsdks', '-showdestinations', '-showBuildSettings', '-resolvePackageDependencies', '-help', '-usage')
-FLAGS = {'-quiet', '-verbose', '-json', '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', *QUESTIONS}
+FLAGS = {'-quiet', '-verbose', '-json', '-retry-tests-on-failure', '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', *QUESTIONS}
 FULFILLED = {'-skipPackagePluginValidation', '-skipMacroValidation', '-skipPackageSignatureValidation', '-skipPackageUpdates', '-parallelizeTargets', '-hideShellScriptEnvironment',
              '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', '-skipUnavailableActions'}
-IDLE = {'-showBuildTimingSummary', '-disablePackageRepositoryCache', '-retry-tests-on-failure', '-run-tests-until-failure', '-includeScreenshots', '-mergeImport'}
+IDLE = {'-showBuildTimingSummary', '-disablePackageRepositoryCache', '-run-tests-until-failure', '-includeScreenshots', '-mergeImport'}
 SETUP = {'-runFirstLaunch', '-checkFirstLaunchStatus', '-license', '-downloadAllPlatforms', '-prepareDeviceSupport'}
 REFUSED = {
     '-exportArchive': '-exportArchive makes a file for the App Store or for a real iPhone, and these tools make neither: ' + ON_A_MAC,
@@ -60,6 +60,7 @@ KNOWN = {*TAKEN, *SWITCHES, *IDLE_VALUES, *FULFILLED_VALUES, *FLAGS, *FULFILLED,
 ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun'}
 SETTING = re.compile(r'([A-Za-z_]\w*(?:\[[^\]=]*=?[^\]]*\])*)=(.*)', re.S)
 DEFAULT = re.compile(r'-([A-Z]\w+)=(.*)', re.S)                     # a preference of Xcode's for this one call
+RUNS = 3, 20                                                        # the most runs of a test that fails: Xcode's number without one, and the most that Frostline takes
 JOBS = 'IDEBuildOperationMaxNumberOfConcurrentCompileTasks'
 
 
@@ -118,6 +119,21 @@ class Line:
         """The value of the build SETTING on the line, without the quotes that some shells leave in it"""
         found = [SETTING.fullmatch(one)[2].strip('"\' ') for one in self.settings if SETTING.fullmatch(one)[1] == setting]
         return found[-1] if found else None
+
+    def runs(self):
+        """How often a test that fails may run in all: 1, or with -retry-tests-on-failure what -test-iterations says. What else the line says of running tests again goes to .without."""
+        said, again = self.one('-test-iterations'), self.has('-retry-tests-on-failure')
+        if said is not None and not (said.isascii() and said.isdigit() and int(said)):
+            raise Refused("-test-iterations '%s': it takes a number from 1 on" % said)
+        if again and self.has('-run-tests-until-failure'):
+            raise Refused('-retry-tests-on-failure and -run-tests-until-failure do not go together: leave one of them out')
+        if said and not again:
+            self.without.append('-test-iterations %s (without -retry-tests-on-failure each test runs once)' % said)
+        if again and int(said or 0) > RUNS[1]:
+            self.without.append('-test-iterations %s (a test runs %d times at most)' % (said, RUNS[1]))
+        if self.has('-test-repetition-relaunch-enabled') and not (again and self.one('-test-repetition-relaunch-enabled').upper() == 'YES'):
+            self.without.append('-test-repetition-relaunch-enabled %s%s' % (self.one('-test-repetition-relaunch-enabled'), ' (a test that runs again has a fresh start of the app)' if again else ''))
+        return min(int(said or RUNS[0]), RUNS[1]) if again else 1
 
     def question(self):
         """The first option that asks something and builds nothing"""
