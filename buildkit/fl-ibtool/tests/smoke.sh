@@ -177,3 +177,13 @@ done
 sed '/<dependencies>/,/<\/dependencies>/d' "$files/Controls.storyboard" > "$out/ByHand.storyboard"
 "${ib[@]}" --compile "$out/ByHand.storyboardc" "$out/ByHand.storyboard" >/dev/null || fail "a storyboard without dependencies does not compile"
 grep -q 'UIButton: .*UIFontPointSize=17.000' <<< "$(python3 -I "$here/nib.py" "$out/ByHand.storyboardc")" || fail "a button of a document that names no plug-in has another font than Xcode gives it (patch 0028)"
+# How letters look: the colour of a text view stands in the rich copy of its text too, the weights of the system's font in rich text are the document's, and a button with
+# a configuration comes back to a font of 16 points when a size class has given it another one.
+said=$("${ib[@]}" --warnings --compile "$out/Letters.storyboardc" "$files/Letters.storyboard" 2>&1) || fail "Letters.storyboard does not compile: $said"
+[ -z "$said" ] || fail "Letters.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/Letters.storyboardc")
+for text in "NSAttributedString: NSAttributes=NSDictionary{'NSColor': UIColor([^{]*UISystemColorName='labelColor'.*'Dear reader'" "NSMutableAttributedString: .*UIFontName='.SFUI-Light'" \
+  "NSMutableAttributedString: .*UIFontName='.SFUI-Bold'" "NSMutableAttributedString: .*UIFontName='.AppleSystemUIFontMonospaced-Regular'" "NSMutableAttributedString: .*UIFontName='.SFUI-Regular'" \
+  '_UIAttributeTraitStorageRecord: .*UIFontPointSize=16.000'; do
+  grep -q "$text" <<< "$said" || fail "a text looks different from Xcode's: $text (patch 0029)"
+done
