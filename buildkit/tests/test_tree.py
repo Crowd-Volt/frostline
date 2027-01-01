@@ -56,7 +56,7 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.names(one for one in self.files if one.is_symlink()), [])
 
     def test_every_large_file_is_known(self):
-        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift', 'fl-ibtool/Cargo.lock',
+        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'assets/patches/0013-icon-variants.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift', 'fl-ibtool/Cargo.lock',
                  # two new parts of the compiler for storyboards and models, each a patch
                  'fl-ibtool/patches/0011-fl-ibtool-predicates-and-expressions-in-Core-Data-models.patch',
                  'fl-ibtool/patches/0012-fl-ibtool-the-words-of-older-pages.patch',

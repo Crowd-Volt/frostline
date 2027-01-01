@@ -1,0 +1,1136 @@
+accord: an .icon with values of its own for a device, a look or a group is the icon that Xcode makes.
+
+A variant for iOS comes before one for squares, and that before one for any device; those for macOS and watchOS are passed over and no longer end the build. A
+position can differ by look. Hidden groups, and layers hidden by a variant, are in neither the catalog nor the flat picture. The catalog has the blend modes of
+layers and groups. The flat picture, for a phone that does not draw the layers, mixes each group by itself, and its gradients, fills and colours are Xcode's.
+
+diff --git a/src/car.rs b/src/car.rs
+index 10860da..20e2782 100644
+--- a/src/car.rs
++++ b/src/car.rs
+@@ -916,6 +916,8 @@ pub struct LayerRef {
+     /// x, y, w, h in the 1024-point canvas; zero for stack entries.
+     pub frame: [i32; 4],
+     pub opacity: f32,
++    /// A `CGBlendMode`.
++    pub blend: u32,
+     /// Stacks: 0 fill, 2 group. Groups: 1 glass, 0 `glass: false`.
+     pub kind: u32,
+     /// Stacks: the group's value (TLV 1020 and 1022).
+@@ -946,7 +948,7 @@ fn layer_tables(layers: &[LayerRef]) -> Vec<u8> {
+         for v in l.frame {
+             t3f4.write_i32::<LittleEndian>(v).unwrap();
+         }
+-        t3f4.write_u32::<LittleEndian>(0).unwrap();
++        t3f4.write_u32::<LittleEndian>(l.blend).unwrap();
+         t3f4.write_f32::<LittleEndian>(l.opacity).unwrap();
+         t3f4.write_u32::<LittleEndian>(16).unwrap();
+         for (attr, value) in [(1, ELEMENT_UNIVERSAL), (2, l.part), (17, l.identifier)] {
+diff --git a/src/icon_bundle.rs b/src/icon_bundle.rs
+index 8bed0f0..139dfef 100644
+--- a/src/icon_bundle.rs
++++ b/src/icon_bundle.rs
+@@ -12,19 +12,80 @@ use image::imageops::FilterType;
+ use std::fs;
+ use std::path::{Path, PathBuf};
+ 
++/// The variants of every property as an iPhone and an iPad use them, without their devices: one for iOS
++/// comes before one for squares, and that one before one for any device. A property that also stands there
++/// without variants has none (Xcode 27.2, for positions).
++fn variants_for_ios(value: &mut serde_json::Value) -> Result<()> {
++    use serde_json::Value;
++    let object = match value {
++        Value::Object(object) => object,
++        Value::Array(array) => return array.iter_mut().try_for_each(variants_for_ios),
++        _ => return Ok(()),
++    };
++    let keys: Vec<_> = object.keys().filter(|k| k.ends_with("-specializations")).cloned().collect();
++    for key in keys {
++        let plain = object.contains_key(key.trim_end_matches("-specializations"));
++        let Some(specs) = object.get(&key).and_then(Value::as_array) else { continue };
++        // Of each look: the device of the variant that counts, and the variant
++        let mut kept: Vec<(Option<&str>, u8, Value)> = Vec::new();
++        for spec in specs {
++            let entry = spec.as_object().ok_or_else(|| anyhow::anyhow!("invalid {key} entry"))?;
++            let word = |name: &str| entry.get(name).map(|v| v.as_str().unwrap_or_default());
++            let device = match word("idiom") {
++                None => 0,
++                Some("square") => 1,
++                Some("iOS") => 2,
++                Some("macOS" | "watchOS" | "circle") => continue,
++                Some(_) => anyhow::bail!("unsupported {key} idiom: {}", entry["idiom"]),
++            };
++            let look = word("appearance");
++            anyhow::ensure!(matches!(look, None | Some("light" | "dark" | "tinted")), "unsupported {key} appearance: {}", entry["appearance"]);
++            anyhow::ensure!(entry.keys().all(|k| matches!(k.as_str(), "idiom" | "appearance" | "value")), "unsupported {key} condition: {spec}");
++            let Some(value) = entry.get("value") else { continue };
++            if key == "position-specializations" {
++                let _: crate::icon_json::Position = serde_json::from_value(value.clone())?;
++            }
++            let mut variant = serde_json::Map::new();
++            if let Some(look) = look {
++                variant.insert("appearance".into(), look.into());
++            }
++            variant.insert("value".into(), value.clone());
++            match kept.iter_mut().find(|one| one.0 == look) {
++                None => kept.push((look, device, variant.into())),
++                Some(one) => {
++                    anyhow::ensure!(one.1 != device, "duplicate {key} condition");
++                    if one.1 < device {
++                        *one = (look, device, variant.into());
++                    }
++                }
++            }
++        }
++        let kept: Vec<Value> = kept.into_iter().map(|one| one.2).collect();
++        if plain || kept.is_empty() {
++            object.remove(&key);
++        } else {
++            object.insert(key, kept.into());
++        }
++    }
++    object.values_mut().try_for_each(variants_for_ios)
++}
++
+ /// Icon Composer's square idiom is the shared iOS/macOS icon shape, not a
+ /// device family. Resolve it before appearance selection, retaining appearance
+ /// variants. Xcode's iOS catalog references the square images and positioned
+ /// frames, omitting the overridden generic images.
+ fn select_square_idiom(value: &mut serde_json::Value, platform: &str) -> Result<()> {
+     use serde_json::Value;
++    if matches!(platform, "iphoneos" | "iphonesimulator") {
++        return variants_for_ios(value);
++    }
+     match value {
+         Value::Object(object) => {
+             let keys: Vec<_> = object.keys().filter(|k| k.ends_with("-specializations")).cloned().collect();
+             for key in keys {
+                 let Some(specs) = object.get_mut(&key).and_then(Value::as_array_mut) else { continue };
+-                if specs.is_empty() || (!specs.iter().any(|s| s.get("idiom").is_some()) && !(key == "position-specializations" && matches!(platform, "iphoneos" | "iphonesimulator"))) { continue; }
+-                anyhow::ensure!(matches!(platform, "iphoneos" | "iphonesimulator" | "macosx"),
++                if specs.is_empty() || (!specs.iter().any(|s| s.get("idiom").is_some())) { continue; }
++                anyhow::ensure!(platform == "macosx",
+                     "square Icon Composer idiom is not supported on {platform}");
+                 for spec in specs.iter() {
+                     let entry = spec.as_object().ok_or_else(|| anyhow::anyhow!("invalid {key} entry"))?;
+@@ -45,7 +106,7 @@ fn select_square_idiom(value: &mut serde_json::Value, platform: &str) -> Result<
+                     if skip { eprintln!("accord: skipping {key} specialization for watchos circle on {platform}: {spec}"); }
+                     !skip
+                 });
+-                if specs.is_empty() || (!specs.iter().any(|s| s.get("idiom").is_some()) && !(key == "position-specializations" && matches!(platform, "iphoneos" | "iphonesimulator"))) { continue; }
++                if specs.is_empty() || (!specs.iter().any(|s| s.get("idiom").is_some())) { continue; }
+                 let mut conditions = std::collections::HashSet::new();
+                 for spec in specs.iter() {
+                     let entry = spec.as_object().ok_or_else(|| anyhow::anyhow!("invalid {key} entry"))?;
+@@ -62,7 +123,6 @@ fn select_square_idiom(value: &mut serde_json::Value, platform: &str) -> Result<
+                 let square_appearances: Vec<_> = specs.iter().filter(|s| s.get("idiom").is_some())
+                     .map(|s| s.get("appearance").cloned()).collect();
+                 specs.retain(|s| s.get("idiom").is_some() || !square_appearances.contains(&s.get("appearance").cloned()));
+-                let has_square = specs.iter().any(|s| s.get("idiom").is_some());
+                 for spec in specs.iter_mut() { spec.as_object_mut().unwrap().remove("idiom"); }
+                 // Position has no appearance-aware renderer yet. Do not silently
+                 // discard an unsupported condition while accepting the icon.
+@@ -71,12 +131,7 @@ fn select_square_idiom(value: &mut serde_json::Value, platform: &str) -> Result<
+                         "appearance-specific Icon Composer positions are not supported");
+                     let position = specs[0]["value"].clone();
+                     let _: crate::icon_json::Position = serde_json::from_value(position.clone())?;
+-                    // Xcode 27.2, iOS: an explicit position wins over a generic
+-                    // one and over the one for squares, in either
+-                    // order of the properties. macOS keeps what it did before.
+-                    if !object.contains_key("position") || (has_square && platform == "macosx") {
+-                        object.insert("position".into(), position);
+-                    }
++                    object.insert("position".into(), position);
+                 }
+             }
+             for child in object.values_mut() { select_square_idiom(child, platform)?; }
+@@ -210,7 +265,6 @@ pub fn document(
+         anyhow::anyhow!("could not read {}: {e}", icon_json_path.display())
+     })?;
+     let mut icon_json_value: serde_json::Value = serde_json::from_str(icon_json_text.strip_prefix("\u{feff}").unwrap_or(&icon_json_text))?;
+-    drop_watch_positions_on_ios(&mut icon_json_value, platform);
+     select_square_idiom(&mut icon_json_value, platform)?;
+     let parsed: IconJson = serde_json::from_value(icon_json_value.clone())?;
+ 
+@@ -421,24 +475,26 @@ fn ios_document(
+     } else {
+         opts.target_devices.iter().map(|d| car::idiom_value(d)).collect()
+     };
+-    let (light, dark) = resolve_background_fills(parsed, gradient_assets, color_assets, Shape::FullBleed);
+-    let black = flat_fill([0.0; 3], Shape::FullBleed);
+     let looks = [
+-        (0, "UIAppearanceAny", Appearance::Light, light.as_ref()),
+-        (1, "UIAppearanceDark", Appearance::Dark, dark.as_ref().or(light.as_ref())),
+-        (10, "ISAppearanceTintable", Appearance::Tinted, Some(&black)),
++        (0, "UIAppearanceAny", Appearance::Light),
++        (1, "UIAppearanceDark", Appearance::Dark),
++        (10, "ISAppearanceTintable", Appearance::Tinted),
+     ];
+     let mut default_render = Vec::new();
+-    for (appearance, appearance_name, look, fill) in looks {
++    for (appearance, appearance_name, look) in looks {
+         // Without pre-renders only the default look is drawn, for the loose PNGs.
+         if !pre_rendered && appearance != 0 {
+             continue;
+         }
+-        let layers = collect_stack_layers(icon_path, parsed, look, Shape::FullBleed);
+-        let stack = render_layer_stack(&layers, 1024, fill)?;
+-        let mut pixels = match fill {
+-            Some(f) => crate::icon_render::composite_icon(1024, f, &stack, None).unwrap_or(stack),
+-            None => stack,
++        let background = crate::icon_flat::background(parsed, look);
++        let mut pixels = match crate::icon_flat::draw(icon_path, parsed, look, &background)? {
++            Some(pixels) => pixels,
++            // With glass, which is drawn about as it looks
++            None => {
++                let (layers, fill) = (collect_stack_layers(icon_path, parsed, look, Shape::FullBleed), background.as_background());
++                let stack = render_layer_stack(&layers, 1024, Some(&fill))?;
++                crate::icon_render::composite_icon(1024, &fill, &stack, None).unwrap_or(stack)
++            }
+         };
+         if appearance == 0 {
+             default_render = pixels.clone();
+@@ -708,7 +764,7 @@ fn box_blur_v(src: &mut [f32], tmp: &mut [f32], w: usize, r: usize) {
+     src.copy_from_slice(tmp);
+ }
+ 
+-enum LayerFill {
++pub(crate) enum LayerFill {
+     Solid([f64; 3]),
+     /// Two stops from `from` to `to`, in unit coordinates with (0, 0) at the top left.
+     Linear { start: [f64; 3], stop: [f64; 3], from: [f32; 2], to: [f32; 2] },
+@@ -716,10 +772,13 @@ enum LayerFill {
+ 
+ impl LayerFill {
+     fn parse(v: &serde_json::Value) -> Option<Self> {
+-        let rgb = |spec: &serde_json::Value| comps_to_rgb(&parse_color_spec(spec.as_str()?)?.1);
++        let rgb = |spec: &serde_json::Value| crate::icon_flat::srgb(spec.as_str()?).map(|[r, g, b, _]| [r, g, b]);
+         if let Some(solid) = v.get("solid") {
+             return rgb(solid).map(Self::Solid);
+         }
++        if v.get("automatic-gradient").is_some() {
++            return crate::icon_flat::Paint::parse(v)?.automatic_layer();
++        }
+         let stops = v.get("linear-gradient")?.as_array()?;
+         let [fx, fy, tx, ty] = parse_orientation(v.as_object()?);
+         Some(Self::Linear {
+@@ -785,39 +844,22 @@ fn collect_stack_layers(
+     let mut out = Vec::new();
+     for group in &parsed.groups {
+         let eff = resolve_icon_effects(group, appearance);
++        if eff.hidden {
++            continue;
++        }
+         // A glass sibling frosts layers that don't opt out (scrumdinger); group
+         // translucency alone doesn't (openrct2, WiresharkCapture's fin keep colour).
+         let glass_context = eff.layers.iter().any(|l| l.glass);
+-        let (gscale, gtx, gty) = group
+-            .position
+-            .as_ref()
+-            .map(|p| {
+-                let t = p.translation_in_points.unwrap_or([0.0, 0.0]);
+-                (p.scale.unwrap_or(1.0), t[0], t[1])
+-            })
+-            .unwrap_or((1.0, 0.0, 0.0));
++        let (gscale, [gtx, gty]) = position_of(group.position_for(appearance).as_ref());
+         for (i, layer) in group.layers.iter().enumerate() {
+-            if layer.hidden == Some(true) {
+-                continue;
+-            }
+-            let Some(name) = layer.image_name_for(appearance) else { continue };
+-            let assets = crate::catalog::entry_path(&bundle.join("Assets"), name);
+-            let path =
+-                if assets.exists() { assets } else { crate::catalog::entry_path(bundle, name) };
+-            if !path.exists() {
++            if eff.layers[i].hidden {
+                 continue;
+             }
++            let Some(path) = layer_source(bundle, layer, appearance) else { continue };
+             let explicit = eff.layers.get(i).map(|l| l.glass).unwrap_or(false);
+             let opted_out =
+                 layer.glass == Some(false) && layer.glass_specializations.is_none();
+-            let (lscale, ltx, lty) = layer
+-                .position
+-                .as_ref()
+-                .map(|p| {
+-                    let t = p.translation_in_points.unwrap_or([0.0, 0.0]);
+-                    (p.scale.unwrap_or(1.0), t[0], t[1])
+-                })
+-                .unwrap_or((1.0, 0.0, 0.0));
++            let (lscale, [ltx, lty]) = position_of(layer.position_for(appearance).as_ref());
+             let (opacity, blend) = eff
+                 .layers
+                 .get(i)
+@@ -839,15 +881,7 @@ fn collect_stack_layers(
+                 0.0
+             };
+             let (native_w, native_h) = layer_native_size(&path);
+-            let fill = layer
+-                .fill_specializations
+-                .as_ref()
+-                .and_then(|s| crate::icon_effects::spec_value(s, appearance))
+-                .or(match layer.fill.as_ref() {
+-                    Some(Fill::Structured(v)) => Some(v),
+-                    _ => None,
+-                })
+-                .and_then(LayerFill::parse);
++            let fill = layer.fill_for(appearance).as_ref().and_then(LayerFill::parse);
+             out.push(StackLayer {
+                 source: path,
+                 frosted,
+@@ -870,16 +904,25 @@ fn collect_stack_layers(
+     out
+ }
+ 
+-fn is_svg_path(path: &Path) -> bool {
++pub(crate) fn is_svg_path(path: &Path) -> bool {
+     path.to_string_lossy().to_lowercase().ends_with(".svg")
+ }
+ 
+-/// A layer source at `w`×`h`, straight RGBA.
+-fn rasterize_layer(path: &Path, w: u32, h: u32) -> Result<Vec<u8>> {
++/// The image of a layer, where there is one.
++pub(crate) fn layer_source(bundle: &Path, layer: &crate::icon_json::Layer, look: crate::icon_effects::Appearance) -> Option<PathBuf> {
++    let name = layer.image_name_for(look)?;
++    let assets = crate::catalog::entry_path(&bundle.join("Assets"), name);
++    let path = if assets.exists() { assets } else { crate::catalog::entry_path(bundle, name) };
++    path.exists().then_some(path)
++}
++
++/// A layer source at `w`×`h`, straight RGBA. `shapes`: every shape of an SVG filled, whatever it looks
++/// like, for a layer that gets a fill.
++pub(crate) fn rasterize_layer(path: &Path, w: u32, h: u32, shapes: bool) -> Result<Vec<u8>> {
+     if is_svg_path(path) {
+         // `rasterize_svg` returns premultiplied BGRA.
+         let svg = fs::read(path)?;
+-        let bgra = crate::svg_raster::rasterize_svg(&svg, w, h, 1)?;
++        let bgra = if shapes { crate::svg_raster::rasterize_shapes(&svg, w, h)? } else { crate::svg_raster::rasterize_svg(&svg, w, h, 1)? };
+         let mut rgba = vec![0u8; bgra.len()];
+         for (o, px) in bgra.chunks_exact(4).enumerate() {
+             let a = px[3];
+@@ -898,7 +941,7 @@ fn rasterize_layer(path: &Path, w: u32, h: u32) -> Result<Vec<u8>> {
+ }
+ 
+ /// Native point size of a layer source (SVG size or viewBox, raster dimensions).
+-fn layer_native_size(path: &Path) -> (u32, u32) {
++pub(crate) fn layer_native_size(path: &Path) -> (u32, u32) {
+     if is_svg_path(path) {
+         if let Ok(svg) = fs::read(path) {
+             let (w, h) = crate::svg_raster::parse_svg_dimensions(&svg);
+@@ -1047,7 +1090,7 @@ fn draw_glass(
+ /// The bounding box of `rgba`'s non-transparent pixels, `w` wide, as (x0, y0, x1, y1). A gradient
+ /// fill spans it, not the raster: utm-remote's rings cover a small part of their 1024 canvas and
+ /// still run the full light-to-dark range.
+-fn drawn_bounds(rgba: &[u8], w: usize) -> (usize, usize, usize, usize) {
++pub(crate) fn drawn_bounds(rgba: &[u8], w: usize) -> (usize, usize, usize, usize) {
+     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+     for (i, _) in rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[3] > 0) {
+         (x0, y0, x1, y1) = (x0.min(i % w), y0.min(i / w), x1.max(i % w), y1.max(i / w));
+@@ -1079,7 +1122,7 @@ fn render_layer_stack(
+         use std::collections::hash_map::Entry;
+         let src = match raster_cache.entry((layer.source.clone(), rw, rh)) {
+             Entry::Occupied(e) => e.into_mut(),
+-            Entry::Vacant(e) => e.insert(rasterize_layer(&layer.source, rw, rh)?),
++            Entry::Vacant(e) => e.insert(rasterize_layer(&layer.source, rw, rh, false)?),
+         };
+         let filled;
+         let src = match &layer.fill {
+@@ -1539,6 +1582,7 @@ fn build_icon_car(
+                     part: car::PART_ICON_GROUP,
+                     identifier: *ident,
+                     opacity: eff.opacity,
++                    blend: blend_number(&eff.blend_mode),
+                     kind: match eff.lighting {
+                         Lighting::Combined => 0,
+                         Lighting::Individual => 2,
+@@ -1550,7 +1594,7 @@ fn build_icon_car(
+                         shadow_kind: match eff.shadow.kind {
+                             ShadowKind::None => 0,
+                             ShadowKind::LayerColor
+-                                if group.layers.iter().any(|l| l.hidden != Some(true) && layer_is_glass(l, look)) =>
++                                if group.layers.iter().zip(&eff.layers).any(|(l, e)| !e.hidden && layer_is_glass(l, look)) =>
+                             {
+                                 2
+                             }
+@@ -2019,7 +2063,7 @@ fn palette_add_gradient(
+ }
+ 
+ /// A gradient `orientation` as [start.x, start.y, stop.x, stop.y].
+-fn parse_orientation(obj: &serde_json::Map<String, serde_json::Value>) -> [f32; 4] {
++pub(crate) fn parse_orientation(obj: &serde_json::Map<String, serde_json::Value>) -> [f32; 4] {
+     let default = [0.5f32, 0.0, 0.5, 1.0];
+     let Some(orient) = obj.get("orientation") else {
+         return default;
+@@ -2218,6 +2262,14 @@ fn layer_is_glass(layer: &crate::icon_json::Layer, look: crate::icon_effects::Ap
+     glass.and_then(|v| v.as_bool()) != Some(false)
+ }
+ 
++/// The number of a blend mode. One that is not known is told.
++fn blend_number(mode: &str) -> u32 {
++    crate::icon_effects::blend_number(mode).unwrap_or_else(|| {
++        eprintln!("accord: warning: the blend mode `{mode}` of an icon is not supported: `normal` is used");
++        0
++    })
++}
++
+ fn group_layer_refs(
+     group: &crate::icon_json::Group,
+     look: crate::icon_effects::Appearance,
+@@ -2227,10 +2279,10 @@ fn group_layer_refs(
+     gradients: &[GradientAsset],
+ ) -> Vec<car::LayerRef> {
+     let eff = crate::icon_effects::resolve_icon_effects(group, look);
+-    let (gscale, gt) = position_of(group.position.as_ref());
++    let (gscale, gt) = position_of(group.position_for(look).as_ref());
+     let mut out = Vec::new();
+     for (i, layer) in group.layers.iter().enumerate() {
+-        if layer.hidden == Some(true) {
++        if eff.hidden || eff.layers[i].hidden {
+             continue;
+         }
+         let Some(img) = layer.image_name_for(look) else { continue };
+@@ -2238,24 +2290,19 @@ fn group_layer_refs(
+         let facet = format!("{icon_name}_Assets/{}", facet_component(stem));
+         let Some(asset) = layer_assets.iter().find(|a| a.facet_name == facet) else { continue };
+         let (nw, nh) = layer_native_size(&asset.source_path);
+-        let (lscale, lt) = position_of(layer.position.as_ref());
++        let (lscale, lt) = position_of(layer.position_for(look).as_ref());
+         let s = (gscale * lscale) as f64;
+         let (w, h) = (nw as f64 * s, nh as f64 * s);
+         let tx = (gscale * lt[0] + gt[0]) as f64;
+         let ty = (gscale * lt[1] + gt[1]) as f64;
+         let frame = [((1024.0 - w) / 2.0 + tx).floor(), ((1024.0 - h) / 2.0 + ty).floor(), w.round(), h.round()];
+-        let resolved = |specs: Option<&Vec<serde_json::Value>>| {
+-            specs.and_then(|s| crate::icon_effects::spec_value(s, look)).cloned()
+-        };
+-        let fill = resolved(layer.fill_specializations.as_ref()).or_else(|| match layer.fill.as_ref() {
+-            Some(Fill::Structured(v)) => Some(v.clone()),
+-            _ => None,
+-        });
++        let fill = layer.fill_for(look);
+         out.push(car::LayerRef {
+             part: car::PART_REGULAR,
+             identifier: hash_name(&facet),
+             frame: frame.map(|v| v as i32),
+-            opacity: eff.layers.get(i).map_or(1.0, |l| l.opacity),
++            opacity: eff.layers[i].opacity,
++            blend: blend_number(&eff.layers[i].blend_mode),
+             kind: layer_is_glass(layer, look) as u32,
+             fill: fill.and_then(|v| fill_facet(&v, colors, gradients)).unwrap_or_default(),
+             ..Default::default()
+@@ -2267,7 +2314,7 @@ fn group_layer_refs(
+ }
+ 
+ /// A `position` as (scale, translation in points).
+-fn position_of(p: Option<&crate::icon_json::Position>) -> (f32, [f32; 2]) {
++pub(crate) fn position_of(p: Option<&crate::icon_json::Position>) -> (f32, [f32; 2]) {
+     p.map(|p| (p.scale.unwrap_or(1.0), p.translation_in_points.unwrap_or([0.0, 0.0])))
+         .unwrap_or((1.0, [0.0, 0.0]))
+ }
+@@ -2681,30 +2728,6 @@ mod image_name_specializations_tests {
+     }
+ }
+ 
+-/// As Xcode 27.2 has it: watchOS position specializations do not
+-/// participate in an iOS icon, and their omission produces no diagnostic.
+-fn drop_watch_positions_on_ios(value: &mut serde_json::Value, platform: &str) {
+-    if !matches!(platform, "iphoneos" | "iphonesimulator") { return; }
+-    fn visit(value: &mut serde_json::Value) {
+-        match value {
+-            serde_json::Value::Object(object) => {
+-                if let Some(specs) = object.get_mut("position-specializations").and_then(serde_json::Value::as_array_mut) {
+-                    specs.retain(|spec| {
+-                        let Some(entry) = spec.as_object() else { return true; };
+-                        !(entry.get("idiom").and_then(serde_json::Value::as_str) == Some("watchOS")
+-                          && entry.contains_key("value")
+-                          && entry.keys().all(|key| matches!(key.as_str(), "idiom" | "appearance" | "value")))
+-                    });
+-                }
+-                for child in object.values_mut() { visit(child); }
+-            }
+-            serde_json::Value::Array(array) => for child in array { visit(child); },
+-            _ => (),
+-        }
+-    }
+-    visit(value);
+-}
+-
+ #[cfg(test)]
+ mod measured_watch_position_tests {
+     use super::*;
+@@ -2807,8 +2830,9 @@ mod square_idiom_tests {
+ 
+     #[test]
+     fn explicitly_watch_circle_skips_but_unknown_conditions_refuse() {
+-        let mut value = serde_json::json!({"image-name":"base.png","image-name-specializations":[
++        let mut value = serde_json::json!({"image-name-specializations":[
+             {"idiom":"circle","platform":"watchos","value":"watch.png"},
++            {"idiom":"macOS","value":"mac.png"},
+             {"appearance":"dark","value":"dark.png"}, {"idiom":"square","value":"square.png"}]});
+         select_square_idiom(&mut value,"iphonesimulator").unwrap();
+         let layer: crate::icon_json::Layer = serde_json::from_value(value).unwrap();
+@@ -2824,6 +2848,24 @@ mod square_idiom_tests {
+         }
+     }
+ 
++    #[test]
++    fn one_for_ios_comes_before_one_for_squares() {
++        let specs = [serde_json::json!({"value":"any.png"}), serde_json::json!({"idiom":"square","value":"square.png"}),
++            serde_json::json!({"idiom":"iOS","value":"ios.png"}), serde_json::json!({"idiom":"macOS","value":"mac.png"}),
++            serde_json::json!({"idiom":"watchOS","value":"watch.png"}), serde_json::json!({"idiom":"circle","value":"circle.png"})];
++        for turn in 0..specs.len() {
++            let mut specs = specs.to_vec();
++            specs.rotate_left(turn);
++            let mut json = serde_json::json!({"image-name-specializations":specs});
++            select_square_idiom(&mut json, "iphoneos").unwrap();
++            assert_eq!(json, serde_json::json!({"image-name-specializations":[{"value":"ios.png"}]}));
++        }
++        // Without a variant, it wins over those, also one that is null.
++        let mut json = serde_json::json!({"fill":null,"fill-specializations":[{"idiom":"iOS","value":{"solid":"gray:0,1"}}]});
++        select_square_idiom(&mut json, "iphoneos").unwrap();
++        assert_eq!(json, serde_json::json!({"fill":null}));
++    }
++
+     #[test]
+     fn square_conditions_are_order_independent_and_reject_ambiguity() {
+         for reverse in [false,true] {
+@@ -2836,8 +2878,7 @@ mod square_idiom_tests {
+             assert_eq!(layer.image_name_for(Dark),Some("square.png"));
+             assert_eq!(layer.image_name_for(Light),Some("default.png"));
+         }
+-        for specs in [serde_json::json!([{"idiom":"circle","value":"x"}]),
+-                      serde_json::json!([{"idiom":"square","value":"x"},{"idiom":"square","value":"y"}]),
++        for specs in [serde_json::json!([{"idiom":"square","value":"x"},{"idiom":"square","value":"y"}]),
+                       serde_json::json!([{"idiom":"square","platform":"other","value":"x"}])] {
+             let mut json = serde_json::json!({"image-name-specializations":specs});
+             assert!(select_square_idiom(&mut json,"iphonesimulator").is_err());
+diff --git a/src/icon_effects.rs b/src/icon_effects.rs
+index 08209e8..4a07633 100644
+--- a/src/icon_effects.rs
++++ b/src/icon_effects.rs
+@@ -73,9 +73,29 @@ pub struct IconEffects {
+     pub blur_material: Option<f32>,
+     pub lighting: Lighting,
+     pub blend_mode: String,
++    pub hidden: bool,
+     pub layers: Vec<LayerEffects>,
+ }
+ 
++/// The number that a catalog has for a blend mode: a `CGBlendMode`.
++pub fn blend_number(mode: &str) -> Option<u32> {
++    Some(match mode {
++        "normal" => 0,
++        "multiply" => 1,
++        "screen" => 2,
++        "overlay" => 3,
++        "darken" => 4,
++        "lighten" => 5,
++        "color-dodge" => 6,
++        "color-burn" => 7,
++        "soft-light" => 8,
++        "hard-light" => 9,
++        "plus-darker" => 26,
++        "plus-lighter" => 27,
++        _ => return None,
++    })
++}
++
+ /// Pick the `value` of the specialization entry that applies to `appearance`:
+ /// an exact appearance match, else the default (no-appearance) entry.
+ pub(crate) fn spec_value<'a>(specs: &'a [Value], appearance: Appearance) -> Option<&'a Value> {
+@@ -231,12 +251,20 @@ pub fn resolve_icon_effects(group: &Group, appearance: Appearance) -> IconEffect
+ 
+     let blend_mode = resolve(
+         group.blend_mode_specializations.as_ref(),
+-        None,
++        group.blend_mode.clone().map(Value::from).as_ref(),
+         appearance,
+         |v| v.as_str().map(str::to_string),
+     )
+     .unwrap_or_else(|| "normal".to_string());
+ 
++    let hidden = resolve(
++        group.hidden_specializations.as_ref(),
++        group.hidden.map(Value::from).as_ref(),
++        appearance,
++        |v| v.as_bool(),
++    )
++    .unwrap_or(false);
++
+     let layers = group
+         .layers
+         .iter()
+@@ -251,6 +279,7 @@ pub fn resolve_icon_effects(group: &Group, appearance: Appearance) -> IconEffect
+         blur_material,
+         lighting,
+         blend_mode,
++        hidden,
+         layers,
+     }
+ }
+diff --git a/src/icon_flat.rs b/src/icon_flat.rs
+new file mode 100644
+index 0000000..b168502
+--- /dev/null
++++ b/src/icon_flat.rs
+@@ -0,0 +1,448 @@
++//! The flat picture of an `.icon` for iOS, for a phone that does not draw the layers itself.
++//!
++//! How Xcode mixes, fills and places was read in crates/paron/src/assets/icon_composer.rs and
++//! docs/ASSETS.md of Paron, commit defc047, Copyright (c) 2026 Matin Zadeh Dolatabad, MIT, which
++//! measured it with icons that actool compiled. The code here is ours.
++
++use crate::icon_effects::{resolve_icon_effects, spec_value, Appearance};
++use crate::icon_json::{Fill, IconJson};
++use crate::icon_render::{GradientFill, Shape};
++use anyhow::Result;
++use std::path::Path;
++
++/// Premultiplied red, green, blue and alpha.
++type Pixel = [f32; 4];
++
++/// Points and pixels of a side.
++const SIDE: usize = 1024;
++
++/// What a background or a layer is filled with, in sRGB. A part may lie outside of 0 to 1.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Paint {
++    Solid([f64; 4]),
++    /// Between two places of the area, which goes from (0, 0) at the top left to (1, 1).
++    Linear { colors: [[f64; 4]; 2], from: [f32; 2], to: [f32; 2] },
++    /// An `automatic-gradient`: its two colours, and whether the lower one is the one in the file.
++    Automatic { colors: [[f64; 4]; 2], given_last: bool },
++}
++
++impl Paint {
++    /// `None` for a fill that leaves the colours as they are, or is unknown.
++    pub fn parse(value: &serde_json::Value) -> Option<Self> {
++        let color = |spec: &serde_json::Value| srgb(spec.as_str()?);
++        if let Some(solid) = value.get("solid") {
++            return color(solid).map(Self::Solid);
++        }
++        if let Some(given) = value.get("automatic-gradient") {
++            let (colors, given_last) = automatic(color(given)?);
++            return Some(Self::Automatic { colors, given_last });
++        }
++        let stops = value.get("linear-gradient")?.as_array()?;
++        let [x0, y0, x1, y1] = crate::icon_bundle::parse_orientation(value.as_object()?);
++        Some(Self::Linear { colors: [color(stops.first()?)?, color(stops.last()?)?], from: [x0, y0], to: [x1, y1] })
++    }
++
++    fn grays(top: f64, bottom: f64) -> Self {
++        let gray = |white: f64| [white, white, white, 1.0];
++        Self::Linear { colors: [gray(top), gray(bottom)], from: [0.5, 0.0], to: [0.5, 1.0] }
++    }
++
++    /// The colours from the top to the bottom of a background, and the heights where they begin and
++    /// end. The direction in the file does not count there.
++    fn background(&self) -> ([[f64; 4]; 2], [f32; 2]) {
++        match *self {
++            Self::Solid(color) => ([color; 2], [0.0, 1.0]),
++            Self::Linear { colors, .. } => (colors, [0.1, 0.9]),
++            Self::Automatic { colors, given_last: true } => (colors, [0.1, 0.65]),
++            Self::Automatic { colors, given_last: false } => (colors, [0.35, 0.9]),
++        }
++    }
++
++    pub fn as_background(&self) -> GradientFill {
++        let ([start, stop], [from, to]) = self.background();
++        let rgb = |c: [f64; 4]| [c[0], c[1], c[2]];
++        // `GradientFill` counts from the bottom.
++        GradientFill { start_rgb: rgb(start), stop_rgb: rgb(stop), start: [0.5, 1.0 - from], stop: [0.5, 1.0 - to], shape: Shape::FullBleed }
++    }
++
++    /// The same for a layer next to one of glass.
++    pub fn automatic_layer(&self) -> Option<crate::icon_bundle::LayerFill> {
++        let Self::Automatic { colors: [start, stop], given_last } = *self else { return None };
++        let (from, to) = if given_last { (0.0, 0.7) } else { (0.3, 1.0) };
++        let rgb = |c: [f64; 4]| [c[0], c[1], c[2]];
++        Some(crate::icon_bundle::LayerFill::Linear { start: rgb(start), stop: rgb(stop), from: [0.5, from], to: [0.5, to] })
++    }
++
++    /// The colour at a place of a layer.
++    pub fn at(&self, [x, y]: [f32; 2]) -> [f64; 4] {
++        let ([start, stop], from, to) = match *self {
++            Self::Solid(color) => return color,
++            Self::Linear { colors, from, to } => (colors, from, to),
++            Self::Automatic { colors, given_last: true } => (colors, [0.5, 0.0], [0.5, 0.7]),
++            Self::Automatic { colors, given_last: false } => (colors, [0.5, 0.3], [0.5, 1.0]),
++        };
++        let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
++        let length = dx * dx + dy * dy;
++        let part = if length > 0.0 { (((x - from[0]) * dx + (y - from[1]) * dy) / length).clamp(0.0, 1.0) as f64 } else { 0.0 };
++        // Slower at both ends
++        let part = part * part * (3.0 - 2.0 * part);
++        std::array::from_fn(|i| start[i] + (stop[i] - start[i]) * part)
++    }
++}
++
++/// The background for one look, as the catalog has it: a variant, else the fill, which dark mode replaces.
++pub fn background(icon: &IconJson, look: Appearance) -> Paint {
++    const LIGHT: (f64, f64) = (1.0, 0.925);
++    const DARK: (f64, f64) = (0.192, 0.078);
++    let pair = |(top, bottom)| Paint::grays(top, bottom);
++    if look == Appearance::Tinted {
++        return Paint::Solid([0.0, 0.0, 0.0, 1.0]);
++    }
++    if let Some(specs) = icon.fill_specializations.as_ref().filter(|specs| !specs.is_empty()) {
++        let exact = specs.iter().any(|s| s.get("appearance").and_then(|a| a.as_str()) == Some(look.json_name()));
++        if let Some(value) = spec_value(specs, look) {
++            let dark = match value.as_str() {
++                Some("system-dark") => true,
++                Some("system-light") => false,
++                _ => exact && look == Appearance::Dark,
++            };
++            return Paint::parse(value).unwrap_or(pair(if dark { DARK } else { LIGHT }));
++        }
++    }
++    match &icon.fill {
++        _ if look == Appearance::Dark => pair(DARK),
++        Some(Fill::Keyword(word)) if word == "system-dark" => pair(DARK),
++        Some(Fill::Structured(value)) => Paint::parse(value).unwrap_or(pair(LIGHT)),
++        _ => pair(LIGHT),
++    }
++}
++
++/// The picture for `look` as premultiplied BGRA. `None` where a layer is of glass.
++pub fn draw(bundle: &Path, icon: &IconJson, look: Appearance, paint: &Paint) -> Result<Option<Vec<u8>>> {
++    let effects: Vec<_> = icon.groups.iter().map(|group| resolve_icon_effects(group, look)).collect();
++    if effects.iter().filter(|e| !e.hidden).flat_map(|e| &e.layers).any(|layer| layer.glass && !layer.hidden) {
++        return Ok(None);
++    }
++    let gradient = paint.as_background();
++    let mut canvas: Vec<Pixel> = Vec::with_capacity(SIDE * SIDE);
++    for y in 0..SIDE as u32 {
++        let [r, g, b] = gradient.sample(SIDE as u32 / 2, y, SIDE as u32).map(|part| part as f32);
++        canvas.extend(std::iter::repeat_n([r, g, b, 1.0], SIDE));
++    }
++    // The first one is on top.
++    for (group, effects) in icon.groups.iter().zip(&effects).rev().filter(|(_, e)| !e.hidden) {
++        let mut drawn = vec![[0.0; 4]; SIDE * SIDE];
++        let (group_scale, group_moved) = crate::icon_bundle::position_of(group.position_for(look).as_ref());
++        for (layer, effect) in group.layers.iter().zip(&effects.layers).rev().filter(|(_, e)| !e.hidden) {
++            let Some(path) = crate::icon_bundle::layer_source(bundle, layer, look) else { continue };
++            let fill = layer.fill_for(look).as_ref().and_then(Paint::parse);
++            let (width, height) = crate::icon_bundle::layer_native_size(&path);
++            let (scale, moved) = crate::icon_bundle::position_of(layer.position_for(look).as_ref());
++            let scale = (scale * group_scale) as f64;
++            let size = [width, height].map(|points| (points as f64 * scale).round());
++            let corner = [0, 1].map(|i| ((SIDE as f64 - size[i]) / 2.0 + (moved[i] * group_scale + group_moved[i]) as f64).floor());
++            if !size.iter().all(|it| (1.0..=16384.0).contains(it)) || !corner.iter().all(|it| it.abs() <= 16384.0) {
++                eprintln!("accord: warning: {}: its size or its place in the icon cannot be drawn: the flat icon is without it", path.display());
++                continue;
++            }
++            let [width, height] = size.map(|it| it as u32);
++            let source = layer_pixels(&path, width, height, fill.is_some())?;
++            // A gradient goes over what is drawn, not over an empty border
++            let (x0, y0, x1, y1) = match &fill {
++                Some(Paint::Linear { .. } | Paint::Automatic { .. }) => crate::icon_bundle::drawn_bounds(&source, width as usize),
++                _ => (0, 0, 0, 0),
++            };
++            let place = |at: usize, first: usize, last: usize| (at.saturating_sub(first) as f32 + 0.5) / (last.saturating_sub(first) + 1) as f32;
++            let mut over = vec![[0.0; 4]; SIDE * SIDE];
++            for (i, px) in source.chunks_exact(4).enumerate() {
++                let (x, y) = (i % width as usize, i / width as usize);
++                let (cx, cy) = (x as f64 + corner[0], y as f64 + corner[1]);
++                if px[3] == 0 || !(0.0..SIDE as f64).contains(&cx) || !(0.0..SIDE as f64).contains(&cy) {
++                    continue;
++                }
++                let alpha = px[3] as f32 / 255.0;
++                over[cy as usize * SIDE + cx as usize] = match &fill {
++                    Some(fill) => {
++                        let [r, g, b, a] = fill.at([place(x, x0, x1), place(y, y0, y1)]).map(|part| part as f32);
++                        let alpha = alpha * a;
++                        [r * alpha, g * alpha, b * alpha, alpha]
++                    }
++                    None => [px[0] as f32 / 255.0 * alpha, px[1] as f32 / 255.0 * alpha, px[2] as f32 / 255.0 * alpha, alpha],
++                };
++            }
++            blend(&mut drawn, &over, &effect.blend_mode, effect.opacity);
++        }
++        blend(&mut canvas, &drawn, &effects.blend_mode, effects.opacity);
++    }
++    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
++    Ok(Some(canvas.into_iter().flat_map(|[r, g, b, _]| [byte(b), byte(g), byte(r), 255]).collect()))
++}
++
++/// A layer as straight red, green, blue and alpha. A picture that is made larger has soft edges, in which
++/// what is behind a clear pixel does not show.
++fn layer_pixels(path: &Path, width: u32, height: u32, shapes: bool) -> Result<Vec<u8>> {
++    let (own_width, own_height) = crate::icon_bundle::layer_native_size(path);
++    if crate::icon_bundle::is_svg_path(path) || (width <= own_width && height <= own_height) {
++        return crate::icon_bundle::rasterize_layer(path, width, height, shapes);
++    }
++    let mut image = crate::color::open(path)?.image.to_rgba32f();
++    for px in image.pixels_mut() {
++        let alpha = px[3];
++        px.0[..3].iter_mut().for_each(|part| *part *= alpha);
++    }
++    let larger = image::imageops::resize(&image, width, height, image::imageops::FilterType::CatmullRom);
++    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
++    Ok(larger.pixels().flat_map(|px| {
++        let straight = |part: f32| if px[3] > 0.0 { byte(part / px[3]) } else { 0 };
++        [straight(px[0]), straight(px[1]), straight(px[2]), byte(px[3])]
++    }).collect())
++}
++
++/// Put `source` over `canvas`.
++fn blend(canvas: &mut [Pixel], source: &[Pixel], mode: &str, opacity: f32) {
++    for (under, over) in canvas.iter_mut().zip(source) {
++        let over = over.map(|part| part * opacity.clamp(0.0, 1.0));
++        if over[3] > 0.0 {
++            *under = mixed(mode, *under, over);
++        }
++    }
++}
++
++fn mixed(mode: &str, under: Pixel, over: Pixel) -> Pixel {
++    let (ua, oa) = (under[3], over[3]);
++    let alpha = ua + oa - ua * oa;
++    let rgb: [f32; 3] = std::array::from_fn(|i| {
++        let (u, o) = (under[i], over[i]);
++        match mode {
++            "plus-lighter" => (u + o).min(1.0),
++            "plus-darker" => ((ua + oa).min(1.0) - (ua - u) - (oa - o)).max(0.0),
++            _ if ua == 0.0 => o,
++            _ => o * (1.0 - ua) + u * (1.0 - oa) + part(mode, u / ua, o / oa) * ua * oa,
++        }
++    });
++    let alpha = if mode.starts_with("plus-") { (ua + oa).min(1.0) } else { alpha };
++    [rgb[0], rgb[1], rgb[2], alpha]
++}
++
++fn part(mode: &str, under: f32, over: f32) -> f32 {
++    let screen = |a: f32, b: f32| a + b - a * b;
++    let hard = |a: f32, b: f32| if b <= 0.5 { 2.0 * a * b } else { screen(a, 2.0 * b - 1.0) };
++    match mode {
++        "multiply" => under * over,
++        "screen" => screen(under, over),
++        "overlay" => hard(over, under),
++        "hard-light" => hard(under, over),
++        "darken" => under.min(over),
++        "lighten" => under.max(over),
++        // Core Graphics has another formula here than the web.
++        "soft-light" => (1.0 - 2.0 * over) * under * under + 2.0 * over * under,
++        _ => over,
++    }
++}
++
++/// A colour such as `display-p3:0.2,0.4,1,1` in sRGB, with its alpha.
++pub fn srgb(spec: &str) -> Option<[f64; 4]> {
++    let (space, parts) = spec.split_once(':')?;
++    let parts: Vec<f64> = parts.split(',').map(|part| part.trim().parse().ok()).collect::<Option<_>>()?;
++    Some(match (space, parts.as_slice()) {
++        ("gray" | "extended-gray", &[white, alpha]) => [white, white, white, alpha],
++        ("srgb" | "extended-srgb", &[r, g, b, alpha]) => [r, g, b, alpha],
++        ("display-p3", &[r, g, b, alpha]) => {
++            let [r, g, b] = from_p3([r, g, b]);
++            [r, g, b, alpha]
++        }
++        _ => return None,
++    })
++}
++
++fn light(part: f64) -> f64 {
++    let size = part.abs();
++    (if size <= 0.04045 { size / 12.92 } else { ((size + 0.055) / 1.055).powf(2.4) }).copysign(part)
++}
++
++fn encoded(light: f64) -> f64 {
++    let size = light.abs();
++    (if size <= 0.0031308 { size * 12.92 } else { 1.055 * size.powf(1.0 / 2.4) - 0.055 }).copysign(light)
++}
++
++fn through(rows: [[f64; 3]; 3], color: [f64; 3]) -> [f64; 3] {
++    let color = color.map(light);
++    rows.map(|row| encoded(row[0] * color[0] + row[1] * color[1] + row[2] * color[2]))
++}
++
++fn from_p3(color: [f64; 3]) -> [f64; 3] {
++    through([[1.2249, -0.2249, 0.0], [-0.0421, 1.0421, 0.0], [-0.0196, -0.0786, 1.0982]], color)
++}
++
++fn to_p3(color: [f64; 3]) -> [f64; 3] {
++    through([[0.8225, 0.1774, 0.0], [0.0332, 0.9669, 0.0], [0.0171, 0.0724, 0.9108]], color)
++}
++
++/// The two colours of an `automatic-gradient`, and whether the lower one is the given one: a light
++/// colour gets darker below, any other one is lighter above. In Display P3.
++fn automatic(given: [f64; 4]) -> ([[f64; 4]; 2], bool) {
++    let brightness = |[r, g, b]: [f64; 3]| 0.229 * r + 0.6917 * g + 0.0793 * b;
++    let color = to_p3([given[0], given[1], given[2]]);
++    let white = match brightness(color) {
++        it if it <= 0.255 => Some(0.2),
++        it if it <= 0.505 => Some(0.25),
++        it if it <= 0.755 => Some(0.3),
++        _ => None,
++    };
++    let other = color.map(|part| white.map_or(part * 0.9, |white| part + (1.0 - part) * white));
++    let gray = brightness(other);
++    let [r, g, b] = from_p3(other.map(|part| gray + (part - gray) * 1.2));
++    let other = [r, g, b, given[3]];
++    if white.is_some() { ([other, given], true) } else { ([given, other], false) }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{car, compiler};
++
++    const SQUARE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#f00"/></svg>"##;
++    /// A line around a square of 300 points
++    const LINE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect x="50" y="50" width="300" height="300" fill="none" stroke="#f00" stroke-width="20"/></svg>"##;
++
++    struct Made {
++        /// The blue, green, red and alpha of 1024 x 1024 pixels in light mode
++        light: Vec<u8>,
++        /// The lists of layers in the catalog, by their look: (blend mode, opacity, frame) of each
++        groups: Vec<(u16, Vec<(u32, f32, [i32; 4])>)>,
++        stacks: Vec<(u16, Vec<(u32, f32, [i32; 4])>)>,
++    }
++
++    fn rows(csi: &[u8]) -> Vec<(u32, f32, [i32; 4])> {
++        let at = csi.windows(4).position(|w| w == [0xf4, 3, 0, 0]).unwrap() + 8;
++        let word = |at: usize| u32::from_le_bytes(csi[at..at + 4].try_into().unwrap());
++        (0..word(at) as usize).map(|i| at + 4 + 48 * i).map(|o| {
++            (word(o + 24), f32::from_bits(word(o + 28)), [0, 1, 2, 3].map(|i| word(o + 8 + 4 * i) as i32))
++        }).collect()
++    }
++
++    fn make(icon: serde_json::Value) -> Made {
++        let root = tempfile::tempdir().unwrap();
++        let (bundle, out) = (root.path().join("Probe.icon"), root.path().join("out"));
++        std::fs::create_dir_all(bundle.join("Assets")).unwrap();
++        std::fs::create_dir(&out).unwrap();
++        std::fs::write(bundle.join("icon.json"), icon.to_string()).unwrap();
++        for (name, text) in [("a.svg", SQUARE), ("line.svg", LINE)] {
++            std::fs::write(bundle.join("Assets").join(name), text).unwrap();
++        }
++        let opts = compiler::Options {
++            platform: "iphoneos".into(), min_deploy: "17.0".into(), app_icon: Some("Probe".into()), target_devices: vec!["iphone".into()], ..Default::default()
++        };
++        let doc = crate::icon_bundle::document(&bundle, &out, &opts).unwrap();
++        let of = |layout: u16| doc.renditions.iter().filter(|r| r.layout == layout).map(|r| (r.appearance, rows(r.csi_override.as_ref().unwrap()))).collect();
++        let parsed = IconJson::parse(&icon.to_string()).unwrap();
++        let light = draw(&bundle, &parsed, Appearance::Light, &background(&parsed, Appearance::Light)).unwrap().unwrap_or_default();
++        Made { light, groups: of(car::LAYOUT_ICON_GROUP), stacks: of(car::LAYOUT_ICONSTACK) }
++    }
++
++    fn layer(more: serde_json::Value) -> serde_json::Value {
++        let mut layer = serde_json::json!({"image-name": "a.svg", "glass": false});
++        layer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
++        layer
++    }
++
++    /// One group on a gray background
++    fn icon(layer: serde_json::Value, more: serde_json::Value) -> serde_json::Value {
++        let mut group = serde_json::json!({"layers": [layer], "shadow": {"kind": "none", "opacity": 1}});
++        group.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
++        serde_json::json!({"fill": {"solid": "gray:0.5,1"}, "groups": [group]})
++    }
++
++    fn at(pixels: &[u8], x: usize, y: usize) -> [u8; 3] {
++        let px = &pixels[(y * SIDE + x) * 4..][..3];
++        [px[2], px[1], px[0]]
++    }
++
++    fn none() -> serde_json::Value {
++        serde_json::json!({})
++    }
++
++    #[test]
++    fn blend_modes_are_in_the_catalog_and_in_the_picture() {
++        let made = make(icon(layer(serde_json::json!({"blend-mode": "multiply", "opacity": 0.5})), serde_json::json!({"blend-mode": "plus-lighter"})));
++        assert_eq!(made.groups.len(), 3);
++        for (look, rows) in &made.groups {
++            assert_eq!(rows, &[(1, 0.5, [312, 312, 400, 400])], "{look}");
++        }
++        for (look, rows) in &made.stacks {
++            assert_eq!(rows.iter().map(|row| row.0).collect::<Vec<_>>(), [0, 27], "{look}");
++        }
++        // Nothing is under the layer in its group, and the group adds its light to the background.
++        assert_eq!(at(&made.light, 512, 512), [255, 128, 128]);
++        assert_eq!(at(&made.light, 5, 5), [128; 3]);
++        let soft = make(icon(layer(serde_json::json!({"fill": {"solid": "gray:0.8,1"}})), serde_json::json!({"blend-mode": "soft-light"})));
++        // (1 - 1.6) * 0.25 + 1.6 * 0.5
++        assert_eq!(at(&soft.light, 512, 512), [166; 3]);
++    }
++
++    #[test]
++    fn what_is_hidden_is_in_neither() {
++        for (layer, group) in [
++            (layer(serde_json::json!({"hidden-specializations": [{"value": true}]})), none()),
++            (layer(none()), serde_json::json!({"hidden": true})),
++        ] {
++            let made = make(icon(layer, group));
++            assert_eq!(made.groups.len(), 0);
++            assert!(made.stacks.iter().all(|(_, rows)| rows.len() == 1));
++            assert_eq!(at(&made.light, 512, 512), [128; 3]);
++        }
++        // In dark mode only
++        let made = make(icon(layer(serde_json::json!({"hidden-specializations": [{"appearance": "dark", "value": true}]})), none()));
++        assert_eq!(made.groups.iter().map(|one| one.0).collect::<Vec<_>>(), [4, 10]);
++    }
++
++    #[test]
++    fn a_position_can_differ_by_look() {
++        let twice = serde_json::json!({"scale": 2, "translation-in-points": [10, 0]});
++        let made = make(icon(layer(serde_json::json!({"position-specializations": [{"appearance": "dark", "value": twice}]})), none()));
++        let frames: Vec<_> = made.groups.iter().map(|(look, rows)| (*look, rows[0].2)).collect();
++        assert_eq!(frames, [(1, [122, 112, 800, 800]), (4, [312, 312, 400, 400]), (10, [312, 312, 400, 400])]);
++    }
++
++    #[test]
++    fn a_fill_goes_into_an_outline_and_over_what_is_drawn() {
++        let line = |fill: serde_json::Value| make(icon(layer(serde_json::json!({"image-name": "line.svg", "fill": fill})), none())).light;
++        let solid = line(serde_json::json!({"solid": "srgb:0,0,1,0.5"}));
++        assert_eq!(at(&solid, 512, 512), [64, 64, 191]);
++        assert_eq!(at(&solid, 320, 320), [128; 3]);
++        // The line begins 40 points below the border of its file, and the gradient there
++        let down = line(serde_json::json!({"linear-gradient": ["gray:0,1", "gray:1,1"]}));
++        assert_eq!((at(&down, 512, 353), at(&down, 512, 670)), ([0; 3], [255; 3]));
++        assert_eq!(at(&down, 512, 512)[0].abs_diff(128), 0);
++    }
++
++    #[test]
++    fn a_background_runs_as_xcodes() {
++        let column = |fill: serde_json::Value| {
++            let icon = IconJson::parse(&serde_json::json!({"fill": fill, "groups": []}).to_string()).unwrap();
++            let pixels = draw(Path::new(""), &icon, Appearance::Light, &background(&icon, Appearance::Light)).unwrap().unwrap();
++            [100, 512, 924].map(|y| at(&pixels, 3, y))
++        };
++        // Flat above a tenth and below nine, whatever its direction
++        let across = serde_json::json!({"start": {"x": 0, "y": 0.5}, "stop": {"x": 1, "y": 0.5}});
++        assert_eq!(column(serde_json::json!({"linear-gradient": ["gray:0,1", "gray:1,1"], "orientation": across})), [[0; 3], [128; 3], [255; 3]]);
++        assert_eq!(column("automatic".into()), [[255; 3], [245; 3], [236; 3]]);
++        // A light colour gets darker below, and a dark one starts lighter
++        let [top, _, low] = column(serde_json::json!({"automatic-gradient": "gray:1,1"}));
++        assert!(top == [255; 3] && low.iter().all(|part| part.abs_diff(230) <= 1), "{top:?} {low:?}");
++        let [top, _, low] = column(serde_json::json!({"automatic-gradient": "gray:0.2,1"}));
++        assert_eq!((top, low), ([92; 3], [51; 3]));
++        // A green that sRGB has not: the published matrices give this one.
++        assert_eq!(column(serde_json::json!({"solid": "display-p3:0.3,0.8,0.3,1"}))[0], [0, 207, 50]);
++    }
++
++    #[test]
++    fn a_small_picture_made_larger_has_no_dark_border() {
++        let root = tempfile::tempdir().unwrap();
++        let path = root.path().join("half.png");
++        image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 4 { [255; 4] } else { [0; 4] })).save(&path).unwrap();
++        let pixels = layer_pixels(&path, 256, 256, false).unwrap();
++        assert!(pixels.chunks_exact(4).all(|px| px[3] < 8 || px[..3] == [255; 3]));
++        assert!(pixels.chunks_exact(4).any(|px| (100..156).contains(&px[3])));
++    }
++}
+diff --git a/src/icon_json.rs b/src/icon_json.rs
+index 20e8169..121ba6e 100644
+--- a/src/icon_json.rs
++++ b/src/icon_json.rs
+@@ -63,8 +63,25 @@ pub struct Group {
+     pub lighting: Option<String>,
+     #[serde(default, rename = "lighting-specializations")]
+     pub lighting_specializations: Option<Vec<serde_json::Value>>,
++    #[serde(default, rename = "blend-mode")]
++    pub blend_mode: Option<String>,
+     #[serde(default, rename = "blend-mode-specializations")]
+     pub blend_mode_specializations: Option<Vec<serde_json::Value>>,
++    #[serde(default, rename = "hidden-specializations")]
++    pub hidden_specializations: Option<Vec<serde_json::Value>>,
++    #[serde(default, rename = "position-specializations")]
++    pub position_specializations: Option<Vec<serde_json::Value>>,
++}
++
++impl Group {
++    pub(crate) fn position_for(&self, look: crate::icon_effects::Appearance) -> Option<Position> {
++        position_for(self.position.as_ref(), self.position_specializations.as_ref(), look)
++    }
++}
++
++/// A position for one look. One without variants counts for all.
++fn position_for(plain: Option<&Position>, specs: Option<&Vec<serde_json::Value>>, look: crate::icon_effects::Appearance) -> Option<Position> {
++    plain.cloned().or_else(|| serde_json::from_value(crate::icon_effects::spec_value(specs?, look)?.clone()).ok())
+ }
+ 
+ #[derive(Debug, Clone, Deserialize)]
+@@ -99,9 +116,24 @@ pub struct Layer {
+     /// rendition for it even when the icon-level fill is a keyword like "system-dark".
+     #[serde(default)]
+     pub fill: Option<Fill>,
++    #[serde(default, rename = "position-specializations")]
++    pub position_specializations: Option<Vec<serde_json::Value>>,
+ }
+ 
+ impl Layer {
++    pub(crate) fn position_for(&self, look: crate::icon_effects::Appearance) -> Option<Position> {
++        position_for(self.position.as_ref(), self.position_specializations.as_ref(), look)
++    }
++
++    pub(crate) fn fill_for(&self, look: crate::icon_effects::Appearance) -> Option<serde_json::Value> {
++        let variant = self.fill_specializations.as_ref().and_then(|s| crate::icon_effects::spec_value(s, look)).cloned();
++        variant.or(match self.fill.as_ref() {
++            Some(Fill::Structured(v)) => Some(v.clone()),
++            _ => None,
++        })
++    }
++
++
+     pub(crate) fn image_name_for(&self, look: crate::icon_effects::Appearance) -> Option<&str> {
+         self.image_name_specializations.as_ref()
+             .and_then(|s| crate::icon_effects::spec_value(s, look))
+diff --git a/src/lib.rs b/src/lib.rs
+index 4dd38fe..0c3c39f 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,6 +8,7 @@ pub mod compiler;
+ mod gradient;
+ pub mod icon_bundle;
+ pub mod icon_effects;
++mod icon_flat;
+ pub mod icon_json;
+ pub mod icon_render;
+ mod ios_system_colors;
+diff --git a/src/svg_raster.rs b/src/svg_raster.rs
+index 2ae9fb6..3dd5700 100644
+--- a/src/svg_raster.rs
++++ b/src/svg_raster.rs
+@@ -121,6 +121,23 @@ pub fn rasterize_svg(svg_data: &[u8], width: u32, height: u32, scale: u32) -> Re
+     })
+ }
+ 
++/// The same with every shape filled, also one that has no fill or does not show. Only the alpha counts.
++pub fn rasterize_shapes(svg_data: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
++    let plain = options();
++    let all = usvg::Options {
++        fontdb: plain.fontdb.clone(),
++        dpi: plain.dpi,
++        font_size: plain.font_size,
++        image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
++        // White, since a mask shows what is white in it
++        style_sheet: Some("* { fill: #fff !important; fill-opacity: 1 !important; stroke-opacity: 1 !important; opacity: 1 !important; display: inline !important }".into()),
++        ..Default::default()
++    };
++    draw_tree(&usvg::Tree::from_data(svg_data, &all)?, width, height, |size| {
++        tiny_skia::Transform::from_scale(width as f32 / size.width(), height as f32 / size.height())
++    })
++}
++
+ /// The same with a zoom of its own: the drawing keeps its shape and stands on the lower edge of
+ /// `pw` x `ph` pixels.
+ pub fn rasterize_svg_zoomed(svg_data: &[u8], pw: u32, ph: u32, zoom: f64) -> Result<Vec<u8>> {
+@@ -131,11 +148,14 @@ pub fn rasterize_svg_zoomed(svg_data: &[u8], pw: u32, ph: u32, zoom: f64) -> Res
+ }
+ 
+ fn draw(svg_data: &[u8], pw: u32, ph: u32, place: impl Fn(tiny_skia::Size) -> tiny_skia::Transform) -> Result<Vec<u8>> {
+-    let tree = tree_of(svg_data)?;
++    draw_tree(&tree_of(svg_data)?, pw, ph, place)
++}
++
++fn draw_tree(tree: &usvg::Tree, pw: u32, ph: u32, place: impl Fn(tiny_skia::Size) -> tiny_skia::Transform) -> Result<Vec<u8>> {
+     let mut pixmap =
+         tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| anyhow!("invalid raster size {pw}x{ph}"))?;
+     let t = place(tree.size());
+-    resvg::render(&tree, t, &mut pixmap.as_mut());
++    resvg::render(tree, t, &mut pixmap.as_mut());
+     let mut data = pixmap.take();
+     for px in data.chunks_exact_mut(4) {
+         px.swap(0, 2);

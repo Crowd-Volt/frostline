@@ -112,6 +112,11 @@ assets/patches/0012-sprite-atlases.patch
     which names Xcode gives the pictures of a sprite atlas, and the order of its list, follow Paron, https://github.com/matinzd/paron, commit defc047,
     docs/CAR.md and crates/paron/src/assets/catalog.rs, MIT, Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
 
+assets/patches/0013-icon-variants.patch
+    which value of an icon counts on an iPhone, and how Xcode mixes, fills and places the layers of its flat picture, with the numbers, follow Paron,
+    https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/icon_composer.rs and docs/ASSETS.md, MIT,
+    Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
+
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug
