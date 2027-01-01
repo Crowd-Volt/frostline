@@ -20,6 +20,7 @@ import (
 // LifecycleBook is the core's store as the lifecycle reads ask of it.
 type LifecycleBook interface {
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
+	LiveSessions(ctx context.Context) (map[string]json.RawMessage, error)
 	ports.AppBook
 }
 
@@ -60,6 +61,15 @@ func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, e
 	docs, err := l.Book.Sessions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("lifecycle: sessions: %w", err)
+	}
+	return docs, nil
+}
+
+// LiveSessions implements ports.LifecycleHost.
+func (l *Lifecycle) LiveSessions(ctx context.Context) (map[string]json.RawMessage, error) {
+	docs, err := l.Book.LiveSessions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("lifecycle: live sessions: %w", err)
 	}
 	return docs, nil
 }

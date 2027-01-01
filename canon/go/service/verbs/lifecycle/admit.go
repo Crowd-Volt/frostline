@@ -171,7 +171,7 @@ func (h *Admit) decide(ctx context.Context, a *admitAsk) (*verdict, error) {
 
 // others are the account's sessions but the asking device's own.
 func (h *Admit) others(ctx context.Context, self string) ([]*stored, error) {
-	all, err := h.load(ctx)
+	all, err := h.loadLive(ctx) // want, pending and loadUnits pass over what is ended or failed
 	if err != nil {
 		return nil, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}

@@ -43,6 +43,8 @@ type Store interface {
 	ForgetSession(ctx context.Context, key string) error
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
+	// LiveSessions is every record whose state is not ended or failed, read at one moment.
+	LiveSessions(ctx context.Context) (map[string]json.RawMessage, error)
 	// MovedSession is the record of session id under a key other than from (a swap or a move put it there): that key, the
 	// document and its revision. A moved session's supervisor and control server read their record by id, every 2 s.
 	MovedSession(ctx context.Context, from, id string) (key string, doc []byte, rev int64, found bool, err error)
@@ -739,14 +741,6 @@ func runOf(doc []byte) (string, error) {
 // jsonObject decodes data into v and reports whether it decoded.
 func jsonObject(data []byte, v any) bool { return json.Unmarshal(data, v) == nil }
 
-// over says a stored record's session is over: its state is ended or failed.
-func over(doc []byte) bool {
-	var d struct {
-		State string `json:"state"`
-	}
-	return jsonObject(doc, &d) && (d.State == "ended" || d.State == "failed")
-}
-
 // listPageBytes bounds the records of one list reply, under the wire's frame cap: a long-lived box keeps hundreds.
 const listPageBytes = wire.MaxFrame * 3 / 4
 
@@ -765,16 +759,16 @@ type pendingList struct {
 
 // list answers one page. The first call reads every record in one query, and the later pages come from that read, so a
 // device that starts or a record that changes between two pages is never missed, doubled or mixed in. A live list leaves out
-// the records whose state is ended or failed: a box keeps one per device name it ever used (lab 5: 1,001 records, 4.25 MB,
-// 0.2 s a list, about 7 lists in every `up`), and most callers drop them at once.
+// the records whose state is ended or failed: a box keeps one per device name it ever used, and most callers drop them at once.
 func (h *Session) list(ctx context.Context, cursor string, live bool) (any, error) {
 	if cursor == "" {
-		all, err := h.Store.Sessions(ctx)
-		if err != nil {
-			return nil, err
-		}
+		read := h.Store.Sessions
 		if live {
-			maps.DeleteFunc(all, func(_ string, doc json.RawMessage) bool { return over(doc) })
+			read = h.Store.LiveSessions
+		}
+		all, err := read(ctx)
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the store's own words
 		}
 		return h.page(&pendingList{at: time.Now(), rest: all, keys: slices.Sorted(maps.Keys(all))})
 	}

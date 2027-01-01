@@ -75,6 +75,7 @@ type Store struct {
 	// enrollKeyPath is EnrollKeyFile beside the database ("" for a token database: no invites); enrollKey is its key once read.
 	enrollKeyPath string
 	enrollKey     []byte
+	live          liveNames
 	opts          Options
 	appended      atomic.Int64
 	changeMu      sync.Mutex
