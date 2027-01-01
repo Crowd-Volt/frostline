@@ -11,7 +11,6 @@ import re
 import shutil
 import signal
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -1212,29 +1211,14 @@ def _relaunch(
 
 def _last_look(host: Host, ft: ModuleType, app_run: Path, looks: list) -> None:
     """The screen of a UI test that hangs, or whose process is gone, before its phone is stopped: the test itself can no longer take it.
-    By `frostline look`, as whoever wants to know why would do. A look that does not come is no reason to fail the run otherwise."""
-    case = ft.open_case(ft.logs(app_run))
-    if not case:
+    The last frame that the phone drew, from this side: `look` refuses a phone whose start is not done, as it is when a test ends its
+    process within seconds (MEASURED). The elements are not to be had: the test's own process would have to read them."""
+    case, session = ft.open_case(ft.logs(app_run)), host.read_session()
+    if not case or not session or not session.get("run"):
         return
-    with tempfile.TemporaryDirectory() as folder:
-        picture = Path(folder) / "look.png"
-        try:
-            said = host.subprocess.run(
-                host.via_front(
-                    [sys.executable, "-B", str(Path(host.entry_file).resolve())]
-                    + (["--device", host.DEVICE] if host.DEVICE else []),
-                    ["look", "--out", str(picture)],
-                ),
-                capture_output=True,
-                stdin=host.subprocess.DEVNULL,
-                timeout=40,
-            )
-            if said.returncode == 0:
-                looks.append((case, ".txt", said.stdout[: ft.SCREEN_MAX[".txt"]]))
-            if picture.is_file():
-                looks.append((case, ".png", picture.read_bytes()))
-        except (OSError, host.subprocess.TimeoutExpired):
-            pass
+    if picture := host._keep_last_picture(session, Path(session["run"])):
+        with contextlib.suppress(OSError):
+            looks.append((case, ".png", Path(picture).read_bytes()))
 
 
 class TestPixels:

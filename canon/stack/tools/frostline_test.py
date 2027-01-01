@@ -1114,7 +1114,7 @@ def configure(cfg, skip_file):
 
 
 SCREENS = 'xct-screens'     # in the run's folder: N.png and N.txt, what was on the screen when a UI test failed
-SCREEN = re.compile(r'^frostline-xctconfig screen (\d{1,3}) of -\[(\S+) (\S+)\]$', re.M)
+SCREEN = re.compile(r'^frostline-xctconfig screen (\d{1,3}) of -\[.+\]$', re.M)   # the test's own name for itself has no module: whose it is, its place among the tests' lines says
 SCREEN_MAX = {'.png': 16 << 20, '.txt': 1 << 20}   # of one file
 SCREENS_MAX = 64 << 20                             # of all of a run's
 
@@ -1124,12 +1124,19 @@ def screens(iterations: Iterable[Mapping[str, Any]]) -> Iterator[tuple[tuple[str
     import frostline_runs as FRU
     left = SCREENS_MAX
     for it in iterations:
-        for number, cls, name in SCREEN.findall(logs(it['app_run'])) if it.get('app_run') else ():
+        txt = logs(it['app_run']) if it.get('app_run') else ''
+        case, read = None, 0
+        for said in SCREEN.finditer(txt):
+            if cases := CASE.findall(txt, read, said.start()):
+                case = (cases[-1][0], cases[-1][1]) if cases[-1][2] == 'started' else None
+            read = said.end()
+            if case is None:
+                continue
             for kind, most in SCREEN_MAX.items():
-                data = FRU.read_guest_file(Path(it['app_run']) / SCREENS / (number + kind), min(most, left) + 1)
+                data = FRU.read_guest_file(Path(it['app_run']) / SCREENS / (said[1] + kind), min(most, left) + 1)
                 if data and len(data) <= min(most, left) and (kind != '.png' or data.startswith(b'\x89PNG\r\n')):
                     left -= len(data)
-                    yield (cls, name), kind, data
+                    yield case, kind, data
 
 
 def open_case(txt: str) -> tuple[str, str] | None:
@@ -1155,8 +1162,7 @@ def keep_screens(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any]
             f.write(data)
         row[key] = name
     if bare := sum('picture' not in t for t in rows.values()):
-        said = (f'{bare} of the {len(rows)} tests that did not pass have no picture: a run keeps those of 50 tests a launch, '
-                f'and at most {SCREENS_MAX >> 20} MB of them')
+        said = f'{bare} of the {len(rows)} tests that did not pass have no picture (the most that is kept: 50 tests a launch, {SCREENS_MAX >> 20} MB a run)'
         summary['note'] = '. '.join(filter(None, (summary.get('note'), said[0].upper() + said[1:] if summary.get('note') else said)))
 
 

@@ -2,7 +2,6 @@
 
 import json
 import os
-import subprocess
 import tempfile
 import time
 import unittest
@@ -25,7 +24,7 @@ run_folder_tmp()  # a run's guest files are opened beneath its folder
 PNG = b"\x89PNG\r\n\x1a\nfirst"
 BEGUN = "Test Case '-[Shop.CartTests {0}]' started.\n"
 ENDED = "Test Case '-[Shop.CartTests {0}]' {1} (1.0 seconds).\n"
-SAID = "frostline-xctconfig screen {0} of -[Shop.CartTests {1}]\n"
+SAID = "frostline-xctconfig screen {0} of -[CartTests {1}]\n"  # MEASURED: a Swift class has no module here, and has one in XCTest's lines
 
 
 class Screens(unittest.TestCase):
@@ -149,32 +148,28 @@ class Screens(unittest.TestCase):
             )
         self.assertEqual((stop, there), ("test-hang", ["look", "stop"]))
 
-    def test_the_look_asks_the_phone_of_the_test(self) -> None:
-        (self.run_ / "stderr.log").write_text(BEGUN.format("testHangs"))
+    def test_the_last_look_is_the_last_frame_of_the_tests_own_phone(self) -> None:
+        log, looks = self.run_ / "stderr.log", []
         asked: list = []
 
-        def run(argv: list, **_: object) -> SimpleNamespace:
-            asked.append(argv[-3:-1])
-            Path(argv[-1]).write_bytes(PNG)
-            return SimpleNamespace(returncode=0, stdout=b"Milk")
+        def keep(session: dict, run: Path) -> str | None:
+            asked.append((session["device"], run))
+            kept = run / "last-picture.png"
+            kept.write_bytes(PNG)
+            return str(kept)
 
-        host = SimpleNamespace(
-            DEVICE="t1",
-            entry_file=__file__,
-            via_front=lambda me, words: [*me[3:], *words],
-            subprocess=SimpleNamespace(
-                run=run,
-                DEVNULL=subprocess.DEVNULL,
-                TimeoutExpired=subprocess.TimeoutExpired,
-            ),
-        )
-        looks: list = []
+        session = {"device": "t1", "run": str(self.out), "state": "first-ui"}
+        host = SimpleNamespace(read_session=lambda: session, _keep_last_picture=keep)
+        log.write_text(BEGUN.format("testA") + ENDED.format("testA", "passed"))
         lifecycle._last_look(cast(Any, host), ft, self.run_, looks)
-        self.assertEqual(asked, [["look", "--out"]])
-        self.assertEqual(
-            [(kind, data) for _, kind, data in looks],
-            [(".txt", b"Milk"), (".png", PNG)],
-        )
+        self.assertEqual((asked, looks), ([], []))  # no test was open
+        log.write_text(BEGUN.format("testHangs"))
+        lifecycle._last_look(cast(Any, host), ft, self.run_, looks)
+        self.assertEqual(asked, [("t1", self.out)])
+        self.assertEqual(looks, [(("Shop.CartTests", "testHangs"), ".png", PNG)])
+        host._keep_last_picture = lambda *_: None
+        lifecycle._last_look(cast(Any, host), ft, self.run_, looks)
+        self.assertEqual(len(looks), 1)  # no picture is no failure
 
     def test_only_a_ui_test_is_told_where_to_leave_them(self) -> None:
         cfg = {"mode": "hosted", "child_env": {}, "env": {}}
