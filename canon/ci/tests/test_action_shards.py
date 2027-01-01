@@ -69,6 +69,20 @@ class Shard(base.Action):
         self.assertNotEqual(self.run_tests(FL_XCT_ITERATIONS='2').returncode, 0)
         self.assertIn('FL_XCT_ITERATIONS: ${{ inputs.xctest-iterations }}', (ROOT / 'action.yml').read_text())
 
+    def test_code_coverage_is_asked_for_and_told(self):
+        out = self.root / 'results/xctest'
+        r = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=base.PASS2, FL_RECORD_SECONDS='0', FL_XCT_COVERAGE='true')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.log()[0], f'test xctest {self.root} --enable-code-coverage --output {out} --junit {out}/junit.xml')
+        self.assertIn('no code coverage', (self.root / 'results/summary.md').read_text())   # the run that stands in here leaves no summary
+        for left, said in (({'coverage': {'percent': 66.6, 'lines': 3}}, '66.6 % of 3 lines'), ({'notes': ['x', 'no code coverage: no tools']}, 'no tools')):
+            self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=base.PASS2, FAKE_SUMMARY=json.dumps(left), FL_RECORD_SECONDS='0', FL_XCT_COVERAGE='true')
+            self.assertIn(said, (self.root / 'results/summary.md').read_text().replace('\\', ''))
+        for case in (dict(FL_XCT_PRODUCTS='p', FL_XCT_COVERAGE='yes'), dict(FL_XCT_COVERAGE='true')):
+            with self.subTest(case=case):
+                self.assertNotEqual(self.run_tests(**case).returncode, 0)
+        self.assertIn('FL_XCT_COVERAGE: ${{ inputs.xctest-coverage }}', (ROOT / 'action.yml').read_text())
+
     def test_what_a_shard_cannot_be(self):
         for case in (dict(FL_XCT_SHARD='3'), dict(FL_XCT_SHARD='0/3'), dict(FL_XCT_SHARD='1/2; id'), dict(FL_XCT_SHARD='1/2', FL_FLOWS='flows', FL_APP='A.app')):
             with self.subTest(case=case):

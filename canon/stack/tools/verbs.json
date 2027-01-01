@@ -11475,6 +11475,20 @@
      "reach": "none"
     },
     {
+     "name": "profiles",
+     "flags": ["--profiles"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "variant",
      "flags": ["--variant"],
      "action": "store",
@@ -11821,6 +11835,21 @@
      "reach": "none"
     },
     {
+     "name": "enable_code_coverage",
+     "flags": ["--enable-code-coverage"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "write which lines the tests reached: lcov.info and coverage.profdata in --output, for products of xcodebuild build-for-testing -enableCodeCoverage YES; takes LLVM's llvm-profdata and llvm-cov on this machine",
+     "metavar": null,
+     "const": true,
+     "reach": "none",
+     "front": true
+    },
+    {
      "name": "devices",
      "flags": ["--devices"],
      "action": "store",
@@ -11874,7 +11903,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "with --devices or --shard: directory for the results (default frostline-test-<time> here)",
+     "help": "with --devices, --shard or --enable-code-coverage: directory for the results (default frostline-test-<time> here)",
      "metavar": "DIR",
      "const": null,
      "reach": "none",
@@ -11953,7 +11982,9 @@
        42,
        43,
        44,
-       45
+       45,
+       46,
+       47
       ]
      }
     ],
@@ -12031,6 +12062,7 @@
     ],
     "cli_only_flags": {
       "--devices": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
+      "--enable-code-coverage": "the command writes the report with the LLVM tools of its own machine: frostline test xctest DIR --enable-code-coverage",
       "--shard": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
       "--timings": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
       "--output": "a suite on several devices starts its own; d.test.xctest runs on the script's device",

@@ -53,7 +53,8 @@ port 8081 in its tests too, so start Metro first when they look at what is on th
 After tests without an app Frostline keeps an empty phone ready under that name, as it does after other phones (about 300 MB of memory). The next ones
 begin sooner with it; `frostline --device flb-test down` ends it.
 
-Code coverage is not there yet.
+Code coverage takes two steps: `flb xcodebuild build-for-testing ... -enableCodeCoverage YES` makes products that count their lines, and
+`frostline test xctest Products/ --enable-code-coverage` runs them and writes `lcov.info` ([code coverage](../../canon/docs/TESTING.md#code-coverage)). `flb test` counts nothing.
 
 ## Build once, test many times
 

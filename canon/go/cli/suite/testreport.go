@@ -48,6 +48,7 @@ type TestSummary struct {
 	SkippedClasses  []string  `json:"skipped_classes"`            // classes that ended the process outside a test
 	Parts           []PartRow `json:"parts"`
 	Refused         []Refusal `json:"refused,omitempty"`
+	Coverage        *Coverage `json:"coverage,omitempty"` // --enable-code-coverage
 	Tests           []TestRow `json:"tests"`
 	Seconds         float64   `json:"seconds"`
 	Asked           int       `json:"devices"`
@@ -311,7 +312,7 @@ func (s *TestSummary) rerun(command []string) (typed string, unnamed []string) {
 	words, products := []string{"frostline"}, ""
 	for i, w := range command {
 		switch {
-		case strings.HasPrefix(w, "--only="):
+		case strings.HasPrefix(w, "--only="), w == "--profiles": // the coverage of some tests is not that of the suite
 		case i == len(command)-1:
 			products = w
 		default:
@@ -378,6 +379,9 @@ func TestLines(s *TestSummary) []string {
 	}
 	for _, n := range s.Notes {
 		lines = append(lines, "  note: "+n)
+	}
+	if c := s.Coverage; c != nil {
+		lines = append(lines, fmt.Sprintf("code coverage: %.1f %% of %d lines in %d files: %s", c.Percent, c.Lines, c.Files, c.LCOV))
 	}
 	lines = append(lines, "JUnit: "+s.JUnit, "summary: "+s.SummaryFile)
 	if s.Rerun != "" {

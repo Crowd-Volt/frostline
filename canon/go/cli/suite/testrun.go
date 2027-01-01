@@ -17,13 +17,14 @@ import (
 
 // TestOptions is one split run of a test bundle: `test xctest PRODUCTS --devices N` and `--shard I/N`.
 type TestOptions struct {
-	Name    string   // the run's name; each part has it with a number behind it
-	Output  string   // where junit.xml, summary.json, summary.txt and the folder of each part go
-	JUnit   string   // --junit: the JUnit file goes there too
-	Command []string // the call as it was made, without the words of the split
-	Shard   int      // from 0
-	Shards  int      // 1 when the suite is not split over machines
-	Devices int
+	Name     string   // the run's name; each part has it with a number behind it
+	Output   string   // where junit.xml, summary.json, summary.txt and the folder of each part go
+	JUnit    string   // --junit: the JUnit file goes there too
+	Command  []string // the call as it was made, without the words of the split
+	Shard    int      // from 0
+	Shards   int      // 1 when the suite is not split over machines
+	Devices  int
+	Coverage bool // --enable-code-coverage
 }
 
 // TestRow is one test's result.

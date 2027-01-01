@@ -30,6 +30,7 @@ case "$1 ${2:-}" in
     if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then
       [[ $2 != xctest ]] || [[ -d $(dirname "$out") ]] || exit 125   # as the real one: it makes no folder for its --junit file
       mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"
+      [[ -z ${FAKE_SUMMARY:-} ]] || printf '%s' "$FAKE_SUMMARY" > "$(dirname "$out")/summary.json"
     fi
     exit "${FAKE_RC:-0}" ;;
   "--device "*)   # _forward-agent: the kit's end of a device forward, one connection from the app that asks for /ping

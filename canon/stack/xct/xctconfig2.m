@@ -503,7 +503,8 @@ static void frostline_hosted_config(void) {
             [cfg setValue:@(uip) forKey:@"targetApplicationPath"];
             [cfg setValue:@(uib) forKey:@"targetApplicationBundleID"];
             [cfg setValue:@[] forKey:@"targetApplicationArguments"];
-            [cfg setValue:@{} forKey:@"targetApplicationEnvironment"];
+            const char *counts = getenv("LLVM_PROFILE_FILE");   /* code coverage: XCUIApplication starts the app with this, whatever launchEnvironment the test sets */
+            [cfg setValue:counts && *counts ? @{@"LLVM_PROFILE_FILE": @(counts), @"__XPC_LLVM_PROFILE_FILE": @(counts)} : @{} forKey:@"targetApplicationEnvironment"];
             fprintf(stderr, "frostline-xctconfig ui-target path=%s bundle=%s\n", uip, uib);
         }
         const char *module = getenv("FROSTLINE_XCT_MODULE");

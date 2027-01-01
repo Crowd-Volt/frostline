@@ -1799,6 +1799,10 @@ Flags
   --slots N                   with --cpus auto: split the host into at least N blocks; with share:
                               size the pools for N devices (default: live devices + 1;
                               FROSTLINE_DEVICE_SLOTS)
+  --enable-code-coverage      write which lines the tests reached: lcov.info and coverage.profdata
+                              in --output, for products of xcodebuild build-for-testing
+                              -enableCodeCoverage YES; takes LLVM's llvm-profdata and llvm-cov on
+                              this machine
   --devices N                 run the suite on N of your devices at once (1-8, default 1): each
                               takes whole test classes, a device that is done takes the next ones;
                               one junit.xml, summary.json and summary.txt in --output. Exit 0 all
@@ -1809,8 +1813,8 @@ Flags
   --timings FILE              with --devices or --shard: the summary.json of an earlier run; its
                               times share out the classes evenly (default: by their number of
                               tests)
-  --output DIR                with --devices or --shard: directory for the results (default
-                              frostline-test-<time> here)
+  --output DIR                with --devices, --shard or --enable-code-coverage: directory for the
+                              results (default frostline-test-<time> here)
 ```
 
 ### `frostline run`

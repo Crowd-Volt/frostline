@@ -31,13 +31,14 @@ The folder can be moved and packed; no path in the file leads out of it. [Tests]
 
 | Word | |
 |---|---|
+| `-enableCodeCoverage YES` | with `build-for-testing`: the products count which lines run, for `frostline test xctest --enable-code-coverage` |
 | `-testPlan NAME` | this test plan alone; without it a file for each plan of the scheme, and `test-without-building` with a scheme takes the default one |
 | `-only-testing:TARGET/SUITE/TEST`, `-skip-testing:...` | at the build they go into the file, at the run they choose from it |
 | `-only-test-configuration NAME`, `-skip-test-configuration NAME` | which configuration of the test plan. The tests run once: of several the first one is taken, and that is said |
 | `test-without-building -scheme NAME` | runs what `build-for-testing` left for the same `-derivedDataPath`. It never builds: when nothing is there it says so and fails |
 
-Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-resultBundlePath`, code coverage and running tests again have no effect,
-and that is said once. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
+Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-resultBundlePath` and running tests again have no effect,
+and that is said once. Nor has `-enableCodeCoverage YES` where tests run. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
 
 In the folder of a Swift package the same lines work with `-scheme` and the package's name. Its libraries and resources lie in its test bundle.
 

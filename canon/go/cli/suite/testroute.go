@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,7 +28,9 @@ const MaxShards = 256
 var shardWord = regexp.MustCompile(`^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$`)
 
 // TestHandles lists the arguments of `test xctest` that this package acts on.
-func TestHandles() []string { return []string{"devices", "output", "shard", "timings"} }
+func TestHandles() []string {
+	return []string{"devices", "enable_code_coverage", "output", "shard", "timings"}
+}
 
 // testArgs are the arguments of the call that the split reads itself.
 type testArgs struct {
@@ -44,6 +47,7 @@ type testArgs struct {
 	TargetName  *string  `json:"target_name"`
 	Only        []string `json:"only"`
 	List        bool     `json:"list"`
+	Coverage    bool     `json:"enable_code_coverage"`
 }
 
 // ParseTests reads a parsed call; g is the grammar it was parsed with.
@@ -59,7 +63,7 @@ func ParseTests(g *schema.Grammar, args schema.RawArgs, cwd string, now time.Tim
 	if err = json.Unmarshal(raw, &a); err != nil {
 		return bad("%v", err)
 	}
-	o := &TestOptions{Shards: 1, Devices: 1}
+	o := &TestOptions{Shards: 1, Devices: 1, Coverage: a.Coverage}
 	if a.Devices != nil {
 		if o.Devices = *a.Devices; o.Devices < 1 || o.Devices > MaxDevices {
 			return bad("--devices takes 1 to %d (devices of one suite; the box admits fewer when it is short of CPUs or memory)", MaxDevices)
@@ -76,8 +80,8 @@ func ParseTests(g *schema.Grammar, args schema.RawArgs, cwd string, now time.Tim
 		}
 		o.Shard = i - 1
 	}
-	if a.Devices == nil && a.Shard == nil {
-		return bad("--timings and --output go with --devices or --shard")
+	if a.Devices == nil && a.Shard == nil && !a.Coverage {
+		return bad("--timings and --output go with --devices, --shard or --enable-code-coverage")
 	}
 	if a.EvidenceDir != nil || a.Part != nil {
 		return bad("a suite on several devices has its results in --output")
@@ -97,7 +101,7 @@ func ParseTests(g *schema.Grammar, args schema.RawArgs, cwd string, now time.Tim
 	rest := schema.RawArgs{}
 	for name, value := range args {
 		switch name {
-		case "devices", "shard", "timings", "output", "junit", "name", "evidence_dir", "part", "list":
+		case "devices", "shard", "timings", "output", "junit", "name", "evidence_dir", "part", "list", "enable_code_coverage":
 		default:
 			rest[name] = value
 		}
@@ -106,7 +110,11 @@ func ParseTests(g *schema.Grammar, args schema.RawArgs, cwd string, now time.Tim
 	if err != nil {
 		return bad("%v", err)
 	}
-	o.Command = append([]string{"test", "xctest"}, words...)
+	o.Command = []string{"test", "xctest"}
+	if o.Coverage {
+		o.Command = append(o.Command, "--profiles")
+	}
+	o.Command = append(o.Command, words...)
 	return o, &a, nil
 }
 
@@ -158,7 +166,7 @@ func commandWords(g *schema.Grammar, args schema.RawArgs) ([]string, error) {
 	return append(options, positionals...), nil
 }
 
-// RouteTests runs `test xctest PRODUCTS` with --devices or --shard.
+// RouteTests runs `test xctest PRODUCTS` with --devices, --shard or --enable-code-coverage.
 func RouteTests(ctx context.Context, args schema.RawArgs, f Front) int {
 	catalog, err := schema.Commands()
 	if err != nil {
@@ -205,6 +213,13 @@ func RouteTests(ctx context.Context, args schema.RawArgs, f Front) int {
 	}
 	r := runParts(ctx, o, plan, Env{Call: f.Call, Say: say, Now: time.Now})
 	s := r.report(listed, ctx.Err() != nil)
+	if o.Coverage {
+		tools, have := findLLVM(os.Getenv("PATH"), os.Getenv("BKIT_PREFIX"))
+		note := ""
+		if s.Coverage, note = r.coverage(ctx, s, productsFolder(a, cwd), tools, have); note != "" && !slices.Contains(s.Notes, note) {
+			s.Notes = append(s.Notes, note)
+		}
+	}
 	if err := s.write(); err != nil {
 		return f.Failure(err)
 	}
