@@ -16,6 +16,17 @@ public struct KitViewMacro: DeclarationMacro {
                                  in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
 }
 
+/// A preview with arguments, and one of several views (iOS 26 and 27)
+public struct PreviewCommonGroup: DeclarationMacro {
+    public static func expansion(of node: some FreestandingMacroExpansionSyntax,
+                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
+}
+
+public struct SwiftUIViewGroup_1: DeclarationMacro {
+    public static func expansion(of node: some FreestandingMacroExpansionSyntax,
+                                 in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
+}
+
 public struct Common: DeclarationMacro {
     public static func expansion(of node: some FreestandingMacroExpansionSyntax,
                                  in context: some MacroExpansionContext) throws -> [DeclSyntax] { [] }
@@ -42,5 +53,5 @@ public struct Previewable: PeerMacro {
 
 @main
 struct PreviewsMacrosPlugin: CompilerPlugin {
-    let providingMacros: [Macro.Type] = [SwiftUIView.self, KitViewMacro.self, Common.self, Previewable.self]
+    let providingMacros: [Macro.Type] = [SwiftUIView.self, KitViewMacro.self, Common.self, PreviewCommonGroup.self, SwiftUIViewGroup_1.self, Previewable.self]
 }

@@ -8,6 +8,11 @@ macros/Sources/FoundationMacros/PredicateMacro.swift, macros/Sources/FoundationM
     Apache License 2.0 with Runtime Library Exception: macros/Sources/FoundationMacros/LICENSE.txt
     macros/Sources/FoundationMacros/Plugin.swift is written after FoundationMacros.swift there: the list of the macros
 
+macros/Sources/SwiftUIMacros, macros/Sources/SwiftDataMacros/ActorAndQuery.swift
+    how Xcode writes a name in backticks, a type with an exclamation mark, a shared type, a variable in a class and a query in sections follows Paron,
+    https://github.com/matinzd/paron, commit defc047, fixtures/SwiftMacros and crates/paron/src/swift/macros, MIT, Copyright (c) 2026 Matin Zadeh Dolatabad.
+    The code here is ours.
+
 swb/patches/swift-build/*.patch
     changes to swift-build, https://github.com/swiftlang/swift-build, tag swift-6.4.2-RELEASE, commit 2d847030c63961cb1cf8cbb6ad2bc7245fdfeb09
     Copyright (c) 2025 Apple Inc. and the Swift project authors

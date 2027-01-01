@@ -59,7 +59,7 @@ public struct QueryMacro: AccessorMacro, PeerMacro {
         return [
             """
             get {
-                _\(raw: name.identifierText).wrappedValue
+                \(raw: name.prefixed("_")).wrappedValue
             }
             """,
         ]
@@ -69,6 +69,11 @@ public struct QueryMacro: AccessorMacro, PeerMacro {
                                  in context: some MacroExpansionContext) throws -> [DeclSyntax] {
         let (name, type) = try parts(declaration)
         let args = node.argumentList?.trimmedDescription ?? ""
-        return ["private(set) var _\(raw: name.identifierText): SwiftData.Query<\(type).Element, \(type)> = .init(\(raw: args))"]
+        // The rows of a result in sections are of the type that is named first.
+        var element = "\(type).Element"
+        if let sections = type.as(IdentifierTypeSyntax.self), sections.name.text == "SectionedResults", let first = sections.genericArgumentClause?.arguments.first {
+            element = first.argument.trimmedDescription
+        }
+        return ["private(set) var \(raw: name.prefixed("_")): SwiftData.Query<\(raw: element), \(type)> = .init(\(raw: args))"]
     }
 }

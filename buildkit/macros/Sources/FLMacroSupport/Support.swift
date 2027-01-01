@@ -71,6 +71,21 @@ extension VariableDeclSyntax {
     public var isLet: Bool { bindingSpecifier.tokenKind == .keyword(.let) }
 }
 
+extension TokenSyntax {
+    /// The name with `prefix` in front, in backticks where the name has them (`default` gives `_default`).
+    public func prefixed(_ prefix: String) -> String {
+        text.hasPrefix("`") ? "`\(prefix)\(text.dropFirst())" : prefix + text
+    }
+}
+
+extension TypeSyntax {
+    /// `T?` for `T!`, which only a variable may be; any other type as it is.
+    public var storable: TypeSyntax {
+        guard let unwrapped = self.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) else { return self }
+        return TypeSyntax(OptionalTypeSyntax(wrappedType: unwrapped.wrappedType.trimmed))
+    }
+}
+
 extension PatternBindingSyntax {
     public var identifier: TokenSyntax? { pattern.as(IdentifierPatternSyntax.self)?.identifier }
     /// True when the binding has a getter (computed property), not only willSet/didSet observers.

@@ -18,6 +18,9 @@ import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
 
 struct StateBinding {
+    /// The names of the storage (`_x`) and of the binding (`$x`)
+    var storage: String
+    var projection: String
     var name: String
     var type: TypeSyntax?
     var initial: ExprSyntax?
@@ -29,11 +32,11 @@ struct StateBinding {
 
     /// The setter: observers (if any) around the write to the State storage.
     var setter: String {
-        guard willSet != nil || didSet != nil else { return "_\(name).wrappedValue = newValue" }
+        guard willSet != nil || didSet != nil else { return "\(storage).wrappedValue = newValue" }
         var out = ""
         if let (p, body) = willSet { out += "do {\n    let \(p) = newValue\n    \(body)\n}\n" }
-        if let (p, _) = didSet { out += "let \(p) = _\(name).wrappedValue\n" }
-        out += "_\(name).wrappedValue = newValue\n"
+        if let (p, _) = didSet { out += "let \(p) = \(storage).wrappedValue\n" }
+        out += "\(storage).wrappedValue = newValue\n"
         if let (_, body) = didSet { out += "do {\n    \(body)\n}" }
         return out
     }
@@ -45,6 +48,8 @@ struct StateBinding {
         }
         statics = v.isStatic ? "static " : ""
         name = id.text
+        storage = id.prefixed("_")
+        projection = id.prefixed("$")
         // willSet/didSet on a @State property (allowed with the property wrapper): their bodies run in our setter.
         if case .accessors(let list)? = b.accessorBlock?.accessors {
             for a in list {
@@ -57,13 +62,13 @@ struct StateBinding {
                 }
             }
         }
-        type = b.typeAnnotation?.type.trimmed
+        type = b.typeAnnotation?.type.trimmed.storable
         initial = b.initializer?.value.trimmed
         if let arg = node.argumentList?.first, ["initialValue", "wrappedValue"].contains(arg.label?.text ?? "") {
             guard initial == nil else { throw FLMacroError("'@State(\(arg.label!.text):)' and an initial value cannot both be given") }
             initial = arg.expression.trimmed
         }
-        if initial == nil, let t = type, t.is(OptionalTypeSyntax.self) || t.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) {
+        if initial == nil, let t = type, t.is(OptionalTypeSyntax.self) {
             initial = "nil"
         }
         access = v.modifiers.accessLevel.map { TokenSyntax.keyword($0).text + " " } ?? ""
@@ -78,17 +83,19 @@ public struct StateMacro: AccessorMacro, PeerMacro {
         // No explicit generic arguments: `Set` in `var x: Set = Set<String>()` is completed by inference, and so is this.
         let wrapped = "SwiftUICore.State"
         if !s.statics.isEmpty {
-            return ["get {\n    _\(raw: s.name).wrappedValue\n}", "set {\n\(raw: s.setter)\n}"]
+            return ["get {\n    \(raw: s.storage).wrappedValue\n}", "set {\n\(raw: s.setter)\n}"]
         }
+        // A setter in a class is never `nonmutating`.
+        let isInClass = context.lexicalContext.first.map { $0.is(ClassDeclSyntax.self) || $0.is(ActorDeclSyntax.self) } ?? false
         return [
             """
-            @storageRestrictions(initializes: _\(raw: s.name))
+            @storageRestrictions(initializes: \(raw: s.storage))
             init(initialValue) {
-                _\(raw: s.name) = \(raw: wrapped)(initialValue: initialValue)
+                \(raw: s.storage) = \(raw: wrapped)(initialValue: initialValue)
             }
             """,
-            "get {\n    _\(raw: s.name).wrappedValue\n}",
-            "nonmutating set {\n\(raw: s.setter)\n}",
+            "get {\n    \(raw: s.storage).wrappedValue\n}",
+            "\(raw: isInClass ? "" : "nonmutating ")set {\n\(raw: s.setter)\n}",
         ]
     }
 
@@ -98,31 +105,28 @@ public struct StateMacro: AccessorMacro, PeerMacro {
         let storage: DeclSyntax
         let projected: DeclSyntax
         switch (s.type, s.initial) {
-        case let (t?, e?) where !t.is(ImplicitlyUnwrappedOptionalTypeSyntax.self):
+        case let (t?, e?):
             // The annotation may leave generic arguments to inference (`var tags: Set = Set<String>()`
             // does): type the storage and the binding through the value converted to it, never by spelling `t` alone.
             // The conversion is a typed binding, not `as`: `as` allows no implicit conversion, so a CGFloat property
             // initialised from a Double (`= Sizes.start`, `static let start = 120.0`)
             // failed to compile, as it never does with Apple's macro.
             let typed = "{ let __flValue: \(t.trimmed) = (\(e.trimmed)); return __flValue }()"
-            storage = "private \(raw: s.statics)var _\(raw: s.name) = SwiftUICore.State._kind(\(raw: typed))"
+            storage = "private \(raw: s.statics)var \(raw: s.storage) = SwiftUICore.State._kind(\(raw: typed))"
             projected = """
                 @SwiftUICore._StateProjectedValue
-                \(raw: s.access)\(raw: s.statics)var $\(raw: s.name) = SwiftUICore.State._kind(\(raw: typed)).projectedValue
+                \(raw: s.access)\(raw: s.statics)var \(raw: s.projection) = SwiftUICore.State._kind(\(raw: typed)).projectedValue
                 """
-        case let (t?, e?):
-            storage = "private \(raw: s.statics)var _\(raw: s.name): SwiftUICore.State<\(t)> = SwiftUICore.State<\(t)>(initialValue: \(e))"
-            projected = "\(raw: s.access)\(raw: s.statics)var $\(raw: s.name): SwiftUICore.Binding<\(t)> {\n    _\(raw: s.name).projectedValue\n}"
         case let (t?, nil) where !s.statics.isEmpty:
             throw FLMacroError("'@State static' property '\(s.name)' needs an initial value (\(t))")
         case let (t?, nil):
-            storage = "private \(raw: s.statics)var _\(raw: s.name): SwiftUICore.State<\(t)>"
-            projected = "\(raw: s.access)\(raw: s.statics)var $\(raw: s.name): SwiftUICore.Binding<\(t)> {\n    _\(raw: s.name).projectedValue\n}"
+            storage = "private \(raw: s.statics)var \(raw: s.storage): SwiftUICore.State<\(t)>"
+            projected = "\(raw: s.access)\(raw: s.statics)var \(raw: s.projection): SwiftUICore.Binding<\(t)> {\n    \(raw: s.storage).projectedValue\n}"
         case let (nil, e?):
-            storage = "private \(raw: s.statics)var _\(raw: s.name) = SwiftUICore.State._kind(\(e))"
+            storage = "private \(raw: s.statics)var \(raw: s.storage) = SwiftUICore.State._kind(\(e))"
             projected = """
                 @SwiftUICore._StateProjectedValue
-                \(raw: s.access)\(raw: s.statics)var $\(raw: s.name) = SwiftUICore.State._kind(\(e)).projectedValue
+                \(raw: s.access)\(raw: s.statics)var \(raw: s.projection) = SwiftUICore.State._kind(\(e)).projectedValue
                 """
         case (nil, nil):
             throw FLMacroError("'@State' property '\(s.name)' needs a type annotation or an initial value")
@@ -137,10 +141,12 @@ public struct StateProjectedValueMacro: AccessorMacro {
     public static func expansion(of node: AttributeSyntax, providingAccessorsOf declaration: some DeclSyntaxProtocol,
                                  in context: some MacroExpansionContext) throws -> [AccessorDeclSyntax] {
         guard let v = declaration.as(VariableDeclSyntax.self), let id = v.bindings.first?.identifier,
-              id.text.hasPrefix("$") else {
+              id.text.hasPrefix("$") || id.text.hasPrefix("`$") else {
             throw FLMacroError("'@_StateProjectedValue' applies to the '$' property StateMacro writes")
         }
-        return ["get {\n    _\(raw: id.text.dropFirst()).projectedValue\n}"]
+        // `$x` or, in backticks, `$default`
+        let storage = id.text.replacing("$", with: "_", maxReplacements: 1)
+        return ["get {\n    \(raw: storage).projectedValue\n}"]
     }
 }
 
