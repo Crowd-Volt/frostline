@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="cho-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="cho-sc-001">
+            <objects>
+                <viewController id="cho-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="cho-vw-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <button opaque="NO" contentMode="scaleToFill" fixedFrame="YES" contentHorizontalAlignment="center" contentVerticalAlignment="center" showsMenuAsPrimaryAction="YES" buttonType="system" lineBreakMode="middleTruncation" id="cho-b1-001">
+                                <rect key="frame" x="20" y="80" width="100" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Page"/>
+                                <menu key="menu" title="Page" identifier="page" id="cho-m1-001">
+                                    <children>
+                                        <command title="Copy" propertyListString="copy" id="cho-c1-001">
+                                            <connections>
+                                                <action selector="copyAll:" destination="cho-vc-001" id="cho-a1-001"/>
+                                            </connections>
+                                        </command>
+                                        <command title="Plain" id="cho-c2-001"/>
+                                        <menu title="Size" id="cho-m2-001">
+                                            <menuOptions key="menuOptions" displayInline="YES" singleSelection="YES"/>
+                                            <children>
+                                                <command title="Large" propertyListString="large" menuElementState="on" id="cho-c3-001"/>
+                                                <command title="Gone" propertyListString="gone" id="cho-c4-001">
+                                                    <menuElementAttributes key="attributes" destructive="YES" hidden="YES"/>
+                                                </command>
+                                            </children>
+                                        </menu>
+                                    </children>
+                                </menu>
+                            </button>
+                        </subviews>
+                    </view>
+                    <navigationItem key="navigationItem" id="cho-ni-001">
+                        <barButtonItem key="rightBarButtonItem" title="More" id="cho-bb-001">
+                            <menu key="menu" title="Bar" identifier="bar" id="cho-m3-001">
+                                <children/>
+                            </menu>
+                        </barButtonItem>
+                    </navigationItem>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cho-fr-001" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

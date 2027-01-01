@@ -1,0 +1,224 @@
+SweetPad: menus. The menu of a button and of a bar button, with its commands and menus inside it; the button opened nothing. In a storyboard a command names its action, in a xib a connection does.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/remarks.rs b/sweetpad-cli/src/cli/ibtool/remarks.rs
+index cf0747a..859af80 100644
+--- a/sweetpad-cli/src/cli/ibtool/remarks.rs
++++ b/sweetpad-cli/src/cli/ibtool/remarks.rs
+@@ -217,6 +217,8 @@ pub(super) fn unread(element: &Element) {
+         }
+         if let Some(parent) = parent
+             && element.name == "menu"
++            // One that was written has been asked for its id.
++            && element.unread().any(|(name, _)| name == "id")
+         {
+             left_out(parent, element);
+             continue;
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 2d01dce..0dfd8c9 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -28,6 +28,7 @@ mod images;
+ mod layout_guides;
+ mod list_content;
+ mod lists;
++mod menus;
+ mod more_views;
+ mod navigation;
+ mod presence;
+@@ -313,6 +314,9 @@ impl<'a> Encoder<'a> {
+             }
+             let mut seen = HashSet::new();
+             for connection in &list.children {
++                if connection.name == "action" && self.says_its_action(element) {
++                    continue;
++                }
+                 self.popover_anchor(connection, &mut connections);
+                 let Some(source) = source else {
+                     continue;
+@@ -733,6 +737,7 @@ impl<'a> Encoder<'a> {
+                 | "segments"
+                 | "items"
+                 | "wkWebViewConfiguration" => {}
++                "menu" if element.name == "button" => {}
+                 "listContentConfiguration" if list_content::configuration(element).is_some() => {}
+                 name if IGNORED.contains(&name) => {}
+                 // Frostline: the app runs without it, so it is said and left
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 7f72aa5..796b95b 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -220,6 +220,9 @@ impl Encoder<'_> {
+ 
+     pub(super) fn button(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         self.control(element, object)?;
++        if let Some(menu) = self.menu_of(element)? {
++            self.graph.set(object, "UIButtonMenu", menu);
++        }
+         self.button_states(element, object)?;
+         if !no(element, "adjustsImageWhenHighlighted") {
+             self.graph
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/menus.rs b/sweetpad-cli/src/cli/ibtool/uikit/menus.rs
+new file mode 100644
+index 0000000..b81b35c
+--- /dev/null
++++ b/sweetpad-cli/src/cli/ibtool/uikit/menus.rs
+@@ -0,0 +1,145 @@
++//! Frostline: menus of a button and of a bar button, with their commands.
++
++use super::{Element, Encoder, Id, Value, keyed, remarks, words, yes};
++
++impl Encoder<'_> {
++    /// The menu of `owner`, if the document has one.
++    pub(super) fn menu_of(&mut self, owner: &Element) -> Result<Option<Id>, String> {
++        keyed(owner, "menu", "menu")
++            .map(|menu| self.menu(menu))
++            .transpose()
++    }
++
++    fn menu(&mut self, element: &Element) -> Result<Id, String> {
++        let object = self.graph.object("UIMenu");
++        self.menu_element(element, object)?;
++        // A menu without a name gets one from its id, and from none as well.
++        let name = element.attr("identifier").map_or_else(
++            || {
++                let id = element.attr("id").unwrap_or("(null)");
++                format!("com.apple.ib.menu.dynamic.{id}")
++            },
++            str::to_string,
++        );
++        let name = self.graph.string(&name);
++        self.graph.set(object, "identifier", name);
++        let mut options = 0_i64;
++        if let Some(given) = keyed(element, "menuOptions", "menuOptions") {
++            for (word, bit) in [
++                ("displayInline", 1),
++                ("destructive", 2),
++                ("singleSelection", 32),
++                ("displayAsPalette", 128),
++            ] {
++                if yes(given, word) {
++                    options |= bit;
++                }
++            }
++        }
++        self.graph.set(object, "options", options);
++        self.graph.set(object, "preferredElementSize", -1_i64);
++        self.graph.set(object, "resolvedElementSize", -1_i64);
++        let mut children = Vec::new();
++        for child in element
++            .children_named("children")
++            .flat_map(|children| children.children.iter())
++        {
++            match child.name.as_str() {
++                "menu" => children.push(self.menu(child)?),
++                "command" => children.push(self.command(child)?),
++                _ => remarks::left_out(element, child),
++            }
++        }
++        let children = self.graph.array("NSMutableArray", &children);
++        self.graph.set(object, "children", children);
++        let look = self.graph.object("UIMenuDisplayPreferences");
++        self.graph.set(look, "maximumNumberOfTitleLines", i64::MAX);
++        self.graph.set(object, "displayPreferences", look);
++        Ok(object)
++    }
++
++    /// What a menu and a command have in common.
++    fn menu_element(&mut self, element: &Element, object: Id) -> Result<(), String> {
++        if let Some(id) = element.attr("id") {
++            self.bind(id, object);
++        }
++        self.objects.push(object);
++        let title = self.text(element, "title", element.attr("title").unwrap_or(""));
++        self.graph.set(object, "title", title);
++        self.graph.set(object, "accessibilityIdentifier", Value::Nil);
++        self.graph.set(object, "preferredDisplayMode", 0_i64);
++        Ok(())
++    }
++
++    fn command(&mut self, element: &Element) -> Result<Id, String> {
++        let object = self.graph.object("UICommand");
++        self.menu_element(element, object)?;
++        if let Some(text) = element.attr("discoverabilityTitle") {
++            let text = self.text(element, "discoverabilityTitle", text);
++            self.graph.set(object, "discoverabilityTitle", text);
++        }
++        let property = element.attr("propertyListString");
++        // In a storyboard the command itself says what it does, and UIKit looks
++        // for who answers. In a xib a connection says it.
++        let selector = element
++            .child("connections")
++            .filter(|_| self.in_a_storyboard())
++            .and_then(|list| list.child("action"))
++            .and_then(|action| action.attr("selector"));
++        let action = match (selector, property) {
++            (Some(selector), _) => selector.to_string(),
++            (None, Some(_)) => String::new(),
++            // Two commands of a menu may not be the same.
++            (None, None) => format!(
++                ".unimplementedUICommandAction-{}",
++                element.attr("id").unwrap_or("(null)")
++            ),
++        };
++        let action = self.graph.string(&action);
++        self.graph.set(object, "action", action);
++        if let Some(property) = property {
++            let property = self.graph.string(property);
++            self.graph.set(object, "propertyList", property);
++        }
++        let state = words::word(
++            element,
++            "menuElementState",
++            &[("off", 0), ("on", 1), ("mixed", 2)],
++            0,
++        );
++        if state != 0 {
++            self.graph.set(object, "states", state);
++        }
++        if let Some(given) = keyed(element, "menuElementAttributes", "attributes") {
++            let mut attributes = 0_i64;
++            for (word, bit) in [
++                ("disabled", 1),
++                ("destructive", 2),
++                ("hidden", 4),
++                ("keepsMenuPresented", 8),
++            ] {
++                if yes(given, word) {
++                    attributes |= bit;
++                }
++            }
++            if attributes != 0 {
++                let attributes = self
++                    .graph
++                    .shared("NSNumber", vec![("NS.intval", Value::Int(attributes))]);
++                self.graph.set(object, "attributes", attributes);
++            }
++        }
++        Ok(object)
++    }
++
++    fn in_a_storyboard(&self) -> bool {
++        self.document
++            .attr("type")
++            .is_some_and(|kind| kind.contains("Storyboard"))
++    }
++
++    /// Whether `element` keeps its actions itself, without a connection.
++    pub(super) fn says_its_action(&self, element: &Element) -> bool {
++        element.name == "command" && self.in_a_storyboard()
++    }
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+index 37ac9e2..0ff0c84 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+@@ -430,6 +430,9 @@ impl Encoder<'_> {
+                 super::doubles(&values),
+             );
+         }
++        if let Some(menu) = self.menu_of(element)? {
++            self.graph.set(object, "UIBarButtonMenu", menu);
++        }
+         self.words(element, object)?;
+         self.own_class(element, object, "UIBarButtonItem");
+         self.runtime_attributes(element, object)?;

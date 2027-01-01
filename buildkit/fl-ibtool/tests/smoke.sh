@@ -212,3 +212,15 @@ said=$("${ib[@]}" --warnings --compile "$out/Beside.storyboardc" "$files/Beside.
 [[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: the outlet other leads to nxt-vw-001, which is in another scene, so it is nil when the app runs, in the scene bes-vc-001'* ]] ||
   fail "an outlet to another scene is not told as that: $said (patch 0023)"
 python3 -I "$here/leads.py" "$out/Beside.storyboardc" | diff "$files/Beside.txt" - >&2 || fail "something beside a page leads to another thing than the document says (patch 0023)"
+# The menu of a button and of a bar button, with its commands. In a storyboard a command names its action, in a xib a connection does.
+for one in "Choices.storyboard --compile $out/Choices.storyboardc" "Choices.xib --compile $out/Choices.nib"; do
+  read -r page how where <<< "$one"
+  said=$("${ib[@]}" --warnings "$how" "$where" "$files/$page" 2>&1) || fail "$page does not compile: $said"
+  [ -z "$said" ] || fail "$page brings a warning: $said"
+  said=$(python3 -I "$here/nib.py" "$where")
+  texts=("UIButton: .*UIButtonMenu=UIMenu" "UIMenu: .*children=NSMutableArray(UICommand, UICommand, UIMenu), .*identifier='page', options=0, .*title='Page'" "UIMenu: .*identifier='com.apple.ib.menu.dynamic.cho-m2-001', options=33, " \
+    "UICommand: .*action='.unimplementedUICommandAction-cho-c2-001', .*title='Plain'" "UICommand: .*action='', .*propertyList='large', states=1, title='Large'" "UICommand: .*attributes=NSNumber(NS.intval=6), .*title='Gone'")
+  if [ "$page" = Choices.xib ]; then texts+=("UICommand: .*action='', .*propertyList='copy', title='Copy'" "UIRuntimeEventConnection: UIDestination=UIProxyObject, UILabel='copyAll:', UISource=UICommand")
+  else texts+=("UICommand: .*action='copyAll:', .*propertyList='copy', title='Copy'" "UIBarButtonItem: UIBarButtonMenu=UIMenu"); fi
+  for text in "${texts[@]}"; do grep -q "$text" <<< "$said" || fail "a menu of $page has no $text (patch 0032)"; done
+done
