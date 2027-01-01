@@ -1503,6 +1503,8 @@
     "--minutes": "N:1440",
     "--name": "W",
     "--no-progress-retries": "N",
+    "--retry-tests-on-failure": "F",
+    "--test-iterations": "N",
     "--non-blinking-cursor": "W",
     "--only": "W+",
     "--prediction": "W",

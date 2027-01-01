@@ -1314,7 +1314,7 @@ def open_case(txt: str) -> tuple[str, str] | None:
 def keep_screens(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any]], out: Path, looks: Iterable[tuple[tuple[str, str], str, bytes]] = ()) -> None:
     """The pictures and lists of elements of the tests that did not pass, as files of OUT, and their names in the tests' rows: `picture`, `elements`.
     LOOKS: those that the host took of a test that never ended. A test that has no picture all the same is counted in the summary's note."""
-    rows = {(t['class'], t['name']): t for t in summary['tests'] if t['result'] in ('failed', 'crashed')}
+    rows = {(t['class'], t['name']): t for t in summary['tests'] if t['result'] in ('failed', 'crashed', 'flaky')}
     for case, kind, data in itertools.chain(screens(iterations), looks):
         row, key = rows.get(case), 'picture' if kind == '.png' else 'elements'
         if row is None or key in row:   # it passed after all, or there is one of its first failure
@@ -1645,6 +1645,65 @@ def aggregate(iterations):
             'started_twice': twice}   # one start of the app ran the tests twice
 
 
+GOOD = ('passed', 'expected_failure')
+
+
+def _name(row: Mapping[str, Any]) -> str:
+    """a row's test as a list of tests names it"""
+    cls, name = str(row['class']), str(row['name'])
+    return name if row.get('framework') and '.' not in cls else f'{cls}/{name}'
+
+
+def to_repeat(summary: Mapping[str, Any], same_name: Iterable[str] = ()) -> list[str]:
+    """The names of the tests that did not pass and that a run can be asked for by name. SAME_NAME: classes of one name in two modules, of
+    which XCTest would take one. What is left out stays as it is: red."""
+    two = set(same_name)
+    return [_name(t) for t in summary['tests'] if t['result'] in ('failed', 'crashed') and t.get('iteration') and
+            ((t['class'] != 'SwiftTesting' and t['name'].endswith(')') and not t['name'].startswith('(')) if t.get('framework')
+             else t['class'].rsplit('.', 1)[-1] not in two)]
+
+
+def alone(names: Iterable[str]) -> list[str]:
+    """the choice of tests that runs NAMES and no other: an XCTest class by its bare name, which for_xctest writes with its module too"""
+    return [*(n if n.endswith(')') else without_module(n) for n in names), NO_SWIFT_TESTING]
+
+
+def repeated(summary: dict[str, Any], names: Iterable[str], later: Mapping[str, Any]) -> None:
+    """Puts what LATER, one more run of the tests NAMES, says into their rows. The first result is kept: a test that passes now is `flaky`, one
+    that does not stays what it was. When that run had a fault that belongs to no test, none of its passes counts."""
+    wanted, ran = set(names), {_name(t): t for t in later['tests']}
+    fault = any(t.get('framework') and t['name'].startswith('(') for t in later['tests'])
+    for row in summary['tests']:
+        if (name := _name(row)) not in wanted:
+            continue
+        now = ran.get(name)
+        tries = row.setdefault('tries', [_try(row)])
+        tries.append(_try(now) if now else {'result': 'no-result', 'seconds': None})
+        if now and now['result'] in GOOD and not fault:
+            summary[row['result']] -= 1
+            row['result'] = 'flaky'
+
+
+def _try(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: row[k] for k in ('result', 'seconds', 'iteration', 'stop', 'failures') if k in row}
+
+
+def flaky(summary: Mapping[str, Any]) -> int:
+    return sum(t['result'] == 'flaky' for t in summary['tests'])
+
+
+def note_repeats(summary: dict[str, Any]) -> None:
+    """the summary's note says what a repeat changed: a run that is green for it does not look like one that was green at once"""
+    names = [_name(t) for t in summary['tests'] if t['result'] == 'flaky']
+    said = []
+    if names:
+        said.append(f"{len(names)} flaky, failed at first and passed when run again: {', '.join(names[:10])}" + (f' and {len(names) - 10} more' if len(names) > 10 else ''))
+    if why := summary.get('not_repeated'):
+        said.append(f'the failed tests could not be run again: {why}')
+    for one in said:
+        summary['note'] = '. '.join(filter(None, (summary.get('note'), one[0].upper() + one[1:] if summary.get('note') else one)))
+
+
 def test_session_after(
     plan: dict, chunk: list[str], new: list[str], new_st: set[str], open_cls: str | None,
     old: set[str], retries: int, retries_max: int, seconds: float = 0.0,
@@ -1730,6 +1789,11 @@ def junit(summary, suite_name):
                 out.append('    <testcase %s/>' % attrs)
             elif t['result'] == 'expected_failure':   # no JUnit verdict: a pass that says so
                 out.append('    <testcase %s><system-out>expected failure: %d known issue(s)</system-out></testcase>' % (attrs, t.get('known_issues', 0)))
+            elif t['result'] == 'flaky':   # Surefire's word for it: a pass, with each failure before it
+                bad = [x for x in t['tries'] if x['result'] not in GOOD]
+                said = ['\n'.join(x.get('failures') or [x['result']]) for x in bad]
+                out.append(f'    <testcase {attrs}>' + ''.join(
+                    f'<flakyFailure message={quoteattr(x.splitlines()[0][:300])}>{escape(x)}</flakyFailure>' for x in said) + '</testcase>')
             elif t['result'] == 'skipped':
                 out.append('    <testcase %s><skipped%s/></testcase>' % (attrs, ' message=' + quoteattr(t['skipped_why'][:300]) if t.get('skipped_why') else ''))
             elif t['result'] == 'failed':

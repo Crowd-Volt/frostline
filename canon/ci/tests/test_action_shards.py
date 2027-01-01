@@ -54,6 +54,21 @@ class Shard(base.Action):
         self.assertNotIn('--timings', self.log()[0])
         self.assertIn('no timings of an earlier run', (self.root / 'results/summary.md').read_text())
 
+    def test_failed_tests_run_again_only_when_asked(self):
+        flaky = '<testsuite tests="1"><testcase classname="A" name="testB"><flakyFailure message="once">once</flakyFailure></testcase></testsuite>'
+        r = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=flaky, FL_RECORD_SECONDS='0', FL_XCT_ITERATIONS='3')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(' --retry-tests-on-failure --test-iterations 3 --junit ', self.log()[0])
+        self.assertIn('testB is flaky, it passed when it ran again: once', (self.root / 'results/summary.md').read_text())   # a green run, and not a quiet one
+        (self.root / 'log').unlink()
+        self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=base.PASS2, FL_RECORD_SECONDS='0', FL_XCT_ITERATIONS='1')
+        self.assertNotIn('retry', self.log()[0])
+        for case in (dict(FL_XCT_ITERATIONS='0'), dict(FL_XCT_ITERATIONS='21'), dict(FL_XCT_ITERATIONS='2; id')):
+            with self.subTest(case=case):
+                self.assertNotEqual(self.run_tests(FL_XCT_PRODUCTS='p', **case).returncode, 0)
+        self.assertNotEqual(self.run_tests(FL_XCT_ITERATIONS='2').returncode, 0)
+        self.assertIn('FL_XCT_ITERATIONS: ${{ inputs.xctest-iterations }}', (ROOT / 'action.yml').read_text())
+
     def test_what_a_shard_cannot_be(self):
         for case in (dict(FL_XCT_SHARD='3'), dict(FL_XCT_SHARD='0/3'), dict(FL_XCT_SHARD='1/2; id'), dict(FL_XCT_SHARD='1/2', FL_FLOWS='flows', FL_APP='A.app')):
             with self.subTest(case=case):
@@ -133,6 +148,16 @@ class Report(unittest.TestCase):
             r = subprocess.run([sys.executable, '-I', str(REPORT), str(self.root / 'in'), '--out', str(self.root / 'out')], text=True, capture_output=True, env=env)
             self.assertEqual((r.returncode, r.stderr), (1, ''))
             self.assertIn(said + '\n', (self.root / 'out/summary.md').read_text())
+
+    def test_a_flaky_test_is_green_and_named(self):
+        out = self.shard(1, 1, results={'CartTests/testTotal': 'flaky', 'CartTests/testTaps': 'passed'})
+        one = json.loads((out / 'summary.json').read_text())
+        one.update(ok=True, message='', flaky=1)
+        (out / 'summary.json').write_text(json.dumps(one))
+        r, text = self.report()
+        self.assertEqual(r.returncode, 0, r.stderr + text)
+        self.assertIn('| UITests | passed | 2 / 2 |', text)
+        self.assertIn(r'testTotal is flaky, it passed when it ran again (shard 1)', text)
 
     def test_a_missing_shard_is_red_and_named(self):
         self.shard(1)

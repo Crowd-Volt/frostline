@@ -11319,6 +11319,34 @@
      "reach": "none"
     },
     {
+     "name": "retry_tests_on_failure",
+     "flags": ["--retry-tests-on-failure"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "run the tests that failed or crashed again, in a fresh start of the app, as xcodebuild does; one that passes then is flaky: named in every result, and no failure of the run",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "test_iterations",
+     "flags": ["--test-iterations"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with --retry-tests-on-failure: the most runs of one test, the first one included (2 to 20, else 3)",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "keep_products",
      "flags": ["--keep-products"],
      "action": "storetrue",
@@ -11923,7 +11951,9 @@
        40,
        41,
        42,
-       43
+       43,
+       44,
+       45
       ]
      }
     ],
@@ -12011,7 +12041,9 @@
      "--slots": "the host's CPU split is the person's call, not one script's",
      "--variant": "diagnostic launch variants for bisecting the runtime, not for checks",
      "--force": "deletes a group container another installed app uses: the person decides that",
-     "--keychain": "the default with clearState; keepKeychain is the one choice a script makes"
+     "--keychain": "the default with clearState; keepKeychain is the one choice a script makes",
+     "--retry-tests-on-failure": "retrying failed tests is a CI suite choice; a script can run a named test again with only",
+     "--test-iterations": "retrying failed tests is a CI suite choice; a script can run a named test again with only"
     }
    },
    "routes": {
@@ -12032,6 +12064,8 @@
       "--max-iterations": "N",
       "--max-tests-per-session": "W",
       "--no-progress-retries": "N",
+      "--retry-tests-on-failure": "F",
+      "--test-iterations": "N",
       "--keep-products": "F",
       "--test-hang": "N",
       "--time-scale": "N",

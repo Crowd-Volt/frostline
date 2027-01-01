@@ -34,6 +34,8 @@ FL_XCT_TARGETS=${FL_XCT_TARGETS:-}
 [[ $FL_XCT_TARGETS != */* && $FL_XCT_TARGETS != *..* ]] || fail "xctest-targets must be names of test targets, one a line."
 [[ -z ${FL_XCT_TARGETS//[[:space:]]/} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-targets needs xctest-products."
 [[ ${FL_XCT_DEVICES:-1} =~ ^[1-8]$ ]] || fail "xctest-devices must be 1 to 8."
+[[ ${FL_XCT_ITERATIONS:-1} =~ ^([1-9]|1[0-9]|20)$ ]] || fail "xctest-iterations must be 1 to 20."
+[[ ${FL_XCT_ITERATIONS:-1} == 1 || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-iterations needs xctest-products."
 export FL_XCT_SHARD=${FL_XCT_SHARD:-}
 [[ -z $FL_XCT_SHARD || $FL_XCT_SHARD =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || fail "xctest-shard must be I/N, for example 1/3."
 [[ ${FL_XCT_DEVICES:-1} == 1 && -z $FL_XCT_SHARD${FL_XCT_TIMINGS:-} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-devices, xctest-shard and xctest-timings need xctest-products."
@@ -57,7 +59,8 @@ row() {   # name, rc, junit (may be absent), seconds
   if [[ -f $3 ]]; then read -r total bad <<< "$(junit_counts "$3")"; fi
   if [[ $2 == 0 && $bad == 0 ]]; then status=passed; else status=failed; failed=1; ((bad == 0)) && bad=$total; fi
   rows+=("| $1 | $status | $((total - bad)) / $total | $4 s |")
-  if [[ $status == failed && -f $3 ]]; then   # each failed test with its reason; and on its line in the pull request, below
+  # each failed test with its reason, and one that passed only when it ran again; and on its line in the pull request, below
+  if [[ -f $3 ]] && { [[ $status == failed ]] || grep -q '<flakyFailure' "$3"; }; then
     while IFS= read -r note; do [[ -z $note ]] || notes+=("$note"); done < <(python3 -I "$here/failures.py" notes "$1" "$3")
     reds+=("$3")
   fi
@@ -100,6 +103,8 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
       notes+=("- no timings of an earlier run: the test classes are shared out by their number of tests")
     fi
   fi
+  again=()
+  (( ${FL_XCT_ITERATIONS:-1} == 1 )) || again=(--retry-tests-on-failure --test-iterations "$FL_XCT_ITERATIONS")
   for target in "${targets[@]}"; do
     dir=$FL_OUT/xctest${target:+/$target}
     mkdir -p -- "$dir"
@@ -112,7 +117,7 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
       left=("${split[@]}" --output "$dir")
     fi
     t=$SECONDS
-    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} "${phone[@]}" "${left[@]}" --junit "$dir/junit.xml"
+    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} "${phone[@]}" "${left[@]}" "${again[@]}" --junit "$dir/junit.xml"
     rc=$?   # before md_text's own answer takes its place
     row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
   done

@@ -1734,6 +1734,11 @@ Flags
   --no-progress-retries N     relaunch up to N times in a row when an iteration started no new
                               test (a host crash that lands between tests); progress resets the
                               count. 0 = stop at the first such iteration
+  --retry-tests-on-failure    run the tests that failed or crashed again, in a fresh start of the
+                              app, as xcodebuild does; one that passes then is flaky: named in
+                              every result, and no failure of the run
+  --test-iterations N         with --retry-tests-on-failure: the most runs of one test, the first
+                              one included (2 to 20, else 3)
   --keep-products             keep the copy of the products the run makes (frostline-apps/xct-*);
                               removed by default
   --test-hang SECONDS         a test with no result line after this many seconds is stopped (0 =

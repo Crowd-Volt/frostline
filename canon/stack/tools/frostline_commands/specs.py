@@ -1530,6 +1530,20 @@ class TestArgs:
         help="lab 3 v62: relaunch up to N times in a row when an iteration started no new test (a host crash "
         "that lands between tests); progress resets the count. 0 = stop at the first such iteration",
     )
+    retry_tests_on_failure: bool = flag(
+        False,
+        "--retry-tests-on-failure",
+        action="store_true",
+        help="run the tests that failed or crashed again, in a fresh start of the app, as xcodebuild does; one that passes then is flaky: named in "
+        "every result, and no failure of the run",
+    )
+    test_iterations: int | None = flag(
+        None,
+        "--test-iterations",
+        convert=int,
+        metavar="N",
+        help="with --retry-tests-on-failure: the most runs of one test, the first one included (2 to 20, else 3)",
+    )
     keep_products: bool = flag(
         False,
         "--keep-products",

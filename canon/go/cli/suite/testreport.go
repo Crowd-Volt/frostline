@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"cmp"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -17,7 +18,10 @@ import (
 const noResult = "no-result"
 
 // severity orders results from good to bad: a test that ran twice counts as its worse one.
-var severity = map[string]int{"passed": 1, "expected_failure": 2, "skipped": 3, "failed": 4, "crashed": 5, noResult: 6} //nolint:gochecknoglobals // a constant table
+var severity = map[string]int{"passed": 1, "expected_failure": 2, "skipped": 3, "flaky": 4, "failed": 5, "crashed": 6, noResult: 7} //nolint:gochecknoglobals // a constant table
+
+// flaky is the result of a test that failed at first and passed when it ran again.
+const flaky = "flaky"
 
 // TestSummary is the summary.json of a split run. Its counts and tests are named as in the summary.json of one `test xctest`.
 type TestSummary struct {
@@ -55,6 +59,7 @@ type TestSummary struct {
 	Skipped         int       `json:"skipped"`
 	Crashed         int       `json:"crashed"`
 	ExpectedFailure int       `json:"expected_failure"`
+	Flaky           int       `json:"flaky,omitempty"` // failed at first and passed when it ran again (--retry-tests-on-failure)
 	Exit            int       `json:"exit"`
 	Finished        bool      `json:"finished"`
 	OK              bool      `json:"ok"`
@@ -178,6 +183,8 @@ func (s *TestSummary) count() {
 			s.Crashed++
 		case "expected_failure":
 			s.ExpectedFailure++
+		case flaky:
+			s.Flaky++
 		}
 	}
 	s.Run = len(s.Tests) - len(s.NoResult)
@@ -327,7 +334,7 @@ func TestLines(s *TestSummary) []string {
 	for _, more := range []struct {
 		word string
 		n    int
-	}{{"crashed", s.Crashed}, {"skipped", s.Skipped}, {"without a result", len(s.NoResult)}} {
+	}{{"crashed", s.Crashed}, {flaky, s.Flaky}, {"skipped", s.Skipped}, {"without a result", len(s.NoResult)}} {
 		if more.n != 0 {
 			head += fmt.Sprintf(", %d %s", more.n, more.word)
 		}
@@ -336,7 +343,7 @@ func TestLines(s *TestSummary) []string {
 	for i := range s.Tests {
 		t := &s.Tests[i]
 		switch t.Result {
-		case "failed", "crashed":
+		case "failed", "crashed", flaky:
 			why := strings.Join(t.Failures[:min(1, len(t.Failures))], "")
 			if why == "" {
 				why = t.Stop
@@ -383,13 +390,14 @@ func TestLines(s *TestSummary) []string {
 }
 
 type testCase struct {
-	Failure   *junitFailure `xml:"failure,omitempty"`
-	Error     *junitFailure `xml:"error,omitempty"`
-	Skipped   *junitSkipped `xml:"skipped,omitempty"`
-	Out       string        `xml:"system-out,omitempty"`
-	Classname string        `xml:"classname,attr"`
-	Name      string        `xml:"name,attr"`
-	Time      string        `xml:"time,attr,omitempty"`
+	Failure   *junitFailure  `xml:"failure,omitempty"`
+	Error     *junitFailure  `xml:"error,omitempty"`
+	Skipped   *junitSkipped  `xml:"skipped,omitempty"`
+	Out       string         `xml:"system-out,omitempty"`
+	Classname string         `xml:"classname,attr"`
+	Name      string         `xml:"name,attr"`
+	Time      string         `xml:"time,attr,omitempty"`
+	Flaky     []junitFailure `xml:"flakyFailure,omitempty"`
 }
 
 type junitSkipped struct {
@@ -441,6 +449,13 @@ func testJUnit(s *TestSummary) ([]byte, error) {
 				first, text = "failed", "failed"
 			}
 			tc.Failure, c.Failures = &junitFailure{Message: clip(first, 300), Type: "failed", Text: text}, c.Failures+1
+		case flaky: // a pass, with each failure before it
+			for _, try := range t.Tries {
+				if why := strings.Join(try.Failures, "\n"); try.Result != "passed" && try.Result != "expected_failure" {
+					first, _, _ = strings.Cut(cmp.Or(why, try.Result), "\n")
+					tc.Flaky = append(tc.Flaky, junitFailure{Message: clip(first, 300), Type: try.Result, Text: cmp.Or(why, try.Result)})
+				}
+			}
 		case "skipped":
 			tc.Skipped, c.Skipped = &junitSkipped{Why: clip(t.SkippedWhy, 300)}, c.Skipped+1
 		case "crashed":

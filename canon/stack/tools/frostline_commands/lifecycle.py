@@ -1469,12 +1469,23 @@ def _cmd_test(
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
     host.variant_refused(a.variant)  # before the products are copied
+    # xcodebuild's own number, when none is given
+    most = (
+        (getattr(a, "test_iterations", None) or 3)
+        if getattr(a, "retry_tests_on_failure", False)
+        else 1
+    )
     try:
         platform = _xctest_platform(host, a.variant)
         part = getattr(a, "part", None)
         part_tests = None  # one part of a split run: its tests of the static list
         only_xctest = []  # what keeps Swift Testing out of a run of named classes
-        listed = ft.list_tests(xr, a.target_name, named) if part or named else None
+        listed = (
+            ft.list_tests(xr, a.target_name, named)
+            if part or named or most > 1
+            else None
+        )
+        same_name = listed["same_name_classes"] if listed else ()
         d, cfg = ft.prepare(xr, a.target_name, platform=platform)
         if named:
             cfg["only_identifiers"] = named
@@ -1540,7 +1551,6 @@ def _cmd_test(
             shutil.rmtree(d, ignore_errors=True)
         raise
     assert out is not None
-    name = out.stem
     ft.prepare_evidence_run(out, getattr(a, "replace", False), host.Fail)
     # the core's private folder for what goes back to the caller
     evidence_dir = getattr(a, "evidence_dir", None)
@@ -1574,8 +1584,6 @@ def _cmd_test(
         )
         note(f"clear-state {json.dumps(cleared)}")
     iterations, t_start = [], host.time.time()
-    st_seen_all = set()  # lab 3 v62 (L3-0337): Swift Testing tests seen in any iteration (relaunch progress)
-    retries = max(0, getattr(a, "no_progress_retries", 2))
     # lab 2 C173 (t63, ported to 4.34 in t64): a long bundle runs in sessions of a few tests, each sized to end before the session's
     # bound (--minutes), instead of one session cut at the bound (the test running then was lost; MEASURED: Wikipedia
     # ArticleControls, 25 UI tests, ~1 h 45 min, one command 23/1/1 in 3 sessions). --max-tests-per-session N = N tests per session;
@@ -1587,10 +1595,137 @@ def _cmd_test(
         note(note_part)
         if plan:  # the sessions are of this part's tests alone
             plan.update(tests=part_tests, limit=len(part_tests))
-    chunk = None
     run_dirs = []
     looks = []  # what was on the screen of a UI test that never ended
-    for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
+    starts = functools.partial(
+        _test_starts,
+        host,
+        a,
+        ft,
+        FX,
+        xr=xr,
+        d=d,
+        out=out,
+        receipt=receipt,
+        same=same,
+        skip=skip,
+        only_xctest=only_xctest,
+        iterations=iterations,
+        run_dirs=run_dirs,
+        looks=looks,
+        note=note,
+    )
+    try:
+        starts(cfg=cfg, plan=plan, expected=expected)
+    except host.Fail as e:
+        if e.kind == "launch-failed":
+            log.close()
+            ft.publish_test_evidence(host.CFG, out, evidence_out)
+        raise
+    summary = ft.aggregate(iterations)
+    ft.no_such_swift_test(summary, named)
+    first = iterations[-1]["stop"] if iterations else None
+    summary.update(
+        skipped_classes=[
+            it["skipped_class"] for it in iterations if it.get("skipped_class")
+        ]
+    )
+    if plan:  # C173
+        started_keys = {host._test_id_key(y) for y in ft.started_all(iterations)}
+        summary["sessions"] = {
+            "max_tests_per_session": plan["n"],
+            "selected": len(plan["tests"]),
+            "sessions": len(iterations),
+            "not_started": [
+                x for x in plan["tests"] if host._test_id_key(x) not in started_keys
+            ],
+            "swift_testing_not_split": plan["swift_testing"],
+        }
+    for turn in range(2, most + 1):
+        names = ft.to_repeat(summary, same_name)
+        if not names:
+            break
+        note(
+            f"run {turn} of at most {most} of the {len(names)} tests that did not pass: {' '.join(names[:20])}"
+        )
+        skip.write_text("")
+        before = len(iterations)
+        try:
+            starts(
+                cfg={
+                    **{k: v for k, v in cfg.items() if k != "swift_part"},
+                    "only_identifiers": ft.alone(names),
+                },
+                plan=None,
+                expected=names,
+            )
+        except host.Fail as e:  # the results that are there are not lost for it
+            note(f"run {turn} did not start: {e}")
+            summary["not_repeated"] = str(e)[:300]
+            break
+        ft.repeated(summary, names, ft.aggregate(iterations[before:]))
+    if most > 1:
+        summary.update(test_iterations=most, flaky=ft.flaky(summary))
+    log.close()
+    # lab 3 v62 (L3-0339): the products copy (frostline-apps/xct-*) is removed after the run (2.9 GB after ~30 runs on the build
+    # stream's CI host, MEASURED there); --keep-products keeps it. The logs and records stay in the test directory.
+    if getattr(a, "keep_products", False):
+        summary["products_copy"] = str(d)
+    else:
+        shutil.rmtree(d, ignore_errors=True)
+        summary["products_copy"] = None
+    summary.update(
+        target=cfg["blueprint"],
+        mode=cfg["mode"],
+        xctestrun=str(xr),
+        input=str(d),
+        iterations_detail=iterations,
+        seconds=round(host.time.time() - t_start, 1),
+        finished=(not summary["sessions"]["not_started"]) if plan else first == "suite",
+        recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
+        **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
+    )
+    ft.note_repeats(summary)
+    if cfg.get("ui_target"):
+        ft.keep_screens(summary, iterations, out, looks)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
+    ft.publish_test_evidence(host.CFG, out, evidence_out)
+    result = {"ok": True, "out": str(out), "same_paths": same}
+    return {**result, "device": dev or host.DEVICE}
+
+
+def _test_starts(
+    host: Host,
+    a: "TestArgs | argparse.Namespace",
+    ft: ModuleType,
+    FX: ModuleType,
+    *,
+    cfg: dict[str, Any],
+    plan: dict[str, Any] | None,
+    expected: list[str] | None,
+    xr: Path,
+    d: Path,
+    out: Path,
+    receipt: dict[str, Any],
+    same: list[str],
+    skip: Path,
+    only_xctest: list[str],
+    iterations: list[dict[str, Any]],
+    run_dirs: list,
+    looks: list,
+    note: Callable[[str], None],
+) -> None:
+    """The starts of the app that one run of CFG's tests takes, each a row of ITERATIONS: after a crash or a hang the next one goes on without
+    the tests that already ran."""
+    name = out.stem
+    chunk = None
+    st_seen_all = set()  # lab 3 v62 (L3-0337): Swift Testing tests seen in any iteration (relaunch progress)
+    retries = max(0, getattr(a, "no_progress_retries", 2))
+    earlier = len(iterations)  # of the runs before this one
+    for i in range(
+        earlier, earlier + a.max_iterations + (plan["limit"] if plan else 0)
+    ):
         iname = name if i == 0 else f"{name!s}-r{int(i):d}"
         if plan:
             chunk = host._test_session_chunk(plan, skip, note)
@@ -1767,8 +1902,6 @@ def _cmd_test(
             note(
                 f"iteration {iname}: the launch stopped before the test runner started: {blocked}"
             )
-            log.close()
-            ft.publish_test_evidence(host.CFG, out, evidence_out)
             raise host.Fail(
                 "launch-failed",
                 f"the test launch stopped before the runner started: {blocked[:900]}",
@@ -1881,49 +2014,3 @@ def _cmd_test(
                 )
                 continue
             break
-    log.close()
-    summary = ft.aggregate(iterations)
-    ft.no_such_swift_test(summary, named)
-    summary.update(
-        skipped_classes=[
-            it["skipped_class"] for it in iterations if it.get("skipped_class")
-        ]
-    )
-    if plan:  # C173
-        started_keys = {host._test_id_key(y) for y in ft.started_all(iterations)}
-        summary["sessions"] = {
-            "max_tests_per_session": plan["n"],
-            "selected": len(plan["tests"]),
-            "sessions": len(iterations),
-            "not_started": [
-                x for x in plan["tests"] if host._test_id_key(x) not in started_keys
-            ],
-            "swift_testing_not_split": plan["swift_testing"],
-        }
-    # lab 3 v62 (L3-0339): the products copy (frostline-apps/xct-*) is removed after the run (2.9 GB after ~30 runs on the build
-    # stream's CI host, MEASURED there); --keep-products keeps it. The logs and records stay in the test directory.
-    if getattr(a, "keep_products", False):
-        summary["products_copy"] = str(d)
-    else:
-        shutil.rmtree(d, ignore_errors=True)
-        summary["products_copy"] = None
-    summary.update(
-        target=cfg["blueprint"],
-        mode=cfg["mode"],
-        xctestrun=str(xr),
-        input=str(d),
-        iterations_detail=iterations,
-        seconds=round(host.time.time() - t_start, 1),
-        finished=(not summary["sessions"]["not_started"])
-        if plan
-        else (iterations[-1]["stop"] == "suite" if iterations else False),
-        recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
-        **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
-    )
-    if cfg.get("ui_target"):
-        ft.keep_screens(summary, iterations, out, looks)
-    (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
-    (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
-    ft.publish_test_evidence(host.CFG, out, evidence_out)
-    result = {"ok": True, "out": str(out), "same_paths": same}
-    return {**result, "device": dev or host.DEVICE}

@@ -399,7 +399,7 @@ class OwnLocalhost(unittest.TestCase):
         "frostline_core.py _bg_keyboard": "ours",
         "frostline_exec.py device_session": "ours",
         "frostline_core.py _flow_step": "flow",
-        "frostline_commands/lifecycle.py _cmd_test": "account",
+        "frostline_commands/lifecycle.py _test_starts": "account",
         "frostline_warm_pool.py _pool_refill_once": "no app",
     }
 
