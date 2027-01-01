@@ -12,6 +12,8 @@ AVAIL14 = 'API_AVAILABLE(ios(14.0), macos(11.0), watchos(7.0))'
 
 def option_element(model, p):
     """Element class of a parameter's dynamic options (INObjectCollection<T *> / NSArray<T *>); String -> NSString."""
+    if p.get('INIntentParameterType') not in ('Object', 'PaymentMethod', 'String', 'Integer', 'Decimal', 'Boolean') or p.get('INIntentParameterSupportsSearch'):
+        raise ValueError('not made on Linux yet in Objective-C: a list of choices for ' + p['INIntentParameterName'])
     t = model.type(p, 'INIntentParameter').rstrip('?').strip('[]')
     return {'String': 'NSString', 'URL': 'NSURL'}.get(t, t)
 
@@ -68,7 +70,7 @@ def enum_header(model, enum):
 
 
 def _generate_fragments(model, args):
-    from intentbuilderc import response_codes, resolution_type, template_parameters
+    from intentbuilderc import offered, response_codes, resolution_type, template_parameters
     out = {}
     aliases = {model.name(item[key + 'Name']): model.class_name(item, key) for items, key in [(model.enums, 'INEnum'), (model.types, 'INType')] for item in items}
     for e in model.enums:
@@ -88,7 +90,7 @@ def _generate_fragments(model, args):
         body = AVAIL + f'\nNS_SWIFT_NAME({model.class_name(intent, "INIntent")})\n@interface {n} : INIntent\n' + props(model, pp, 'INIntentParameter') + '\n@end\n\n'
         body += AVAIL + f'\nNS_SWIFT_NAME({model.class_name(intent, "INIntent")}Handling)\n@protocol {n}Handling <NSObject>\n@required\n'
         handling = not (intent.get('INIntentEligibleForWidgets') and intent.get('INIntentIneligibleForSuggestions'))
-        dynamic = [p for p in pp if (p.get('INIntentParameterSupportsDynamicEnumeration') or p.get('INIntentParameterType') == 'PaymentMethod')]
+        dynamic = [p for p in pp if offered(p)]
         if handling:
             body += f'- (void)handle{selector}:({n} *)intent completion:(void (^)({n}Response *response))completion NS_SWIFT_NAME(handle(intent:completion:));\n'
         for param in pp:
@@ -123,7 +125,7 @@ def _generate_fragments(model, args):
         rn = n + 'Response'
         response = intent.get('INIntentResponse', {})
         pp = response.get('INIntentResponseParameters', [])
-        codes = ',\n'.join(f'    {rn}Code{cap(code)} = {idx}' for idx, code in enumerate(response_codes(intent)))
+        codes = ',\n'.join(f'    {rn}Code{cap(code)} = {number}' for code, number in response_codes(intent).items())
         body = AVAIL + f'\ntypedef NS_ENUM(NSInteger, {rn}Code) {{\n{codes}\n}} NS_SWIFT_NAME({model.class_name(intent, "INIntent")}ResponseCode);\n\n'
         body += AVAIL + f'\nNS_SWIFT_NAME({model.class_name(intent, "INIntent")}Response)\n@interface {rn} : INIntentResponse\n'
         body += f'- (instancetype)initWithCode:({rn}Code)code userActivity:(nullable NSUserActivity *)userActivity;\n'
@@ -176,7 +178,7 @@ def _generate_fragments(model, args):
 
 def generate(model, args):
     import re
-    from intentbuilderc import numeric_results
+    from intentbuilderc import own_results
     old = _generate_fragments(model, args)
     out = {}
     def body(text):
@@ -203,13 +205,13 @@ def generate(model, args):
         pos = response.rfind('@end')
         response = response[:pos] + f'@property (readonly, NS_NONATOMIC_IOSONLY) {rn}Code code;\n' + response[pos:]
         h += '\n' + response
-        for name, _, _ in numeric_results(model, intent):
+        for name, _, _ in own_results(model, intent):
             h = h.replace('@class ' + rn + ';', '@class ' + rn + ';\n@class ' + name + 'ResolutionResult;')
         m = impl_body(old[n + '.m']) + f'\n@interface {rn} ()\n@property (readwrite, NS_NONATOMIC_IOSONLY) {rn}Code code;\n@end\n' + impl_body(old[rn + '.m'])
         response_dynamics = re.findall(r'@dynamic (\w+);', impl_body(old[rn + '.m']))
         m = re.sub(r'(@implementation ' + re.escape(rn) + r'\n)(.*?)(@end)', lambda match: match[1] + re.sub(r'@dynamic \w+;\s*', '', match[2]).replace('@synthesize code = _code;', '@synthesize code = _code;\n' + ('@dynamic ' + ', '.join(response_dynamics) + ';' if response_dynamics else '')) + match[3], m, count=1, flags=re.S)
         m = m.replace('userActivity:(NSUserActivity *)', 'userActivity:(nullable NSUserActivity *)')
-        for name, base, reasons in numeric_results(model, intent):
+        for name, base, reasons in own_results(model, intent):
             h += f'\ntypedef NS_ENUM(NSInteger, {name}UnsupportedReason) {{\n'
             h += ',\n'.join('    ' + name + 'UnsupportedReason' + cap(reason) + (' = 1' if j == 0 else '') for j, reason in enumerate(reasons)) + ',\n} ' + AVAIL13 + ';\n'
             h += AVAIL13 + f'\n@interface {name}ResolutionResult : {base}\n+ (instancetype)unsupportedForReason:({name}UnsupportedReason)reason;\n@end\n'
