@@ -1,18 +1,133 @@
 #!/usr/bin/env -S python3 -I -B
-"""exutil generate-appextension-plist ... --output PLIST VALUES... for swift-build on Linux: an empty list, and a warning that names the extension. Xcode reads
-the extension point of an ExtensionKit extension out of its Swift code; here the extension's own Info.plist has to name it (EXAppExtensionAttributes)."""
+"""exutil COMMAND --bundle-identifier ID --output FILE ... VALUES... for swift-build on Linux: the extension points of ExtensionKit, which an app names in its code.
+
+The Swift compiler writes what the code says into VALUES (.swiftconstvalues), and iOS reads it from a property list:
+  generate-appextension-plist   the point that an extension is for (@AppExtensionPoint.Bind), for its Info.plist
+  extract-extension-points      the points that an app has for the extensions of others (@AppExtensionPoint.Definition), an .appexpt file
+What is written, and the words for a mistake in the code, are those of Xcode's tool; see ../../NOTICE."""
 import json
 import plistlib
 import sys
 from pathlib import Path
 
-if sys.argv[1:2] != ['generate-appextension-plist'] or '--output' not in sys.argv[:-1]:
-    sys.exit('exutil: error: only "generate-appextension-plist" is known on Linux')
-out = Path(sys.argv[sys.argv.index('--output') + 1])
-out.parent.mkdir(parents=True, exist_ok=True)
-out.write_bytes(plistlib.dumps({}))
-for path in map(Path, sys.argv[2:]):
-    if path.suffix == '.swiftconstvalues' and path.is_file():
-        for one in json.loads(path.read_text() or '[]'):
-            if any(name.endswith('.AppExtension') for name in one.get('conformances', [])):
-                print('warning: iOS finds the extension %s only when its Info.plist names the extension point (EXAppExtensionAttributes)' % one.get('typeName'), file=sys.stderr)
+MODULE = 'ExtensionFoundation.'
+POINT = MODULE + 'AppExtensionPoint.'
+NOT_A_CALL = 'Build expression must be `AppExtensionPoint.Attribute` initializer expression'
+
+
+class Mistake(Exception):
+    """A mistake in the code, with its place"""
+
+
+def properties(types, protocol, builder):
+    """The properties with this result builder, in the types that conform to this protocol"""
+    return [one for kind in types if MODULE + protocol in kind.get('conformances', [])
+            for one in kind.get('properties', []) if one.get('valueKind') == 'Builder' and one['value'].get('type') == POINT + builder]
+
+
+def lines(builder):
+    """Each line in the braces of a result builder: the type that it makes ('' where it is no call of an initializer), and its arguments"""
+    for member in builder.get('value', {}).get('members', []):
+        call = member['element']
+        made = call['value'] if call.get('valueKind') == 'InitCall' else {}
+        yield made.get('type', '').split('<')[0], made.get('arguments', [])
+
+
+def literals(arguments):
+    """The texts of the arguments, or None where one is not written in the code"""
+    return [one['value'] for one in arguments] if all(one.get('valueKind') == 'RawLiteral' for one in arguments) else None
+
+
+def binding(builder):
+    found = {}
+    for made, arguments in lines(builder):
+        if made == POINT + 'Identifier':                 # the whole name, or the identifier of the app and the name
+            if literals(arguments) is None:
+                raise Mistake('Identifier - Invalid arguments')
+            found['EXExtensionPointIdentifier'] = '.'.join(literals(arguments))
+        elif made == POINT + 'Capabilities':
+            names = [name for name, _ in lines(arguments[0])] if len(arguments) == 1 else []
+            if not names or '' in names:
+                raise Mistake(made + ' - Invalid arguments')
+            found['EXCapabilities'] = names
+        else:
+            raise Mistake(NOT_A_CALL)
+    return found
+
+
+def definition(builder):
+    found, kind = {}, None
+    for made, arguments in lines(builder):
+        word = made.removeprefix(POINT) if made.startswith(POINT) else None
+        if word == 'Name':
+            if len(literals(arguments) or []) != 1:
+                raise Mistake('Name - Invalid arguments')
+            found['EXExtensionPointName'] = literals(arguments)[0]
+        elif word == 'Scope':
+            value = arguments[0].get('value') if arguments else None
+            if not (isinstance(value, dict) and value.get('name')):
+                raise Mistake('Scope - unexpected argument value: nil')
+            found['_EXScopeRestriction'] = value['name']
+        elif word in ('UserInterface', 'EnhancedSecurity'):
+            if literals(arguments) == ['false']:         # any other value counts as true, also one that the compiler does not know
+                continue
+            kind = kind or word
+            if kind != word:
+                raise Mistake('Attribute: %s conflicts with %s' % tuple('%s(name: "%s", value: true)' % (one, one) for one in (word, kind)))
+            found.update(EXPresentsUserInterface=word == 'UserInterface', EXRequiresEnhancedSecurity=word == 'EnhancedSecurity')
+        else:
+            raise Mistake('Invalid Attribute type: `%s`' % made if made else NOT_A_CALL)
+    return found
+
+
+def read(of, builder):
+    try:
+        return of(builder)
+    except Mistake as mistake:
+        sys.exit('%s:%s: error: %s' % (builder.get('file'), builder.get('line'), mistake))
+
+
+def bound(types, _):
+    found = {}
+    for one in properties(types, 'AppExtension', 'Bind'):
+        if found:
+            sys.exit('%s:%s: error: Ambigous extension point binding. An app extension must only bind to a single extension point.' % (one.get('file'), one.get('line')))
+        found['EXAppExtensionAttributes'] = read(binding, one)
+    return found
+
+
+def defined(types, app):
+    found = {}
+    for one in properties(types, 'ExtensionPointDefining', 'Definition'):
+        attributes = read(definition, one)
+        found.setdefault('%s.%s' % (app, attributes.get('EXExtensionPointName', '')), attributes)       # the first one with a name counts
+    return {'EXVersion': 2, **found} if found else None
+
+
+def main(words):
+    commands = {'generate-appextension-plist': bound, 'extract-extension-points': defined}
+    if not words or words[0] not in commands:
+        sys.exit('exutil: error: only %s are known on Linux' % ' and '.join(commands))
+    options, files, rest = {}, [], iter(words[1:])
+    for word in rest:
+        if word.startswith('--'):
+            options[word] = next(rest, '')
+        else:
+            files.append(Path(word))
+    if '--output' not in options or '--bundle-identifier' not in options:
+        sys.exit('exutil: error: --output and --bundle-identifier are needed')
+    types = []
+    for path in files:
+        try:
+            types += json.loads(path.read_text() or '[]')
+        except (OSError, ValueError) as problem:
+            sys.exit('exutil: error: %s: %s' % (path, problem))
+    content = commands[words[0]](types, options['--bundle-identifier'])
+    if content is not None:                              # an app without a point of its own gets no file
+        out = Path(options['--output'])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(plistlib.dumps(content))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

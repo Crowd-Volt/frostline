@@ -186,14 +186,6 @@ class Derq(support.Case):
 
 
 class ForTheEngine(support.Case):
-    def test_exutil_writes_an_empty_list_and_names_the_extension(self):
-        values = self.file('Ext.swiftconstvalues', json.dumps([{'typeName': 'Ext.Ext', 'conformances': ['ExtensionFoundation.AppExtension']}]))
-        out = self.dir / 'sub/Ext.plist'
-        done = self.run_tool(BIN / 'exutil', 'generate-appextension-plist', '--module-name', 'Ext', '--output', out, values)
-        self.assertEqual(plistlib.loads(out.read_bytes()), {})
-        self.assertIn('Ext.Ext', done.stderr)
-        self.run_tool(BIN / 'exutil', 'validate', code=1)
-
     def test_an_extension_has_to_fit_its_app(self):
         def check(code, **changes):
             inner = {'CFBundleExecutable': 'Share', 'CFBundleIdentifier': 'com.example.app.share', 'CFBundleVersion': '1', **changes}

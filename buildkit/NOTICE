@@ -63,6 +63,11 @@ swb/bin/launch_images.py
     the places of a launch image and the names that Xcode gives them follow Paron, https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/launch.rs, MIT,
     Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
 
+swb/bin/exutil, tests/extension-points.json
+    what Xcode's exutil writes for an extension point, and its words for a mistake, follow Paron, https://github.com/matinzd/paron, commit defc047,
+    crates/paron/src/standin/extensions.rs; the recorded answers are from fixtures/ExtensionPoints there, put into one file, MIT,
+    Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
+
 assets/patches/0006-alternate-icons.patch
     how Xcode lists the icons that an app can change to follows Paron, https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/catalog.rs, MIT,
     Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
