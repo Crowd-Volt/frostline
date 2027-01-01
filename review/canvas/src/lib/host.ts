@@ -3,10 +3,10 @@
 import { type Screen, screenOf } from './screen'
 import { Sessions } from './sessions'
 import { LocalScroll, waitFor } from './localscroll'
-import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, StreamRecord } from './contract'
+import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, Orientation, StreamRecord } from './contract'
 import { type Edge, type LinkWords, Tiles } from './tiles'
 import { pictureMedia } from './media'
-import { onItsSide, shown } from './layout'
+import { onItsSide, shown, shownPoint, type Turn, turnOf } from './layout'
 import { Proof, type Proven, Unproven } from './proof'
 
 /** a device's screen as it is now: something a canvas can draw */
@@ -26,6 +26,8 @@ export interface CallEntry {
 
 interface Live {
   size: { w: number; h: number } | null
+  /** how the app stands on the panel, as the live session last said */
+  orientation: Orientation | null
   live: boolean
   /** its screen, as the live session last said: held (no frame comes) or shown */
   screen: Screen
@@ -98,6 +100,7 @@ export class Host {
   private frameSubs = new Map<string, Set<(b: Picture | null) => void>>()
   private sessions = new Sessions()
   private scrolls = new Map<string, LocalScroll>()
+  private stayedSubs = new Map<string, Set<(upright: boolean) => void>>()
   private sceneSubs = new Map<string, Set<(part: Uint8Array) => void>>()
   // the scene's own records, as live.py sends them when no edge stands between (the edge sends parts instead: sceneSubs)
   private sceneRecSubs = new Map<string, Set<(rec: StreamRecord, body: Uint8Array | null) => void>>()
@@ -450,7 +453,7 @@ export class Host {
   private state(name: string): Live {
     let s = this.live.get(name)
     if (!s) {
-      s = { size: null, live: false, screen: 'shown', session: null, bitmap: null, behind: 0, drawDue: false, seq: 0, calls: [], seen: new Set() }
+      s = { size: null, orientation: null, live: false, screen: 'shown', session: null, bitmap: null, behind: 0, drawDue: false, seq: 0, calls: [], seen: new Set() }
       this.live.set(name, s)
     }
     return s
@@ -563,6 +566,7 @@ export class Host {
         if (screen) s.screen = screen
         if (r.live === 1) this.serves(rec.device, r.session || null)
         if (r.w && r.h) s.size = { w: r.w, h: r.h }
+        if (r.live === 1 || r.orientation) s.orientation = r.orientation ?? null
         if ('scene' in r) this.toScene(rec.device, rec, null) // the scene is off (or busy): the renderer shows pictures
         this.bump()
         return
@@ -611,8 +615,13 @@ export class Host {
         // sent, and one that did not reach the device as a failure
         const r = rec as Extract<StreamRecord, { source: 'input' }>
         if (r.by !== 'person' || !r.grant) return
-        const num = (v: unknown) => String(Math.round(Number(v)))
-        const argv = r.kind === 'tap' ? ['tap', num(r.x), num(r.y)] : r.kind === 'swipe' ? ['swipe', num(r.x1), num(r.y1), num(r.x2), num(r.y2)]
+        // an app that is out of sight (at Home, locked) turns with nobody: that says nothing of how it works
+        if (r.followed === false && s.screen === 'shown' && this.sentByMe(r.grant)) this.stayedSubs.get(rec.device)?.forEach((fn) => fn(r.interface === 'portrait'))
+        const at = (x: unknown, y: unknown) => {
+          const p = shownPoint(Number(x), Number(y), this.size(rec.device) || { w: 402, h: 874 }, this.stands(rec.device)?.turn ?? 0)
+          return [String(Math.round(p.x)), String(Math.round(p.y))]
+        }
+        const argv = r.kind === 'tap' ? ['tap', ...at(r.x, r.y)] : r.kind === 'swipe' ? ['swipe', ...at(r.x1, r.y1), ...at(r.x2, r.y2)]
           : r.kind === 'type' ? ['type', '--secret'] : r.kind === 'key' ? ['key', String(r.name)] : null
         if (!argv) return
         const result = r.ok ? { ok: true } : { ok: false, message: r.error || 'It did not reach the device' }
@@ -629,6 +638,13 @@ export class Host {
   onFrame(name: string, fn: (b: Picture | null) => void): () => void {
     let set = this.frameSubs.get(name)
     if (!set) this.frameSubs.set(name, (set = new Set()))
+    set.add(fn)
+    return () => set!.delete(fn)
+  }
+  /** fn hears that the phone was turned from this page and its app stayed as it stood, upright or on its side */
+  onStayed(name: string, fn: (upright: boolean) => void): () => void {
+    let set = this.stayedSubs.get(name)
+    if (!set) this.stayedSubs.set(name, (set = new Set()))
     set.add(fn)
     return () => set!.delete(fn)
   }
@@ -734,12 +750,13 @@ export class Host {
     const p = this.device(name)?.points
     return p ? { w: p[0], h: p[1] } : null
   }
-  /** the screen as the page shows it, and whether the panel is turned for it (lib/layout.ts onItsSide) */
-  stands(name: string): { w: number; h: number; turned: boolean } | null {
+  /** the screen as the page shows it, how the panel is turned for it (lib/layout.ts), and whether that is as the phone is held */
+  stands(name: string): { w: number; h: number; turn: Turn; asHeld: boolean } | null {
     const panel = this.size(name)
     if (!panel) return null
-    const turned = onItsSide(this.device(name)?.posture, panel)
-    return { ...shown(panel, turned), turned }
+    const onSide = onItsSide(this.device(name)?.posture, panel)
+    const turn = turnOf(this.live.get(name)?.orientation ?? null, onSide)
+    return { ...shown(panel, turn), turn, asHeld: turn === turnOf(null, onSide) }
   }
   isLive(name: string): boolean {
     return !!this.live.get(name)?.live

@@ -991,6 +991,52 @@ class LiveTests(unittest.TestCase):
         self.assertEqual([(h['w'], h['h'], h['session']) for h in said if h.get('live') == 1][-1], (669, 951, 's1'))
         self.assertEqual((dev.size, dev.last_frame[1]), ((669, 951), closed))
 
+    def test_a_page_hears_how_the_app_stands_on_the_panel(self):
+        self.hub.sessions = lambda: (True, {'x': 's1'})
+        dev = self.hub.device('x')
+
+        def feed(*recs):
+            out = b''.join(json.dumps(r).encode() + b'\n' + (b'\xff\xd8' if 'frame' in r else b'') for r in recs)
+            dev.proc = SimpleNamespace(poll=lambda: None, stdin=io.BytesIO(), wait=lambda timeout: 0)
+            watching = self.hub.open_stream({'x': {'frames'}})
+            watching.queues['x'].clear()
+            dev._read(SimpleNamespace(stdout=io.BytesIO(out)))
+            heads = [json.loads(e[1][0]) for e in watching.queues['x']]
+            self.hub.close_stream(watching)
+            return [(h['source'], h.get('orientation')) for h in heads]
+
+        def joined():
+            s = self.hub.open_stream({'x': {'frames'}})
+            first = json.loads(s.queues['x'][0][1][0])
+            self.hub.close_stream(s)
+            return first.get('orientation')
+
+        def frame(n, **more):
+            return {'frame': n, 'type': 'image/jpeg', 'w': 4, 'h': 8, 'bytes': 2, **more}
+
+        self.assertEqual(feed({'live': 1, 'w': 4, 'h': 8}, frame(1)), [('status', None), ('frames', None)])   # a core that does not say
+        self.assertIsNone(joined())
+        self.assertEqual(feed(frame(2, orientation=3)), [('status', 3), ('frames', None)])   # it turned: said before its picture
+        self.assertEqual(feed(frame(3, orientation=3)), [('frames', None)])                  # once
+        self.assertEqual(joined(), 3)
+        self.assertEqual(feed(frame(4, orientation=9)), [('frames', None)])
+        self.assertEqual(feed({'live': 1, 'w': 4, 'h': 8}), [('status', 3)])                 # the same panel in the next live session
+        self.assertEqual(feed({'live': 1, 'w': 6, 'h': 9}), [('status', None)])              # another screen: its first frame says it
+
+    def test_the_page_that_turned_a_phone_hears_that_the_app_stayed(self):
+        told = []
+        self.hub.emit = lambda name, source, head, *a, **k: told.append({'device': name, 'source': source, **head})
+        dev = self.hub.device('x')
+        for reply in ({'ok': True, 'followed': False, 'interface': 'portrait'}, {'ok': True, 'followed': True, 'interface': 'landscape-right'}, None):
+            done = threading.Event()
+            self.hub.run = lambda argv, reply=reply, **k: (0, reply, '')
+            self.hub._note = lambda t, rc, done=done: done.set()
+            dev.lease, dev.lease_until = 'L', time.monotonic() + 30
+            self.assertEqual(self.hub.send(dev, 'cli', ([*live.device_argv('x'), 'device', 'rotate', 'landscape-left'], None), 'g1', 'L'), '')
+            self.assertTrue(done.wait(5))
+        self.assertEqual(told, [{'device': 'x', 'source': 'input', 'input': 0, 'kind': 'rotate', 'ok': True, 'followed': False,
+                                 'interface': 'portrait', 'by': 'person', 'grant': 'g1'}])
+
     def test_a_held_screen_shows_a_plain_frame_and_says_so(self):
         """while the live session's screen record says the app is at Home, the device is locked or the display
         stopped drawing, neither a viewer who joins then nor a grant's still gets the picture from before; each is told the

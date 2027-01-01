@@ -103,11 +103,13 @@ Every record names its "device" and "source". Sources, per device:
           never dropped or merged. When a browser falls too far behind, its queue for that device is cut and it is sent
           {"resync": "calls"} and the source's snapshot: its recent rows of the device's current session only (a reused name's
           earlier session is another device; its rows are never sent).
-  input   {"input": K, "kind": tap|swipe|type|key, "t", "x", "y" | "x1", "y1", "x2", "y2", "ms" | "name", "by": "person",
+  input   {"input": K, "kind": tap|swipe|type|key|rotate, "t", "x", "y" | "x1", "y1", "x2", "y2", "ms" | "name", "by": "person",
           "grant", "ok", "sent_ms" | "error"}, one per input sent down the live session, in points; t is when it was sent;
           grant as in calls. Typed text is never in one. An input that failed, whichever way it went, is one with ok false.
+          A rotate is one only when the app stayed as it stood: "followed" false, and "interface" says how it stands.
           On a core whose live session takes touches only, typed text and keys run as CLI calls and arrive as calls rows.
-  status  {"live": 0|1, "why", "session"}: the device's session started (and which) or ended; {"needs": {why, since} |
+  status  {"live": 0|1, "why", "session"}: the device's session started (and which) or ended; {"orientation": 1..4}: how the
+          app stands on the panel the frames show (UIInterfaceOrientation), when it turned, and in "live" when known; {"needs": {why, since} |
           null}: an agent asked for a person, or the ask ended; {"driven": "person" | null}: a person took or gave back the
           controls.
 A new kind (a scene renderer's) is a Source subclass in SOURCES; the page routes each record to the renderer of its kind.
@@ -755,6 +757,7 @@ class Device:
         self.sent_n = 0
         self.size = (0, 0)
         self.screen = 'shown'         # the live session's last screen record: home, locked and stalled have no frame
+        self.orientation: int | None = None   # how the app stands on the panel, as the newest frame said
         self.frame_size = (0, 0)      # the newest frame's, in pixels (the live record's w and h are the screen's points)
         self.seq = 0
         self.wanted = 0.0          # when a watcher or lease last needed the session
@@ -894,8 +897,11 @@ class Device:
             if 'live' in rec:
                 ok, sessions = self.hub.sessions()
                 sid = sessions.get(self.name) if ok else None
+                size = (int(rec.get('w') or 0), int(rec.get('h') or 0))
                 with self.hub.cond:
-                    self.size = (int(rec.get('w') or 0), int(rec.get('h') or 0))
+                    if size != self.size:
+                        self.orientation = None       # the other screen of a phone that folds: its first frame says it
+                    self.size = size
                     if sid is None or any(s != sid for s, _ in self.recent_calls):
                         self.recent_calls.clear()     # another session's calls: a reused name is another device
                     if sid is None or sid != self.session:
@@ -904,7 +910,7 @@ class Device:
                     self.screen = 'shown'         # a session starts with its screen shown: a hold says so itself
                     kinds = rec.get('inputs')     # a core from before typing on the live session does not say
                     self.takes = frozenset(k for k in kinds if isinstance(k, str)) if isinstance(kinds, list) else frozenset()
-                self.hub.emit(self.name, 'status', {'live': 1, 'w': self.size[0], 'h': self.size[1], 'session': sid})
+                self.hub.emit(self.name, 'status', self.live_status())
             elif 'frame' in rec and body:
                 with self.hub.cond:
                     self.seq += 1
@@ -912,6 +918,11 @@ class Device:
                     self.hub.stats['frame_bytes'] = len(body)
                     if isinstance(rec.get('w'), int) and isinstance(rec.get('h'), int):
                         self.frame_size = (rec['w'], rec['h'])
+                    turned = rec.get('orientation') in (1, 2, 3, 4) and rec['orientation'] != self.orientation
+                    if turned:
+                        self.orientation = rec['orientation']
+                if turned:
+                    self.hub.emit(self.name, 'status', {'orientation': self.orientation})
                 head = {'frame': self.seq, 'device_frame': rec.get('frame'), 'w': rec.get('w'), 'h': rec.get('h'),
                         'type': rec.get('type') or 'image/jpeg', 'presented_unix_ms': rec.get('presented_unix_ms'),
                         'read_unix_ms': round(time.time() * 1000, 1)}
@@ -952,6 +963,11 @@ class Device:
                     head.update(said(what))
                     head.update(by='person', grant=grant)
                 self.hub.emit(self.name, 'input', head)
+
+    def live_status(self) -> dict:
+        """the status record of a live session that runs"""
+        return {'live': 1, 'w': self.size[0], 'h': self.size[1], 'session': self.session,
+                **({'orientation': self.orientation} if self.orientation else {})}
 
     def _screen(self, screen: str):
         """a screen record of the live session: the app went Home, the device locked, the display stopped drawing (no frame
@@ -1602,8 +1618,7 @@ class Hub:
                 src.ask_rows()
             with self.cond:
                 if dev.proc and dev.size[0] and s.hears(dev.session):
-                    s.put(name, 'status live', (self.line(name, 'status', {'live': 1, 'w': dev.size[0], 'h': dev.size[1],
-                                                                      'session': dev.session}), b''), first=True)
+                    s.put(name, 'status live', (self.line(name, 'status', dev.live_status()), b''), first=True)
                     if dev.screen != 'shown':   # after the live status, which a page takes as its screen shown
                         s.put(name, 'status screen', (self.line(name, 'status', {'screen': dev.screen}), b''))
         return s
@@ -2020,7 +2035,10 @@ class Hub:
             else:
                 argv, stdin = what
                 with dev.procs:
-                    rc, _, _ = self.run(argv, timeout=60, stdin=stdin)
+                    rc, reply, _ = self.run(argv, timeout=60, stdin=stdin)
+                if reply and reply.get('followed') is False:      # the phone turned and its app did not: the page says so
+                    self.emit(dev.name, 'input', {'input': 0, 'kind': 'rotate', 'ok': True, 'followed': False,
+                                                  'interface': reply.get('interface'), 'by': 'person', 'grant': mine['grant']})
                 why = ''
                 verb = mine['verb']
                 told = {'kind': verb[0]} if verb[0] == 'type' else {'kind': 'key', 'name': argv[-1]} if verb[0] == 'key' else {'kind': verb[-1]}

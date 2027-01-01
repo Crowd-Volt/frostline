@@ -117,3 +117,32 @@ test('the beats of the stream say how far the page is behind', async () => {
   off()
   await wait(90)
 })
+
+test('a phone is shown as its app stands, whoever turned it, and the page hears when its app stayed', async () => {
+  const { host, say } = streaming()
+  const off = host.watch('phone', ['frames', 'calls'])
+  await wait(90)
+  await say({ device: 'phone', source: 'status', live: 1, w: 402, h: 874, session: 'a' })
+  assert.deepEqual(host.stands('phone'), { w: 402, h: 874, turn: 0, asHeld: true })
+  await say({ device: 'phone', source: 'status', orientation: 3 })
+  assert.deepEqual(host.stands('phone'), { w: 874, h: 402, turn: 270, asHeld: false })
+  // what you did is told as you saw it: up the shown screen is across the panel
+  await say({ device: 'phone', source: 'input', input: 1, kind: 'swipe', ok: true, by: 'person', grant: 'host', x1: 100, y1: 437, x2: 300, y2: 437 })
+  assert.deepEqual(host.calls('phone').at(-1)?.row.argv, ['swipe', '437', '302', '437', '102'])
+  // a new live session says how it stands itself, or that it is not known yet
+  await say({ device: 'phone', source: 'status', live: 1, w: 402, h: 874, session: 'a', orientation: 4 })
+  assert.equal(host.stands('phone')?.turn, 90)
+  await say({ device: 'phone', source: 'status', live: 1, w: 402, h: 874, session: 'b' })
+  assert.equal(host.stands('phone')?.turn, 0)
+
+  const heard: boolean[] = []
+  const quiet = host.onStayed('phone', (upright) => heard.push(upright))
+  const stayed = { device: 'phone', source: 'input', input: 0, kind: 'rotate', ok: true, followed: false, interface: 'portrait', by: 'person' }
+  await say({ ...stayed, grant: 'host' })
+  await say({ ...stayed, grant: 'another' }) // somebody else pressed it
+  await say({ device: 'phone', source: 'status', screen: 'home' })
+  await say({ ...stayed, grant: 'host' }) // the app is out of sight: nothing is known of it
+  assert.deepEqual(heard, [true])
+  quiet()
+  off()
+})
