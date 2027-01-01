@@ -1,0 +1,437 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="pop-vc-aaa">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Popovers-->
+        <scene sceneID="pop-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Popovers" id="pop-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="pop-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="pop-b0-aaa">
+                                <rect key="frame" x="20" y="120" width="200" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Button"/>
+                                <connections>
+                                    <segue destination="tar-vc-aaa" kind="popoverPresentation" identifier="button" popoverAnchorView="pop-b0-aaa" id="pop-s0-aaa">
+                                        <popoverArrowDirection key="popoverArrowDirection" up="YES" down="YES"/>
+                                    </segue>
+                                </connections>
+                            </button>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="pop-b1-aaa">
+                                <rect key="frame" x="20" y="180" width="200" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Other"/>
+                            </button>
+                            <containerView opaque="NO" contentMode="scaleToFill" id="pop-c0-aaa">
+                                <rect key="frame" x="20" y="240" width="200" height="200"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <segue destination="emb-vc-aaa" kind="embed" destinationCreationSelector="make:" id="pop-s1-aaa"/>
+                                </connections>
+                            </containerView>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Popovers" id="pop-ni-aaa">
+                        <barButtonItem key="rightBarButtonItem" title="Bar" id="pop-i0-aaa">
+                            <connections>
+                                <segue destination="tar-vc-aaa" kind="popoverPresentation" identifier="bar" popoverAnchorBarButtonItem="pop-i0-aaa" id="pop-s2-aaa">
+                                    <popoverArrowDirection key="popoverArrowDirection" left="YES" right="YES"/>
+                                </segue>
+                            </connections>
+                        </barButtonItem>
+                    </navigationItem>
+                    <connections>
+                        <outlet property="other" destination="pop-b1-aaa" id="pop-o0-aaa"/>
+                        <segue destination="tar-vc-aaa" kind="popoverPresentation" identifier="view" animates="NO" popoverAnchorView="pop-b1-aaa" id="pop-s3-aaa"/>
+                        <segue destination="tar-vc-aaa" kind="popoverPresentation" identifier="both" destinationCreationSelector="make:" popoverAnchorView="pop-vw-aaa" popoverAnchorBarButtonItem="pop-i0-aaa" id="pop-s4-aaa">
+                            <popoverArrowDirection key="popoverArrowDirection" up="YES" down="YES" left="YES" right="YES"/>
+                        </segue>
+                        <segue destination="oth-vc-aaa" kind="show" identifier="other" id="pop-s5-aaa"/>
+                        <segue destination="def-vc-aaa" kind="show" identifier="first" id="pop-s6-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pop-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="tar-sc-aaa">
+            <objects>
+                <viewController title="Target" id="tar-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="tar-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Target" id="tar-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tar-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="emb-sc-aaa">
+            <objects>
+                <viewController title="Embedded" id="emb-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="emb-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Embedded" id="emb-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="emb-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Scenes of other storyboards-->
+        <scene sceneID="oth-sc-aaa">
+            <objects>
+                <viewControllerPlaceholder storyboardIdentifier="Dates" storyboardName="Pickers" referencedIdentifier="Dates" id="oth-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="oth-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="def-sc-aaa">
+            <objects>
+                <viewControllerPlaceholder storyboardName="Effects" id="def-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="def-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Split view controllers-->
+        <scene sceneID="spl-sc-aaa">
+            <objects>
+                <splitViewController storyboardIdentifier="Triple" allowDoubleColumnStyle="YES" minimumPrimaryColumnWidth="180" maximumPrimaryColumnWidth="420" preferredPrimaryColumnWidthFraction="0.25" minimumSupplementaryColumnWidth="150" maximumSupplementaryColumnWidth="300" preferredSupplementaryColumnWidthFraction="0.30000000000000004" primaryEdge="trailing" primaryBackgroundStyle="sidebar" preferredDisplayMode="twoBeside" behavior="tile" id="spl-vc-aaa" sceneMemberID="viewController">
+                    <connections>
+                        <segue destination="mas-vc-aaa" kind="relationship" relationship="masterViewController" id="spl-r0-aaa"/>
+                        <segue destination="det-vc-aaa" kind="relationship" relationship="detailViewController" id="spl-r1-aaa"/>
+                        <segue destination="sup-vc-aaa" kind="relationship" relationship="supplementaryViewController" id="spl-r2-aaa"/>
+                        <segue destination="com-vc-aaa" kind="relationship" relationship="compactViewController" id="spl-r3-aaa"/>
+                    </connections>
+                </splitViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="spl-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="mas-sc-aaa">
+            <objects>
+                <navigationController id="mas-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" insetsLayoutMarginsFromSafeArea="NO" id="mas-nb-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="54"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <connections>
+                        <segue destination="lst-vc-aaa" kind="relationship" relationship="rootViewController" id="mas-r0-aaa"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="mas-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="lst-sc-aaa">
+            <objects>
+                <viewController title="List" id="lst-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="lst-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <toolbar opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" id="lst-t0-aaa">
+                                <rect key="frame" x="0" y="400" width="393" height="44"/>
+                                <autoresizingMask key="autoresizingMask"/>
+                            </toolbar>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="List" id="lst-ni-aaa">
+                        <segmentedControl key="titleView" opaque="NO" contentMode="scaleToFill" id="lst-s0-aaa">
+                            <rect key="frame" x="0" y="0" width="120" height="32"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <segments>
+                                <segment title="A"/>
+                                <segment title="B"/>
+                            </segments>
+                        </segmentedControl>
+                        <barButtonItem key="leftBarButtonItem" id="lst-i0-aaa">
+                            <switch key="customView" opaque="NO" contentMode="scaleToFill" id="lst-s1-aaa">
+                                <rect key="frame" x="0" y="0" width="120" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                        </barButtonItem>
+                        <barButtonItem key="rightBarButtonItem" id="lst-i1-aaa">
+                            <activityIndicatorView key="customView" opaque="NO" contentMode="scaleToFill" id="lst-s2-aaa">
+                                <rect key="frame" x="0" y="0" width="120" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </activityIndicatorView>
+                        </barButtonItem>
+                    </navigationItem>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="lst-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="det-sc-aaa">
+            <objects>
+                <viewController title="Detail" id="det-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="det-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <navigationBar contentMode="scaleToFill" id="det-b0-aaa">
+                                <rect key="frame" x="0" y="400" width="393" height="44"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items>
+                                    <navigationItem title="Own" id="det-n0-aaa">
+                                        <barButtonItem key="rightBarButtonItem" id="det-i0-aaa">
+                                            <switch key="customView" opaque="NO" contentMode="scaleToFill" id="det-s0-aaa">
+                                                <rect key="frame" x="0" y="0" width="120" height="32"/>
+                                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                            </switch>
+                                        </barButtonItem>
+                                    </navigationItem>
+                                </items>
+                            </navigationBar>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Detail" id="det-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="det-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="sup-sc-aaa">
+            <objects>
+                <viewController title="Middle" id="sup-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="sup-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Middle" id="sup-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="sup-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="com-sc-aaa">
+            <objects>
+                <viewController title="Small" id="com-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="com-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Small" id="com-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="com-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="dou-sc-aaa">
+            <objects>
+                <splitViewController storyboardIdentifier="Double" allowDoubleColumnStyle="YES" preferredDisplayMode="secondaryOnly" behavior="overlay" id="dou-vc-aaa" sceneMemberID="viewController">
+                    <connections>
+                        <segue destination="dde-vc-aaa" kind="relationship" relationship="detailViewController" destinationCreationSelector="make:" id="dou-r1-aaa"/>
+                        <segue destination="dma-vc-aaa" kind="relationship" relationship="masterViewController" destinationCreationSelector="makeRoot:" id="dou-r0-aaa"/>
+                    </connections>
+                </splitViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dou-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="dde-sc-aaa">
+            <objects>
+                <viewController title="Detail" id="dde-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="dde-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Detail" id="dde-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dde-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="dma-sc-aaa">
+            <objects>
+                <viewController title="Master" id="dma-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="dma-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Master" id="dma-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dma-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="old-sc-aaa">
+            <objects>
+                <splitViewController storyboardIdentifier="Old split" presentsWithGesture="NO" title="Old" id="old-vc-aaa" sceneMemberID="viewController">
+                    <connections>
+                        <segue destination="oma-vc-aaa" kind="relationship" relationship="masterViewController" id="old-r0-aaa"/>
+                        <segue destination="ode-vc-aaa" kind="relationship" relationship="detailViewController" id="old-r1-aaa"/>
+                    </connections>
+                </splitViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="old-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="oma-sc-aaa">
+            <objects>
+                <viewController title="Master" id="oma-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="oma-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Master" id="oma-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="oma-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ode-sc-aaa">
+            <objects>
+                <viewControllerPlaceholder storyboardName="Pickers" referencedIdentifier="Segments" id="ode-vc-aaa" sceneMemberID="viewController">
+                    <navigationItem key="navigationItem" title="Elsewhere" id="ode-ni-aaa"/>
+                </viewControllerPlaceholder>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="ode-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Pages-->
+        <scene sceneID="scr-sc-aaa">
+            <objects>
+                <pageViewController storyboardIdentifier="Scroll" autoresizesArchivedViewToFullSize="NO" transitionStyle="scroll" navigationOrientation="vertical" spineLocation="none" pageSpacing="12" id="scr-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="scr-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="cur-sc-aaa">
+            <objects>
+                <pageViewController storyboardIdentifier="Curl" transitionStyle="pageCurl" navigationOrientation="horizontal" spineLocation="mid" doubleSided="YES" id="cur-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="cur-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Controllers of other frameworks-->
+        <scene sceneID="pla-sc-aaa">
+            <objects>
+                <avPlayerViewController storyboardIdentifier="Player" showsPlaybackControls="NO" videoGravity="AVLayerVideoGravityResizeAspectFill" id="pla-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pla-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="gam-sc-aaa">
+            <objects>
+                <glkViewController storyboardIdentifier="Frames" preferredFramesPerSecond="30" pauseOnWillResignActive="NO" id="gam-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="gam-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="loo-sc-aaa">
+            <objects>
+                <lookAroundViewController storyboardIdentifier="Street" navigationEnabled="YES" showsRoadLabels="YES" id="loo-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="loo-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="hos-sc-aaa">
+            <objects>
+                <hostingController storyboardIdentifier="Host" customClass="SampleHost" title="Hosted" id="hos-vc-aaa" sceneMemberID="viewController"/>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="hos-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ima-sc-aaa">
+            <objects>
+                <imagePickerController storyboardIdentifier="Images" allowsImageEditing="YES" navigationBarHidden="YES" toolbarHidden="NO" hidesBarsOnSwipe="YES" id="ima-vc-aaa" sceneMemberID="viewController">
+                    <toolbar key="toolbar" opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" id="ima-t0-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="44"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </toolbar>
+                </imagePickerController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="ima-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Tabs-->
+        <scene sceneID="tab-sc-aaa">
+            <objects>
+                <tabBarController storyboardIdentifier="Tabs" id="tab-vc-aaa" sceneMemberID="viewController">
+                    <tabBar key="tabBar" contentMode="scaleToFill" insetsLayoutMarginsFromSafeArea="NO" id="tab-tb-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="49"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </tabBar>
+                    <connections>
+                        <segue destination="tpl-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-r0-aaa"/>
+                        <segue destination="tpa-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-r1-aaa"/>
+                        <segue destination="tph-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-r2-aaa"/>
+                        <segue destination="tna-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-r3-aaa"/>
+                        <segue destination="hos-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-r4-aaa"/>
+                    </connections>
+                </tabBarController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tab-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="tpl-sc-aaa">
+            <objects>
+                <avPlayerViewController id="tpl-vc-aaa" sceneMemberID="viewController">
+                    <tabBarItem key="tabBarItem" title="Play" id="tpl-ti-aaa"/>
+                </avPlayerViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tpl-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="tpa-sc-aaa">
+            <objects>
+                <pageViewController spineLocation="min" doubleSided="YES" id="tpa-vc-aaa" sceneMemberID="viewController">
+                    <tabBarItem key="tabBarItem" title="Pages" id="tpa-ti-aaa"/>
+                </pageViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tpa-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="tph-sc-aaa">
+            <objects>
+                <viewControllerPlaceholder storyboardName="Pickers" referencedIdentifier="Pickers" id="tph-vc-aaa" sceneMemberID="viewController">
+                    <tabBarItem key="tabBarItem" title="Elsewhere" id="tph-ti-aaa"/>
+                </viewControllerPlaceholder>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tph-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="tna-sc-aaa">
+            <objects>
+                <navigationController id="tna-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" insetsLayoutMarginsFromSafeArea="NO" id="tna-nb-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="54"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <tabBarItem key="tabBarItem" title="Made" id="tna-ti-aaa"/>
+                    <connections>
+                        <segue destination="mad-vc-aaa" kind="relationship" relationship="rootViewController" destinationCreationSelector="makeRoot:" id="tna-r0-aaa"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tna-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="mad-sc-aaa">
+            <objects>
+                <viewController title="Made" id="mad-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="mad-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Made" id="mad-ni-aaa"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="mad-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Without a first screen-->
+        <scene sceneID="emp-sc-aaa">
+            <objects>
+                <navigationController storyboardIdentifier="Empty" id="emp-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" insetsLayoutMarginsFromSafeArea="NO" id="emp-nb-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="54"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="emp-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <color key="tintColor" red="0.20000000000000001" green="0.5" blue="0.80000000000000004" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

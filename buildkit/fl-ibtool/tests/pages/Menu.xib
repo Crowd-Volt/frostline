@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+  <objects>
+    <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="O"/>
+    <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+    <view contentMode="scaleToFill" id="V">
+      <rect key="frame" x="0" y="0" width="320" height="200"/>
+      <autoresizingMask key="autoresizingMask"/>
+      <subviews>
+        <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" showsMenuAsPrimaryAction="YES" id="B-1">
+          <rect key="frame" x="0" y="100" width="200" height="30"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <state key="normal" title="Actions"/>
+          <menu key="menu" title="Document" identifier="M-1" id="M-1">
+            <children>
+              <command title="Copy" propertyListString="copy" id="copy">
+                <connections>
+                  <action selector="copyText:" destination="-2" id="copy-a"/>
+                </connections>
+              </command>
+              <command title="Share" propertyListString="share" id="share">
+                <connections>
+                  <action selector="share:" destination="-1" id="share-a"/>
+                </connections>
+              </command>
+              <menu title="Size" identifier="M-2" id="M-2">
+                <children>
+                  <command title="Small" propertyListString="small" id="small">
+                    <connections>
+                      <action selector="resize:" destination="B-1" id="small-a"/>
+                    </connections>
+                  </command>
+                </children>
+              </menu>
+            </children>
+          </menu>
+        </button>
+      </subviews>
+    </view>
+  </objects>
+</document>

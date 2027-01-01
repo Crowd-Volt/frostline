@@ -63,7 +63,8 @@ class Tree(unittest.TestCase):
                  'fl-ibtool/tests/fixtures/Tiles.swiftconstvalues',   # what the Swift compiler says of 21 types of App Intents, as it writes it
                  'swb/flutter/releases.json',             # the sums of 133 engines of Flutter, 12 files each
                  'tests/tiles-values.json'}               # what 216 kernels of examples/tiles give on a Mac, 64 numbers each
-        self.assertEqual(self.names(one for one, data in self.texts.items() if len(data) > 45_000 and str(one.relative_to(ROOT)) not in large), [])
+        self.assertEqual(self.names(one for one, data in self.texts.items() if len(data) > 45_000 and str(one.relative_to(ROOT)) not in large
+                                    and ROOT / 'fl-ibtool/tests/pages' not in one.parents), [])     # pages full of rare settings, and what Xcode wrote for them
 
     def test_what_comes_from_others_is_in_the_notice(self):
         notice = (ROOT / 'NOTICE').read_text()

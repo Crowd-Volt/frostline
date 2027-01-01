@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="VC-1">
+    <scenes>
+        <scene sceneID="SC-1">
+            <objects>
+                <viewController title="" id="VC-1" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="V-1">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" text="" id="L-1"><rect key="frame" x="20" y="100" width="353" height="40"/><fontDescription key="fontDescription" type="system" pointSize="20"/></label>
+                            <label opaque="NO" text="Same" id="L-2"><rect key="frame" x="20" y="100" width="353" height="40"/><fontDescription key="fontDescription" type="system" pointSize="20"/>
+                              <userDefinedRuntimeAttributes>
+                                <userDefinedRuntimeAttribute type="string" keyPath="plain" value="Same"/>
+                                <userDefinedRuntimeAttribute type="string" keyPath="loc"><string key="value">Child</string></userDefinedRuntimeAttribute>
+                                <userDefinedRuntimeAttribute type="string" keyPath="mut"><mutableString key="value">Mutable</mutableString></userDefinedRuntimeAttribute>
+                              </userDefinedRuntimeAttributes></label>
+                            <label opaque="NO" text="Same" id="L-3"><rect key="frame" x="20" y="100" width="353" height="40"/><fontDescription key="fontDescription" type="system" pointSize="20"/></label>
+                            <label opaque="NO" text="  " id="L-4"><rect key="frame" x="20" y="100" width="353" height="40"/><fontDescription key="fontDescription" type="system" pointSize="20"/>
+                              <accessibility key="accessibilityConfiguration" hint="" identifier="ident" label="Same"/></label>
+                            <label opaque="NO" usesAttributedText="YES" id="L-5"><rect key="frame" x="20" y="100" width="353" height="40"/><attributedString key="attributedText"><fragment content="Attributed"/></attributedString></label>
+                            <button opaque="NO" buttonType="system" id="B-1"><rect key="frame" x="20" y="100" width="353" height="40"/><state key="normal" title=""/><state key="highlighted" title="H"/><state key="selected" title="S"/><state key="focused" title="F"/></button>
+                            <button opaque="NO" buttonType="system" id="B-2"><rect key="frame" x="20" y="100" width="353" height="40"/><state key="normal" title="Old"/><buttonConfiguration key="configuration" style="plain" title="New"/></button>
+                            <button opaque="NO" buttonType="system" id="B-3"><rect key="frame" x="20" y="100" width="353" height="40"/><buttonConfiguration key="configuration" style="plain" title=""/></button>
+                            <textField opaque="NO" text="" placeholder="" id="F-1"><rect key="frame" x="20" y="100" width="353" height="40"/><fontDescription key="fontDescription" type="system" pointSize="14"/></textField>
+                            <textField opaque="NO" usesAttributedText="YES" placeholder="PH" id="F-2"><rect key="frame" x="20" y="100" width="353" height="40"/><attributedString key="attributedText"><fragment content="AttrField"/></attributedString></textField>
+                        </subviews>
+                    </view>
+                    <navigationItem key="navigationItem" title="" prompt="" id="NI-1"/>
+                    <tabBarItem key="tabBarItem" title="" badgeValue="" id="TI-1"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="FR-1" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

@@ -1,0 +1,97 @@
+== made 17.0 - -
+== file HeaderCells.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"one-vc-hdr-view-one-vw-hdr" UIStoryboardIdentifier=@"HeaderCells" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "HeaderCells",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "HeaderCells": "HeaderCells",
+  "PrototypeCells": "PrototypeCells",
+  "StaticCells": "StaticCells"
+ }
+}
+== file PrototypeCells.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4} UINibName=@"one-vc-prt-view-one-vw-prt" UIStoryboardIdentifier=@"PrototypeCells" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file StaticCells.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIExternalObjectsTableForViewLoading={} UINibName=@"one-vc-sta-view-tbl-00-sta" UIStoryboardIdentifier=@"StaticCells" UIClassName=&5=@"UITableViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file one-vc-hdr-view-one-vw-hdr.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UITableView(UIBounds=(0 0 393 400) UICenter=(196.5 250) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=0 UIStyle=0 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=44f UISectionHeaderHeight=28f UISectionFooterHeight=28f UIEstimatedRowHeight=0f UIEstimatedSectionHeaderHeight=0f UIEstimatedSectionFooterHeight=0f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UITableViewCellPrototypeNibs=NSMutableDictionary(NSInlinedValue=T =&5=@"header" =
+UINib(captureEnclosingNIBBundleOnDecode=T archiveData=NSData(NS.bytes=nib[
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UILabel(UIBounds=(0 0 300 44) UICenter=(170 22) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"T" UIFont=UIFont|NSFont(UIFontName=&6=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIHighlightedColor=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIReuseIdentifier=@"header" UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&4 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5] UINibConnectionsKey=&7=[] UINibVisibleWindowsKey=&7 UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+]))) UITableViewCellPrototypeNibExternalObjects=NSMutableDictionary(NSInlinedValue=T =&5 =NSMutableDictionary(NSInlinedValue=T)) UISeparatorInsetReference=0)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file one-vc-prt-view-one-vw-prt.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&4=@"UpstreamPlaceholder-1") 
+&5=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&6=UITableView(UIBounds=(0 0 393 400) UICenter=(196.5 250) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&8=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&9=UILabel(UIBounds=(0 0 300 44) UICenter=(170 22) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"T" UIFont=UIFont|NSFont(UIFontName=&10=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&10 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIHighlightedColor=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&8 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=0 UIStyle=0 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=44f UISectionHeaderHeight=28f UISectionFooterHeight=28f UIEstimatedRowHeight=0f UIEstimatedSectionHeaderHeight=0f UIEstimatedSectionFooterHeight=0f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UITableHeaderView=&7 UITableViewCellPrototypeNibs=NSMutableDictionary(NSInlinedValue=T =&11=@"named" =
+UINib(captureEnclosingNIBBundleOnDecode=T archiveData=NSData(NS.bytes=nib[
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 110) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UISubviews=NSMutableArray(NSInlinedValue=T =
+&6=UILabel(UIBounds=(0 0 300 44) UICenter=(170 22) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"T" UIFont=UIFont|NSFont(UIFontName=&7=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&7 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIHighlightedColor=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T)) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIReuseIdentifier=@"named" UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&5 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"v" UISource=&4 UIDestination=&3)] UINibVisibleWindowsKey=&8=[] UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+]))) UITableViewCellPrototypeNibExternalObjects=NSMutableDictionary(NSInlinedValue=T =&11 =NSMutableDictionary(NSInlinedValue=T =&4 =&5)) UISeparatorInsetReference=0)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &5 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &6 &7 &8 &9] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&5)] UINibVisibleWindowsKey=&12=[] UINibAccessibilityConfigurationsKey=&12 UINibTraitStorageListsKey=&12 UINibKeyValuePairsKey=&12 IBUINibLNEVersionKey=1)
+== file one-vc-sta-view-tbl-00-sta.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UITableView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=0 UIStyle=0 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=44f UISectionHeaderHeight=28f UISectionFooterHeight=28f UIEstimatedRowHeight=0f UIEstimatedSectionHeaderHeight=0f UIEstimatedSectionFooterHeight=0f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UISeparatorInsetReference=0) 
+&4=UITableViewDataSource(UITableSections=[
+&5=UITableViewSection(UITableSectionRows=[
+UITableViewRow(UITableRowCell=
+&6=UITableViewCell(UIBounds=(0 0 393 44) UICenter=(196.5 66) UISubviews=NSMutableArray(NSInlinedValue=T =
+&7=UITableViewCellContentView|UIView(UIBounds=(0 0 393 44) UICenter=(196.5 22) UIDeepDrawRect=T UIMultipleTouchEnabled=T UIAutoresizeSubviews=T UIContentMode=4 UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+_UITableViewCellSeparatorView(UIBounds=(0 0 385 1) UICenter=(200.5 43.5) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIClipsToBounds=T UIViewPreservesSuperviewMargins=T UIViewPreservesSpecificSuperviewMargins=15 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIndentationWidth=1e+01f UISystemBackgroundView=nil UIContentConfigurationView=nil UIContentView=&7 UITextLabel=nil UIDetailTextLabel=nil UIImageView=nil) UITableRowHeight=-1f)])])] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"staticDataSource" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&8=[] UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - HeaderCells.nib
+== same 17.0 - Info.plist
+== same 17.0 - PrototypeCells.nib
+== same 17.0 - StaticCells.nib
+== same 17.0 - one-vc-hdr-view-one-vw-hdr.nib
+== same 17.0 - one-vc-prt-view-one-vw-prt.nib
+== same 17.0 - one-vc-sta-view-tbl-00-sta.nib

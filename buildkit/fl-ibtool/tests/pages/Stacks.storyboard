@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="Each-C">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="Each-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Each" id="Each-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="Each-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <stackView contentMode="scaleToFill" distribution="fill" axis="horizontal" spacing="0.0" id="D-fill">
+                                <rect key="frame" x="0" y="0" width="300" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="D-fill-1">
+                                        <rect key="frame" x="0" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="B" translatesAutoresizingMaskIntoConstraints="NO" id="D-fill-2">
+                                        <rect key="frame" x="280" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                </subviews>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" distribution="fillEqually" axis="vertical" spacing="2.5" id="D-fillEqually">
+                                <rect key="frame" x="0" y="50" width="300" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="D-fillEqually-1">
+                                        <rect key="frame" x="0" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="B" translatesAutoresizingMaskIntoConstraints="NO" id="D-fillEqually-2">
+                                        <rect key="frame" x="280" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                </subviews>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" distribution="fillProportionally" axis="horizontal" spacing="5.0" id="D-fillProportionally">
+                                <rect key="frame" x="0" y="100" width="300" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="D-fillProportionally-1">
+                                        <rect key="frame" x="0" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="B" translatesAutoresizingMaskIntoConstraints="NO" id="D-fillProportionally-2">
+                                        <rect key="frame" x="280" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                </subviews>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" distribution="equalSpacing" axis="vertical" spacing="7.5" id="D-equalSpacing">
+                                <rect key="frame" x="0" y="150" width="300" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="D-equalSpacing-1">
+                                        <rect key="frame" x="0" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="B" translatesAutoresizingMaskIntoConstraints="NO" id="D-equalSpacing-2">
+                                        <rect key="frame" x="280" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                </subviews>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" distribution="equalCentering" axis="horizontal" spacing="10.0" id="D-equalCentering">
+                                <rect key="frame" x="0" y="200" width="300" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="D-equalCentering-1">
+                                        <rect key="frame" x="0" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="B" translatesAutoresizingMaskIntoConstraints="NO" id="D-equalCentering-2">
+                                        <rect key="frame" x="280" y="0" width="20" height="40"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                </subviews>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="fill" id="A-fill">
+                                <rect key="frame" x="0.5" y="250" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="leading" id="A-leading">
+                                <rect key="frame" x="0.5" y="300" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="top" id="A-top">
+                                <rect key="frame" x="0.5" y="350" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="firstBaseline" id="A-firstBaseline">
+                                <rect key="frame" x="0.5" y="400" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="center" id="A-center">
+                                <rect key="frame" x="0.5" y="450" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="trailing" id="A-trailing">
+                                <rect key="frame" x="0.5" y="500" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="bottom" id="A-bottom">
+                                <rect key="frame" x="0.5" y="550" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" alignment="lastBaseline" id="A-lastBaseline">
+                                <rect key="frame" x="0.5" y="600" width="200.5" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </stackView>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Each-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Nested-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Nested" id="Nested-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="Nest-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <stackView contentMode="scaleToFill" opaque="NO" axis="vertical" alignment="center" spacing="12" translatesAutoresizingMaskIntoConstraints="NO" id="Out-S">
+                                <rect key="frame" x="20" y="79" width="353" height="400"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <stackView contentMode="scaleToFill" opaque="NO" axis="vertical" spacingType="standard" baselineRelativeArrangement="YES" translatesAutoresizingMaskIntoConstraints="NO" id="In-S">
+                                        <rect key="frame" x="0" y="0" width="353" height="100"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                        <subviews>
+                                            <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="One" translatesAutoresizingMaskIntoConstraints="NO" id="In-1">
+                                                <rect key="frame" x="0" y="0" width="353" height="46"/>
+                                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                            </label>
+                                            <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="Two" translatesAutoresizingMaskIntoConstraints="NO" id="In-2">
+                                                <rect key="frame" x="0" y="54" width="353" height="46"/>
+                                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                            </label>
+                                        </subviews>
+                                    </stackView>
+                                    <imageView contentMode="scaleToFill" horizontalHuggingPriority="251" translatesAutoresizingMaskIntoConstraints="NO" id="In-I">
+                                        <rect key="frame" x="100" y="120" width="100" height="100"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </imageView>
+                                </subviews>
+                                <edgeInsets key="layoutMargins" top="1" left="2" bottom="3" right="4"/>
+                            </stackView>
+                            <stackView contentMode="scaleToFill" spacing="8" id="Dir-S">
+                                <rect key="frame" x="20" y="500" width="353" height="44"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="Three" translatesAutoresizingMaskIntoConstraints="NO" id="Dir-1">
+                                        <rect key="frame" x="16" y="0" width="40" height="44"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                    </label>
+                                </subviews>
+                                <directionalEdgeInsets key="directionalLayoutMargins" top="0.0" leading="16" bottom="0.0" trailing="16"/>
+                            </stackView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="Nest-G"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="Out-S" firstAttribute="top" secondItem="Nest-G" secondAttribute="top" constant="20" id="NC-1"/>
+                            <constraint firstItem="Out-S" firstAttribute="leading" secondItem="Nest-G" secondAttribute="leading" constant="20" id="NC-2"/>
+                            <constraint firstItem="Nest-G" firstAttribute="trailing" secondItem="Out-S" secondAttribute="trailing" constant="20" id="NC-3"/>
+                            <constraint firstItem="Dir-S" firstAttribute="top" secondItem="Out-S" secondAttribute="bottom" constant="21" id="NC-4"/>
+                        </constraints>
+                    </view>
+                    <connections>
+                        <outlet property="stack" destination="Out-S" id="NO-1"/>
+                        <outlet property="inner" destination="In-S" id="NO-2"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Nested-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Root-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Root" id="Root-C" sceneMemberID="viewController">
+                    <stackView key="view" contentMode="scaleToFill" axis="vertical" id="Root-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="R-1">
+                                <rect key="frame" x="0" y="0" width="393" height="400"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </label>
+                            <switch contentMode="scaleToFill" on="YES" id="R-2">
+                                <rect key="frame" x="0" y="400" width="51" height="31"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="Root-G"/>
+                    </stackView>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Root-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="Sized-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Sized" id="Sized-C" sceneMemberID="viewController">
+                    <stackView key="view" contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="Size-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" text="A" translatesAutoresizingMaskIntoConstraints="NO" id="Z-1">
+                                <rect key="frame" x="0" y="0" width="393" height="400"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </label>
+                        </subviews>
+                        <constraints>
+                            <constraint firstAttribute="width" constant="200" id="Z-W"/>
+                        </constraints>
+                    </stackView>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Sized-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

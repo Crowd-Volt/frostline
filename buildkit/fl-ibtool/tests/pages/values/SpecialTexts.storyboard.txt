@@ -1,0 +1,65 @@
+== made 17.0 - -
+== file Info.plist
+{
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToNibNames": {
+  "SpecialTexts": "SpecialTexts",
+  "SpecialTitles": "SpecialTitles"
+ }
+}
+== file SpecialTexts.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=@"Texts " UIExternalObjectsTableForViewLoading={} UINibName=@"txt-vc-one-view-txt-vi-ew1" UIStoryboardIdentifier=@"SpecialTexts" UIClassName=&5=@"UIViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file SpecialTitles.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UINavigationItem=
+&5=UINavigationItem(UITitle=&6=@"Title" UIAttributedTitle=NSAttributedString(NSString=&6 NSAttributes={}) UICenterItemGroups=&7=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"ttl-vc-one-view-ttl-vi-ew1" UIStoryboardIdentifier=@"SpecialTitles" UIClassName=&8=@"UIViewController" UIOriginalClassName=&8)] UINibObjectsKey=[&1 &2 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&7 UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+== file ttl-vc-one-view-ttl-vi-ew1.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UINavigationBar(UIBounds=(0 0 350 44) UICenter=(195 82) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIItems=NSMutableArray(NSInlinedValue=T =
+&6=UINavigationItem(UITitle=&7=@"“  ”" UIAttributedTitle=NSAttributedString(NSString=&7 NSAttributes={}) UICenterItemGroups=&8=[] UILargeTitleDisplayMode=0 UINavigationBar=&4)) UIBarPosition=2 UIBarTranslucence=1) =
+&9=UISearchBar(UIBounds=(0 0 393 100) UICenter=(196.5 170) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=3 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIShowsScopeBar=T UISearchBarTranslucence=1 UIScopeButtonTitles=[@"All " &10=@"" @"New"] UIText=&10 UIEnablesReturnKeyAutomatically=F UISecureTextEntry=F)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&10 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &9 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&8 UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== file txt-vc-one-view-txt-vi-ew1.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UILabel(UIBounds=(0 0 350 44) UICenter=(195 127) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=&5=@"" UIFont=&6=UIFont|NSFont(UIFontName=&7=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&7 NSSize=17d) UITextColor=&8=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIHighlightedColor=&9=UIColor|NSColor(UISystemColorName=@"blackColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&10=UILabel(UIBounds=(0 0 350 44) UICenter=(195 172) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"   " UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&11=UILabel(UIBounds=(0 0 350 44) UICenter=(195 217) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=&5 UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&12=UILabel(UIBounds=(0 0 350 44) UICenter=(195 262) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"one\ntwo\nthree" UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&13=UILabel(UIBounds=(0 0 350 44) UICenter=(195 307) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"one\ntwo " UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&14=UILabel(UIBounds=(0 0 350 44) UICenter=(195 352) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"one two three" UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&15=UILabel(UIBounds=(0 0 350 44) UICenter=(195 397) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"one\ntwo\tthree" UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&16=UILabel(UIBounds=(0 0 350 44) UICenter=(195 442) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"one & <two> three" UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&17=UILabel(UIBounds=(0 0 350 44) UICenter=(195 487) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"  one\ntwo " UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&18=UILabel(UIBounds=(0 0 350 44) UICenter=(195 532) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"one" UIFont=&6 UITextColor=&8 UIHighlightedColor=&9 UIShadowOffset=(0 -1) UINumberOfLines=0 UIBaselineAdjustment=1 UIAdjustsFontSizeToFit=T UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=T) =
+&19=UIView(UIBounds=(0 0 350 44) UICenter=(195 722) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&5 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &10 &11 &12 &13 &14 &15 &16 &17 &18 &19] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&20=[] UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&19 UIAccessibilityHint=&5 UIAccessibilityLabel=@"one\ntwo")] UINibTraitStorageListsKey=&20 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&19 UIValue=
+NSMutableString(NS.bytes="one\ntwo") UIKeyPath=@"accessibilityValue") 
+UINibKeyValuePair(UIObject=&19 UIValue=
+NSMutableString(NS.bytes="one\u0001two") UIKeyPath=@"accessibilityIdentifier")] IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Info.plist
+== same 17.0 - SpecialTexts.nib
+== same 17.0 - SpecialTitles.nib
+== same 17.0 - ttl-vc-one-view-ttl-vi-ew1.nib
+== same 17.0 - txt-vc-one-view-txt-vi-ew1.nib

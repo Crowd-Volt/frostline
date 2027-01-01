@@ -1,0 +1,268 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Named colors" minToolsVersion="9.0"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner"/>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <view contentMode="scaleToFill" id="old-v0-aaa">
+            <rect key="frame" x="0" y="0" width="360" height="300"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+                <view contentMode="scaleToFill" id="old-b0-aaa">
+                    <rect key="frame" x="20" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="calibratedRGB"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b1-aaa">
+                    <rect key="frame" x="60" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="calibratedRGB"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b2-aaa">
+                    <rect key="frame" x="100" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="deviceRGB"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b3-aaa">
+                    <rect key="frame" x="140" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="sRGB"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b4-aaa">
+                    <rect key="frame" x="180" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="displayP3"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b5-aaa">
+                    <rect key="frame" x="220" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="adobeRGB1998"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b6-aaa">
+                    <rect key="frame" x="260" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" white="0.6039215686274509" alpha="1" colorSpace="calibratedWhite"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b7-aaa">
+                    <rect key="frame" x="300" y="100" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" white="0.6039215686274509" alpha="1" colorSpace="custom" customColorSpace="calibratedWhite"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b8-aaa">
+                    <rect key="frame" x="20" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" white="0.6039215686274509" alpha="1" colorSpace="deviceWhite"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b9-aaa">
+                    <rect key="frame" x="60" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" white="0.6039215686274509" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-ba-aaa">
+                    <rect key="frame" x="100" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" white="1" alpha="1" colorSpace="calibratedWhite"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-bb-aaa">
+                    <rect key="frame" x="140" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" cocoaTouchSystemColor="darkTextColor"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-bc-aaa">
+                    <rect key="frame" x="180" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" name="Berry"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-bd-aaa">
+                    <rect key="frame" x="220" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" name="Stone"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-be-aaa">
+                    <rect key="frame" x="260" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" xcode11CocoaTouchSystemColor="systemBackgroundColor" cocoaTouchSystemColor="whiteColor"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-bf-aaa">
+                    <rect key="frame" x="300" y="140" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" name="textColor" catalog="System" colorSpace="catalog"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b10-aaa">
+                    <rect key="frame" x="20" y="180" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" name="Smoke"/>
+                </view>
+                <view contentMode="scaleToFill" id="old-b11-aaa">
+                    <rect key="frame" x="60" y="180" width="30" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" name="Slate"/>
+                </view>
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Plain" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="old-l0-aaa">
+                    <rect key="frame" x="20" y="200" width="200" height="21"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                    <color key="textColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="adobeRGB1998"/>
+                    <nil key="highlightedColor"/>
+                </label>
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" usesAttributedText="YES" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="old-l1-aaa">
+                    <rect key="frame" x="20" y="240" width="200" height="21"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <attributedString key="attributedText">
+                        <fragment content="a">
+                            <attributes>
+                                <color key="NSColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="calibratedRGB"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="b">
+                            <attributes>
+                                <color key="NSColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="calibratedRGB"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="c">
+                            <attributes>
+                                <color key="NSColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="deviceRGB"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="d">
+                            <attributes>
+                                <color key="NSColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="sRGB"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="e">
+                            <attributes>
+                                <color key="NSColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="displayP3"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="f">
+                            <attributes>
+                                <color key="NSColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="adobeRGB1998"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="g">
+                            <attributes>
+                                <color key="NSColor" white="0.6039215686274509" alpha="1" colorSpace="calibratedWhite"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="h">
+                            <attributes>
+                                <color key="NSColor" white="0.6039215686274509" alpha="1" colorSpace="custom" customColorSpace="calibratedWhite"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="i">
+                            <attributes>
+                                <color key="NSColor" white="0.6039215686274509" alpha="1" colorSpace="deviceWhite"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="j">
+                            <attributes>
+                                <color key="NSColor" white="0.6039215686274509" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="k">
+                            <attributes>
+                                <color key="NSColor" white="1" alpha="1" colorSpace="calibratedWhite"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="l">
+                            <attributes>
+                                <color key="NSColor" cocoaTouchSystemColor="darkTextColor"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="m">
+                            <attributes>
+                                <color key="NSColor" name="Berry"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="n">
+                            <attributes>
+                                <color key="NSColor" name="Stone"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="o">
+                            <attributes>
+                                <color key="NSColor" xcode11CocoaTouchSystemColor="systemBackgroundColor" cocoaTouchSystemColor="whiteColor"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="p">
+                            <attributes>
+                                <color key="NSColor" name="textColor" catalog="System" colorSpace="catalog"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="q">
+                            <attributes>
+                                <color key="NSColor" name="Smoke"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                        <fragment content="r">
+                            <attributes>
+                                <color key="NSColor" name="Slate"/>
+                                <font key="NSFont" metaFont="system" size="17"/>
+                            </attributes>
+                        </fragment>
+                    </attributedString>
+                    <nil key="highlightedColor"/>
+                </label>
+                <mtkView userInteractionEnabled="NO" contentMode="scaleToFill" id="old-m0-aaa">
+                    <rect key="frame" x="20" y="270" width="40" height="20"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="clearColor" name="Berry"/>
+                </mtkView>
+                <mtkView userInteractionEnabled="NO" contentMode="scaleToFill" id="old-m1-aaa">
+                    <rect key="frame" x="80" y="270" width="40" height="20"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="clearColor" name="Stone"/>
+                </mtkView>
+                <mtkView userInteractionEnabled="NO" contentMode="scaleToFill" id="old-m2-aaa">
+                    <rect key="frame" x="140" y="270" width="40" height="20"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="clearColor" white="0.6039215686274509" alpha="1" colorSpace="deviceWhite"/>
+                </mtkView>
+                <mtkView userInteractionEnabled="NO" contentMode="scaleToFill" id="old-m3-aaa">
+                    <rect key="frame" x="200" y="270" width="40" height="20"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="clearColor" red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="displayP3"/>
+                </mtkView>
+            </subviews>
+            <viewLayoutGuide key="safeArea" id="old-g0-aaa"/>
+            <color key="backgroundColor" white="1" alpha="1" colorSpace="calibratedWhite"/>
+        </view>
+    </objects>
+    <resources>
+        <namedColor name="Berry">
+            <color red="0.6039215686274509" green="0.090196078431372548" blue="0.23529411764705882" alpha="0.8" colorSpace="custom" customColorSpace="displayP3"/>
+        </namedColor>
+        <namedColor name="Stone">
+            <color white="0.5" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </namedColor>
+        <namedColor name="Smoke">
+            <color white="0.33" alpha="0.7" colorSpace="calibratedWhite"/>
+        </namedColor>
+        <namedColor name="Slate">
+            <color white="0.33" alpha="0.7" colorSpace="deviceWhite"/>
+        </namedColor>
+    </resources>
+</document>

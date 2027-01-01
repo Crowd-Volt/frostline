@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="Old-C">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    
+    <scenes>
+        <scene sceneID="Old-Scene">
+            <objects>
+                <viewController storyboardIdentifier="Old" id="Old-C" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="VE-V">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <button contentMode="scaleToFill" buttonType="system" id="VB-0">
+                                <rect key="frame" x="10" y="0" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="System"/>
+                            </button>
+                            <button contentMode="scaleToFill" buttonType="custom" id="VB-1">
+                                <rect key="frame" x="10" y="45" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Custom"/>
+                            </button>
+                            <button contentMode="scaleToFill" buttonType="roundedRect" id="VB-2">
+                                <rect key="frame" x="10" y="90" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Rounded"/>
+                                <state key="highlighted" title="Pressed">
+                                    <color key="titleColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                </state>
+                            </button>
+                            <button contentMode="scaleToFill" buttonType="system" id="VB-3">
+                                <rect key="frame" x="10" y="135" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </button>
+                            <button contentMode="scaleToFill" buttonType="system" id="VB-4">
+                                <rect key="frame" x="10" y="180" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <state key="normal" title="Sized">
+                                    <color key="titleShadowColor" red="0.25" green="0.5" blue="0.75" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                </state>
+                            </button>
+                            <button contentMode="scaleToFill" id="VB-5">
+                                <rect key="frame" x="10" y="225" width="120" height="35"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="No type"/>
+                            </button>
+                            <textField contentMode="scaleToFill" allowsEditingTextAttributes="YES" minimumFontSize="17" id="VF-1">
+                                <rect key="frame" x="10" y="300" width="200" height="34"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <attributedString key="attributedText">
+                                    <fragment content="Lost"/>
+                                </attributedString>
+                            </textField>
+                            <textField contentMode="scaleToFill" allowsEditingTextAttributes="YES" usesAttributedText="YES" minimumFontSize="17" id="VF-2">
+                                <rect key="frame" x="10" y="350" width="200" height="34"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <attributedString key="attributedText">
+                                    <fragment content="Kept"/>
+                                </attributedString>
+                            </textField>
+                            <switch contentMode="scaleToFill" id="VS-1">
+                                <rect key="frame" x="10.5" y="400" width="51" height="31"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </switch>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Old-F" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

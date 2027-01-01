@@ -1,0 +1,27 @@
+== made 17.0 - -
+== file Gestures.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=2)) 
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UIView(UIBounds=(0 0 100 100) UICenter=(70 170) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) =
+&6=UIView(UIBounds=(0 0 100 100) UICenter=(70 290) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) 
+&7=UIClassSwapper(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UISwipeGestureRecognizer.direction=4 UIClassName=@"_TtC6Sample11SampleSwipe" UIOriginalClassName=@"UISwipeGestureRecognizer") 
+&8=UIPanGestureRecognizer(UIGestureRecognizer.delaysTouchesEnded=F UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UIPanGestureRecognizer.allowedScrollTypesMask=0) 
+&9=UILongPressGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UILongPressGestureRecognizer._imp=
+UITapRecognizer(UITapRecognizer.numberOfTapsRequired=0) UILongPressGestureRecognizer.minimumPressDuration=0.75f)] UINibObjectsKey=[&1 &2 &3 &4 &7 &8 &9 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &5 &6] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=&10=@"gestureRecognizers" UISource=&6 UIDestination=NSMutableArray(NSInlinedValue=T =&8 =&9) runtimeCollectionClassName=&11=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletCollectionConnection(UILabel=&10 UISource=&5 UIDestination=NSMutableArray(NSInlinedValue=T =&3 =&7) runtimeCollectionClassName=&11 addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&9 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"tap" UISource=&1 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"press:" UISource=&7 UIDestination=&5) 
+UIRuntimeEventConnection(UILabel=&12=@"same:" UISource=&8 UIDestination=&2) 
+UIRuntimeEventConnection(UILabel=&12 UISource=&3 UIDestination=&1)] UINibVisibleWindowsKey=&13=[] UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Gestures.nib
+== made 17.0 Base.lproj SceneApp
+== same 17.0 - Gestures.nib

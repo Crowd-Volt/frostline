@@ -1,0 +1,7 @@
+== made 17.0 - -
+== file Empty.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder")] UINibObjectsKey=[&1 &2] UINibConnectionsKey=&3=[] UINibVisibleWindowsKey=&3 UINibAccessibilityConfigurationsKey=&3 UINibTraitStorageListsKey=&3 UINibKeyValuePairsKey=&3 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Empty.nib

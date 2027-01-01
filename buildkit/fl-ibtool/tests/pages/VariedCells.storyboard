@@ -1,0 +1,446 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22504" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES">
+  <device id="retina6_12" orientation="portrait" appearance="light"/>
+  <dependencies>
+    <deployment identifier="iOS"/>
+    <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+  </dependencies>
+  <scenes>
+    <scene sceneID="var-sc-one">
+      <objects>
+        <collectionViewController storyboardIdentifier="Varied" id="var-vc-one" sceneMemberID="viewController">
+          <collectionView key="view" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" dataMode="prototypes" id="var-cv-one">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <collectionViewFlowLayout key="collectionViewLayout" minimumLineSpacing="10" minimumInteritemSpacing="10" id="var-fl-one">
+              <size key="itemSize" width="100" height="100"/>
+              <size key="headerReferenceSize" width="0.0" height="0.0"/>
+              <size key="footerReferenceSize" width="0.0" height="0.0"/>
+              <inset key="sectionInset" minX="0.0" minY="0.0" maxX="0.0" maxY="0.0"/>
+            </collectionViewFlowLayout>
+            <cells>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Constraints" id="one-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="one-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="one-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="one-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                    </view>
+                  </subviews>
+                </view>
+                <constraints>
+                  <constraint firstItem="one-lb-one" firstAttribute="top" secondItem="one-ce-lll" secondAttribute="top" constant="8" id="one-co-001"/>
+                  <constraint firstItem="one-lb-one" firstAttribute="leading" secondItem="one-ce-lll" secondAttribute="leading" constant="8" id="one-co-002"/>
+                  <constraint firstItem="one-vw-two" firstAttribute="leading" secondItem="one-ce-lll" secondAttribute="leading" constant="8" id="one-co-003"/>
+                  <constraint firstItem="one-vw-two" firstAttribute="top" secondItem="one-lb-one" secondAttribute="bottom" constant="11" id="one-co-004"/>
+                  <constraint firstAttribute="bottom" secondItem="one-vw-two" secondAttribute="bottom" constant="20" id="one-co-005"/>
+                  <constraint firstAttribute="trailing" secondItem="one-vw-two" secondAttribute="trailing" constant="8" id="one-co-006"/>
+                </constraints>
+                <variation key="default">
+                  <mask key="constraints">
+                    <exclude reference="one-co-001"/>
+                  </mask>
+                </variation>
+                <variation key="heightClass=compact">
+                  <mask key="constraints">
+                    <exclude reference="one-co-002"/>
+                    <include reference="one-co-001"/>
+                  </mask>
+                </variation>
+                <variation key="widthClass=regular">
+                  <mask key="constraints">
+                    <exclude reference="one-co-003"/>
+                  </mask>
+                </variation>
+              </collectionViewCell>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Views" id="two-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="two-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="two-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="two-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                      <subviews>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="two-lb-thr" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="two-lb-thr">
+                          <rect key="frame" x="8" y="4" width="42" height="21"/>
+                          <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                          <nil key="highlightedColor"/>
+                        </label>
+                      </subviews>
+                      <constraints>
+                        <constraint firstItem="two-lb-thr" firstAttribute="top" secondItem="two-vw-two" secondAttribute="top" constant="4" id="two-co-010"/>
+                      </constraints>
+                    </view>
+                  </subviews>
+                </view>
+                <constraints>
+                  <constraint firstItem="two-lb-one" firstAttribute="top" secondItem="two-ce-lll" secondAttribute="top" constant="8" id="two-co-001"/>
+                  <constraint firstItem="two-lb-one" firstAttribute="leading" secondItem="two-ce-lll" secondAttribute="leading" constant="8" id="two-co-002"/>
+                  <constraint firstItem="two-vw-two" firstAttribute="leading" secondItem="two-ce-lll" secondAttribute="leading" constant="8" id="two-co-003"/>
+                  <constraint firstItem="two-vw-two" firstAttribute="top" secondItem="two-lb-one" secondAttribute="bottom" constant="11" id="two-co-004"/>
+                  <constraint firstAttribute="bottom" secondItem="two-vw-two" secondAttribute="bottom" constant="20" id="two-co-005"/>
+                </constraints>
+                <variation key="default">
+                  <mask key="subviews">
+                    <exclude reference="two-vw-two"/>
+                  </mask>
+                  <mask key="constraints">
+                    <exclude reference="two-co-003"/>
+                    <exclude reference="two-co-004"/>
+                    <exclude reference="two-co-005"/>
+                  </mask>
+                </variation>
+                <variation key="widthClass=regular">
+                  <mask key="subviews">
+                    <include reference="two-vw-two"/>
+                  </mask>
+                  <mask key="constraints">
+                    <include reference="two-co-003"/>
+                    <include reference="two-co-004"/>
+                    <include reference="two-co-005"/>
+                  </mask>
+                </variation>
+                <variation key="heightClass=compact">
+                  <mask key="subviews">
+                    <exclude reference="two-lb-one"/>
+                  </mask>
+                </variation>
+              </collectionViewCell>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Settings" id="thr-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="thr-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="thr-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                      <variation key="heightClass=compact">
+                        <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                      </variation>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="thr-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                    </view>
+                  </subviews>
+                </view>
+                <constraints>
+                  <constraint firstItem="thr-lb-one" firstAttribute="top" secondItem="thr-ce-lll" secondAttribute="top" constant="8" id="thr-co-001">
+                    <variation key="heightClass=compact" constant="2"/>
+                  </constraint>
+                  <constraint firstItem="thr-vw-two" firstAttribute="leading" secondItem="thr-ce-lll" secondAttribute="leading" constant="8" id="thr-co-002"/>
+                </constraints>
+                <variation key="heightClass=compact">
+                  <color key="backgroundColor" systemColor="systemYellowColor"/>
+                  <mask key="constraints">
+                    <exclude reference="thr-co-002"/>
+                  </mask>
+                </variation>
+                <variation key="widthClass=regular">
+                  <color key="tintColor" systemColor="systemRedColor"/>
+                </variation>
+              </collectionViewCell>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Frames" id="fou-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="fou-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="fou-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="fou-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                    </view>
+                  </subviews>
+                </view>
+                <variation key="default">
+                  <mask key="subviews">
+                    <exclude reference="fou-vw-two"/>
+                  </mask>
+                </variation>
+                <variation key="widthClass=regular">
+                  <mask key="subviews">
+                    <include reference="fou-vw-two"/>
+                  </mask>
+                </variation>
+              </collectionViewCell>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Nested" id="fiv-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="fiv-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="fiv-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                      <variation key="heightClass=compact">
+                        <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                      </variation>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="fiv-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                      <subviews>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="fiv-lb-thr" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="fiv-lb-thr">
+                          <rect key="frame" x="8" y="4" width="42" height="21"/>
+                          <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                          <nil key="highlightedColor"/>
+                          <variation key="heightClass=compact">
+                            <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                          </variation>
+                        </label>
+                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="fiv-vw-thr">
+                          <rect key="frame" x="8" y="8" width="84" height="40"/>
+                          <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="fiv-lb-fou" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="fiv-lb-fou">
+                              <rect key="frame" x="8" y="2" width="42" height="21"/>
+                              <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                              <nil key="highlightedColor"/>
+                              <variation key="heightClass=compact">
+                                <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                              </variation>
+                            </label>
+                          </subviews>
+                          <constraints>
+                            <constraint firstItem="fiv-lb-fou" firstAttribute="top" secondItem="fiv-vw-thr" secondAttribute="top" constant="3" id="fiv-co-030">
+                              <variation key="heightClass=compact" constant="9"/>
+                            </constraint>
+                          </constraints>
+                        </view>
+                      </subviews>
+                      <constraints>
+                        <constraint firstItem="fiv-lb-thr" firstAttribute="top" secondItem="fiv-vw-two" secondAttribute="top" constant="4" id="fiv-co-010">
+                          <variation key="heightClass=compact" constant="1"/>
+                        </constraint>
+                        <constraint firstItem="fiv-lb-fou" firstAttribute="leading" secondItem="fiv-vw-two" secondAttribute="leading" constant="5" id="fiv-co-011">
+                          <variation key="heightClass=compact" constant="2"/>
+                        </constraint>
+                      </constraints>
+                    </view>
+                  </subviews>
+                </view>
+                <constraints>
+                  <constraint firstItem="fiv-lb-one" firstAttribute="top" secondItem="fiv-ce-lll" secondAttribute="top" constant="8" id="fiv-co-001">
+                    <variation key="heightClass=compact" constant="2"/>
+                  </constraint>
+                  <constraint firstItem="fiv-vw-two" firstAttribute="leading" secondItem="fiv-ce-lll" secondAttribute="leading" constant="8" id="fiv-co-002">
+                    <variation key="heightClass=compact" constant="3"/>
+                  </constraint>
+                  <constraint firstItem="fiv-lb-thr" firstAttribute="leading" secondItem="fiv-ce-lll" secondAttribute="leading" constant="12" id="fiv-co-003">
+                    <variation key="heightClass=compact" constant="4"/>
+                  </constraint>
+                  <constraint firstItem="fiv-lb-one" firstAttribute="leading" secondItem="fiv-lb-fou" secondAttribute="leading" constant="6" id="fiv-co-004">
+                    <variation key="heightClass=compact" constant="5"/>
+                  </constraint>
+                  <constraint firstItem="fiv-vw-two" firstAttribute="top" secondItem="fiv-lb-one" secondAttribute="bottom" constant="11" id="fiv-co-005"/>
+                </constraints>
+                <variation key="heightClass=compact">
+                  <mask key="constraints">
+                    <exclude reference="fiv-co-005"/>
+                  </mask>
+                </variation>
+              </collectionViewCell>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Left" id="six-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="six-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="six-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                      <variation key="heightClass=compact">
+                        <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                      </variation>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="six-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                      <subviews>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="six-lb-thr" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="six-lb-thr">
+                          <rect key="frame" x="8" y="4" width="42" height="21"/>
+                          <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                          <nil key="highlightedColor"/>
+                          <variation key="heightClass=compact">
+                            <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                          </variation>
+                        </label>
+                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="six-vw-thr">
+                          <rect key="frame" x="8" y="8" width="84" height="40"/>
+                          <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="six-lb-fou" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="six-lb-fou">
+                              <rect key="frame" x="8" y="2" width="42" height="21"/>
+                              <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                              <nil key="highlightedColor"/>
+                              <variation key="heightClass=compact">
+                                <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                              </variation>
+                            </label>
+                          </subviews>
+                          <constraints>
+                            <constraint firstItem="six-lb-fou" firstAttribute="top" secondItem="six-vw-thr" secondAttribute="top" constant="3" id="six-co-030">
+                              <variation key="heightClass=compact" constant="9"/>
+                            </constraint>
+                          </constraints>
+                        </view>
+                      </subviews>
+                      <constraints>
+                        <constraint firstItem="six-lb-thr" firstAttribute="top" secondItem="six-vw-two" secondAttribute="top" constant="4" id="six-co-010">
+                          <variation key="heightClass=compact" constant="1"/>
+                        </constraint>
+                        <constraint firstItem="six-lb-fou" firstAttribute="leading" secondItem="six-vw-two" secondAttribute="leading" constant="5" id="six-co-011">
+                          <variation key="heightClass=compact" constant="2"/>
+                        </constraint>
+                      </constraints>
+                    </view>
+                  </subviews>
+                </view>
+                <constraints>
+                  <constraint firstItem="six-lb-one" firstAttribute="top" secondItem="six-ce-lll" secondAttribute="top" constant="8" id="six-co-001">
+                    <variation key="heightClass=compact" constant="2"/>
+                  </constraint>
+                  <constraint firstItem="six-vw-two" firstAttribute="leading" secondItem="six-ce-lll" secondAttribute="leading" constant="8" id="six-co-002">
+                    <variation key="heightClass=compact" constant="3"/>
+                  </constraint>
+                  <constraint firstItem="six-lb-thr" firstAttribute="leading" secondItem="six-ce-lll" secondAttribute="leading" constant="12" id="six-co-003">
+                    <variation key="heightClass=compact" constant="4"/>
+                  </constraint>
+                  <constraint firstItem="six-lb-one" firstAttribute="leading" secondItem="six-lb-fou" secondAttribute="leading" constant="6" id="six-co-004">
+                    <variation key="heightClass=compact" constant="5"/>
+                  </constraint>
+                  <constraint firstItem="six-vw-two" firstAttribute="top" secondItem="six-lb-one" secondAttribute="bottom" constant="11" id="six-co-005"/>
+                </constraints>
+                <variation key="default">
+                  <mask key="subviews">
+                    <exclude reference="six-lb-one"/>
+                  </mask>
+                </variation>
+                <variation key="widthClass=regular">
+                  <mask key="subviews">
+                    <include reference="six-lb-one"/>
+                  </mask>
+                  <color key="backgroundColor" systemColor="systemYellowColor"/>
+                </variation>
+              </collectionViewCell>
+              <collectionViewCell opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" reuseIdentifier="Mode" id="eig-ce-lll">
+                <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <view key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center">
+                  <rect key="frame" x="0.0" y="0.0" width="100" height="100"/>
+                  <autoresizingMask key="autoresizingMask"/>
+                  <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="eig-lb-one" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="eig-lb-one">
+                      <rect key="frame" x="8" y="8" width="42" height="21"/>
+                      <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                      <nil key="highlightedColor"/>
+                      <variation key="heightClass=compact">
+                        <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                      </variation>
+                    </label>
+                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="eig-vw-two">
+                      <rect key="frame" x="8" y="40" width="84" height="40"/>
+                      <subviews>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="eig-lb-thr" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="eig-lb-thr">
+                          <rect key="frame" x="8" y="4" width="42" height="21"/>
+                          <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                          <nil key="highlightedColor"/>
+                          <variation key="heightClass=compact">
+                            <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                          </variation>
+                        </label>
+                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="eig-vw-thr">
+                          <rect key="frame" x="8" y="8" width="84" height="40"/>
+                          <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="eig-lb-fou" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="eig-lb-fou">
+                              <rect key="frame" x="8" y="2" width="42" height="21"/>
+                              <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                              <nil key="highlightedColor"/>
+                              <variation key="heightClass=compact">
+                                <fontDescription key="fontDescription" type="system" pointSize="12"/>
+                              </variation>
+                            </label>
+                          </subviews>
+                          <constraints>
+                            <constraint firstItem="eig-lb-fou" firstAttribute="top" secondItem="eig-vw-thr" secondAttribute="top" constant="3" id="eig-co-030">
+                              <variation key="heightClass=compact" constant="9"/>
+                            </constraint>
+                          </constraints>
+                        </view>
+                      </subviews>
+                      <constraints>
+                        <constraint firstItem="eig-lb-thr" firstAttribute="top" secondItem="eig-vw-two" secondAttribute="top" constant="4" id="eig-co-010">
+                          <variation key="heightClass=compact" constant="1"/>
+                        </constraint>
+                        <constraint firstItem="eig-lb-fou" firstAttribute="leading" secondItem="eig-vw-two" secondAttribute="leading" constant="5" id="eig-co-011">
+                          <variation key="heightClass=compact" constant="2"/>
+                        </constraint>
+                      </constraints>
+                    </view>
+                  </subviews>
+                </view>
+                <constraints>
+                  <constraint firstItem="eig-lb-one" firstAttribute="top" secondItem="eig-ce-lll" secondAttribute="top" constant="8" id="eig-co-001">
+                    <variation key="heightClass=compact" constant="2"/>
+                  </constraint>
+                  <constraint firstItem="eig-vw-two" firstAttribute="leading" secondItem="eig-ce-lll" secondAttribute="leading" constant="8" id="eig-co-002">
+                    <variation key="heightClass=compact" constant="3"/>
+                  </constraint>
+                  <constraint firstItem="eig-lb-thr" firstAttribute="leading" secondItem="eig-ce-lll" secondAttribute="leading" constant="12" id="eig-co-003">
+                    <variation key="heightClass=compact" constant="4"/>
+                  </constraint>
+                  <constraint firstItem="eig-lb-one" firstAttribute="leading" secondItem="eig-lb-fou" secondAttribute="leading" constant="6" id="eig-co-004">
+                    <variation key="heightClass=compact" constant="5"/>
+                  </constraint>
+                  <constraint firstItem="eig-vw-two" firstAttribute="top" secondItem="eig-lb-one" secondAttribute="bottom" constant="11" id="eig-co-005"/>
+                </constraints>
+                <variation key="heightClass=compact">
+                  <mask key="constraints">
+                    <exclude reference="eig-co-003"/>
+                    <exclude reference="eig-co-004"/>
+                  </mask>
+                </variation>
+                <variation key="heightClass=regular-widthClass=regular">
+                  <mask key="subviews">
+                    <exclude reference="eig-vw-two"/>
+                  </mask>
+                  <mask key="constraints">
+                    <exclude reference="eig-co-001"/>
+                  </mask>
+                </variation>
+              </collectionViewCell>
+            </cells>
+            <connections>
+              <outlet property="dataSource" destination="var-vc-one" id="var-ds-one"/>
+              <outlet property="delegate" destination="var-vc-one" id="var-de-one"/>
+            </connections>
+          </collectionView>
+        </collectionViewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="var-fr-one" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+      <point key="canvasLocation" x="0" y="0"/>
+    </scene>
+  </scenes>
+</document>

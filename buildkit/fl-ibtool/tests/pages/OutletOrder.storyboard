@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" initialViewController="ctl-00-aaa">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="sce-00-aaa">
+            <objects>
+                <viewController id="ctl-00-aaa" customClass="CollectionsController" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="top-00-aaa">
+                        <rect key="frame" x="0" y="0" width="100" height="100"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" id="v01-00-aaa">
+                                <rect key="frame" x="0" y="1" width="10" height="10"/>
+                            </view>
+                            <label contentMode="scaleToFill" id="v02-00-aaa">
+                                <rect key="frame" x="0" y="2" width="10" height="10"/>
+                            </label>
+                            <button contentMode="scaleToFill" id="v03-00-aaa">
+                                <rect key="frame" x="0" y="3" width="10" height="10"/>
+                            </button>
+                        </subviews>
+                    </view>
+                    <connections>
+                        <outletCollection property="titles" destination="v02-00-aaa" collectionClass="NSMutableArray" id="c01-00-aaa"/>
+                        <outletCollection property="panels" destination="v01-00-aaa" collectionClass="NSMutableArray" id="c02-00-aaa"/>
+                        <outletCollection property="titles" destination="v03-00-aaa" collectionClass="NSMutableArray" id="c03-00-aaa"/>
+                        <outletCollection property="all" destination="v01-00-aaa" collectionClass="NSMutableArray" id="c04-00-aaa"/>
+                        <outletCollection property="all" destination="v02-00-aaa" collectionClass="NSMutableArray" id="c05-00-aaa"/>
+                        <outletCollection property="all" destination="v03-00-aaa" collectionClass="NSMutableArray" id="c06-00-aaa"/>
+                        <outlet property="other" destination="v01-00-aaa" id="c07-00-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fst-00-aaa" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="sce-00-bbb">
+            <objects>
+                <viewController id="ctl-00-bbb" storyboardIdentifier="view" customClass="CollectionsController" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="top-00-bbb">
+                        <rect key="frame" x="0" y="0" width="100" height="100"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" id="v01-00-bbb">
+                                <rect key="frame" x="0" y="1" width="10" height="10"/>
+                                <connections>
+                                    <outletCollection property="zeroth" destination="ctl-00-bbb" collectionClass="NSMutableArray" id="c08-00-bbb"/>
+                                    <outletCollection property="second" destination="v03-00-bbb" collectionClass="NSMutableArray" id="c09-00-bbb"/>
+                                    <outletCollection property="first" destination="ctl-00-bbb" collectionClass="NSMutableArray" id="c10-00-bbb"/>
+                                    <outletCollection property="second" destination="ctl-00-bbb" collectionClass="NSMutableArray" id="c11-00-bbb"/>
+                                    <outletCollection property="first" destination="v02-00-bbb" collectionClass="NSMutableArray" id="c12-00-bbb"/>
+                                    <outletCollection property="fourth" destination="ctl-00-bbb" collectionClass="NSMutableArray" id="c13-00-bbb"/>
+                                </connections>
+                            </view>
+                            <label contentMode="scaleToFill" id="v02-00-bbb">
+                                <rect key="frame" x="0" y="2" width="10" height="10"/>
+                            </label>
+                            <button contentMode="scaleToFill" id="v03-00-bbb">
+                                <rect key="frame" x="0" y="3" width="10" height="10"/>
+                            </button>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fst-00-bbb" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="n0x-00-z14">
+            <objects>
+                <viewController storyboardIdentifier="S" id="vcc-00-aaa" customClass="Main" customModule="App" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="vww-00-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <subviews>
+                            <tableView clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="44" sectionHeaderHeight="28" sectionFooterHeight="28" id="t0x-00-z13">
+                                <rect key="frame" x="0" y="0" width="320" height="110"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <prototypes>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="o" id="r0x-00-z11">
+                                        <rect key="frame" x="0" y="28" width="320" height="120"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="r0x-00-z11" id="w0x-00-z12">
+                                            <rect key="frame" x="0" y="0" width="320" height="120"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="q" textAlignment="natural" lineBreakMode="tailTruncation" id="out-er-lab">
+                                                    <rect key="frame" x="5" y="5" width="80" height="20"/>
+                                                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                </label>
+                                                <tableView clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="44" sectionHeaderHeight="28" sectionFooterHeight="28" id="inn-er-tab">
+                                                    <rect key="frame" x="0" y="0" width="320" height="110"/>
+                                                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                    <prototypes>
+                                                        <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="in" id="r0x-00-z07">
+                                                            <rect key="frame" x="0" y="28" width="320" height="120"/>
+                                                            <autoresizingMask key="autoresizingMask"/>
+                                                            <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="r0x-00-z07" id="w0x-00-z08">
+                                                                <rect key="frame" x="0" y="0" width="320" height="120"/>
+                                                                <autoresizingMask key="autoresizingMask"/>
+                                                                <subviews>
+                                                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="x" textAlignment="natural" lineBreakMode="tailTruncation" id="lb1-00-aaa">
+                                                                        <rect key="frame" x="5" y="5" width="80" height="20"/>
+                                                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                                    </label>
+                                                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="y" textAlignment="natural" lineBreakMode="tailTruncation" id="lb2-00-aaa">
+                                                                        <rect key="frame" x="5" y="5" width="80" height="20"/>
+                                                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                                    </label>
+                                                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="z" textAlignment="natural" lineBreakMode="tailTruncation" id="l0x-00-z01">
+                                                                        <rect key="frame" x="5" y="5" width="80" height="20"/>
+                                                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                                                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                                    </label>
+                                                                </subviews>
+                                                            </tableViewCellContentView>
+                                                            <connections>
+                                                                <outletCollection property="labels" destination="lb1-00-aaa" id="c0x-00-z02"/>
+                                                                <outletCollection property="labels" destination="lb2-00-aaa" id="c0x-00-z03"/>
+                                                                <outletCollection property="labels" destination="vcc-00-aaa" id="c0x-00-z04"/>
+                                                                <outletCollection property="others" destination="vww-00-aaa" id="c0x-00-z05"/>
+                                                                <outletCollection property="others" destination="out-er-lab" id="c0x-00-z06"/>
+                                                            </connections>
+                                                        </tableViewCell>
+                                                    </prototypes>
+                                                </tableView>
+                                            </subviews>
+                                        </tableViewCellContentView>
+                                        <connections>
+                                            <outletCollection property="zz" destination="vcc-00-aaa" id="c0x-00-z09"/>
+                                            <outletCollection property="zz" destination="inn-er-tab" id="c0x-00-z10"/>
+                                        </connections>
+                                    </tableViewCell>
+                                </prototypes>
+                            </tableView>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="p0x-00-z15" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="s90-00-aaa">
+            <objects>
+                <tabBarController storyboardIdentifier="tabs" id="vc9-00-aaa" customClass="Tab" sceneMemberID="viewController">
+                    <tabBar key="tabBar" contentMode="scaleToFill" id="tb9-00-aaa">
+                        <rect key="frame" x="0" y="0" width="100" height="49"/>
+                    </tabBar>
+                    <connections>
+                        <segue destination="vc1-00-aaa" kind="relationship" relationship="viewControllers" id="q90-00-aaa"/>
+                        <segue destination="vc2-00-aaa" kind="relationship" relationship="viewControllers" id="q91-00-aaa"/>
+                    </connections>
+                </tabBarController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="f90-00-aaa" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="s10-00-aaa">
+            <objects>
+                <viewController id="vc1-00-aaa" customClass="C1" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="w10-00-aaa">
+                        <rect key="frame" x="0" y="0" width="100" height="100"/>
+                    </view>
+                    <navigationItem key="navigationItem" id="n10-00-aaa">
+                        <rightBarButtonItems>
+                            <barButtonItem title="first" id="b10-00-aaa"/>
+                            <barButtonItem title="same" id="b11-00-aaa"/>
+                            <barButtonItem title="third" id="b12-00-aaa"/>
+                        </rightBarButtonItems>
+                    </navigationItem>
+                    <connections>
+                        <outlet property="first" destination="b10-00-aaa" id="o10-00-aaa"/>
+                        <outlet property="same" destination="b11-00-aaa" id="o11-00-aaa"/>
+                        <outlet property="third" destination="b12-00-aaa" id="o12-00-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="f10-00-aaa" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="s20-00-aaa">
+            <objects>
+                <viewController id="vc2-00-aaa" customClass="C2" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="w20-00-aaa">
+                        <rect key="frame" x="0" y="0" width="100" height="100"/>
+                    </view>
+                    <navigationItem key="navigationItem" id="n20-00-aaa">
+                        <rightBarButtonItems>
+                            <barButtonItem title="fourth" id="b20-00-aaa"/>
+                            <barButtonItem title="same" id="b21-00-aaa"/>
+                            <barButtonItem title="second" id="b22-00-aaa"/>
+                        </rightBarButtonItems>
+                    </navigationItem>
+                    <connections>
+                        <outlet property="fourth" destination="b20-00-aaa" id="o20-00-aaa"/>
+                        <outlet property="same" destination="b21-00-aaa" id="o21-00-aaa"/>
+                        <outlet property="second" destination="b22-00-aaa" id="o22-00-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="f20-00-aaa" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

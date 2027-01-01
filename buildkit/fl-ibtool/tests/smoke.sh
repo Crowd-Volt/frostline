@@ -284,3 +284,5 @@ for text in 'UIBackgroundConfiguration: .*cornerRadius=3.000, .*hasCustomized-co
 done
 "${ib[@]}" --compile "$out/PlainCell.nib" "$files/PlainCell.xib" >&2 || fail "PlainCell.xib does not compile (patch 0035)"
 said=$(python3 -I "$here/nib.py" "$out/PlainCell.nib"); grep -q 'UITableViewCell: .*UISelectionStyle=1' <<< "$said" || fail "a cell that names no selection style is not blue when it is chosen, as it is in Xcode's page (patch 0035)"
+# Many rare settings at once: every value beside the one that Xcode wrote, and what still differs is counted in pages/gaps.tsv.
+python3 "$here/pages.py" "$bin" >&2 || fail "the pages in tests/pages do not come out as pages/gaps.tsv says"

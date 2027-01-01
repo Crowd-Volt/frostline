@@ -1,0 +1,59 @@
+== made 17.0 - -
+== file SymbolFonts.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIImageView(UIBounds=(0 0 50 49) UICenter=(35 84.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=
+&5=UIImageNibPlaceholder(UIImageWidth=0f UIImageHeight=0f UIResourceName=&6=@"star.fill" UISystemSymbolResourceName=&6 UISymbolImageConfiguration=nil UIResourceCatalogName=nil) UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=17f UISymbolWeight=6)) =
+&7=UIImageView(UIBounds=(0 0 50 49) UICenter=(95 84.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=18f UISymbolWeight=4)) =
+&8=UIImageView(UIBounds=(0 0 50 49) UICenter=(155 84.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=19f UISymbolWeight=7)) =
+&9=UIImageView(UIBounds=(0 0 50 49) UICenter=(215 84.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=2e+01f UISymbolWeight=4)) =
+&10=UIImageView(UIBounds=(0 0 50 49) UICenter=(275 84.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=21f UISymbolWeight=4)) =
+&11=UIImageView(UIBounds=(0 0 50 49) UICenter=(335 84.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=22f UISymbolWeight=4)) =
+&12=UIImageView(UIBounds=(0 0 50 49) UICenter=(35 144.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UISymbolScale=3 UIPointSize=23f UISymbolWeight=7)) =
+&13=UIImageView(UIBounds=(0 0 50 49) UICenter=(95 144.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=24f UISymbolWeight=2)) =
+&14=UIImageView(UIBounds=(0 0 50 49) UICenter=(155 144.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UISymbolScale=1)) =
+&15=UIImageView(UIBounds=(0 0 50 49) UICenter=(215 144.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=12f UISymbolWeight=9)) =
+&16=UIImageView(UIBounds=(0 0 50 49) UICenter=(275 144.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=25f UISymbolWeight=4)) =
+&17=UIImageView(UIBounds=(0 0 50 49) UICenter=(335 144.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=13.5f UISymbolWeight=1)) =
+&18=UIImageView(UIBounds=(0 0 50 49) UICenter=(35 204.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=26f UISymbolWeight=2)) =
+&19=UIImageView(UIBounds=(0 0 50 49) UICenter=(95 204.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=27f UISymbolWeight=5)) =
+&20=UIImageView(UIBounds=(0 0 50 49) UICenter=(155 204.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=28f UISymbolWeight=8)) =
+&21=UIImageView(UIBounds=(0 0 50 49) UICenter=(215 204.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=29f UISymbolWeight=7)) =
+&22=UIImageView(UIBounds=(0 0 50 49) UICenter=(275 204.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=3e+01f UISymbolWeight=4)) =
+&23=UIImageView(UIBounds=(0 0 50 49) UICenter=(335 204.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=31f UISymbolWeight=4)) =
+&24=UIImageView(UIBounds=(0 0 50 49) UICenter=(35 264.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=12f UISymbolWeight=6)) =
+&25=UIImageView(UIBounds=(0 0 50 49) UICenter=(95 264.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UISymbolWeight=4)) =
+&26=UIImageView(UIBounds=(0 0 50 49) UICenter=(155 264.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=32f UISymbolWeight=4)) =
+&27=UIImageView(UIBounds=(0 0 50 49) UICenter=(215 264.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=33f UISymbolWeight=8)) =
+&28=UIImageView(UIBounds=(0 0 50 49) UICenter=(35 324.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UISymbolWeight=4)) =
+&29=UIImageView(UIBounds=(0 0 50 49) UICenter=(95 324.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UISymbolWeight=4)) =
+&30=UIImageView(UIBounds=(0 0 50 49) UICenter=(155 324.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=12f UISymbolWeight=7)) =
+&31=UIImageView(UIBounds=(0 0 50 49) UICenter=(215 324.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=1 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIImage=&5 UIPreferredSymbolConfiguration=
+UIImageSymbolConfiguration(UIPointSize=12f UISymbolWeight=7))) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &7 &8 &9 &10 &11 &12 &13 &14 &15 &16 &17 &18 &19 &20 &21 &22 &23 &24 &25 &26 &27 &28 &29 &30 &31] UINibConnectionsKey=&32=[] UINibVisibleWindowsKey=&32 UINibAccessibilityConfigurationsKey=&32 UINibTraitStorageListsKey=&32 UINibKeyValuePairsKey=&32 IBUINibLNEVersionKey=1)

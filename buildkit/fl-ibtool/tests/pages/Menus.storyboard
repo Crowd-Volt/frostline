@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="C">
+  <scenes>
+    <scene sceneID="SC">
+      <objects>
+        <viewController id="C" sceneMemberID="viewController">
+          <view key="view" contentMode="scaleToFill" id="VC">
+            <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+              <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" showsMenuAsPrimaryAction="YES" id="B-1">
+                <rect key="frame" x="0" y="100" width="200" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <state key="normal" title="Actions"/>
+                <menu key="menu" title="Document" identifier="M-1" id="M-1">
+                  <children>
+                    <command title="Copy" propertyListString="copy" discoverabilityTitle="Copies the text" id="copy">
+                      <connections>
+                        <action selector="copyText:" destination="FRC" id="copy-a"/>
+                      </connections>
+                    </command>
+                    <command title="Share" propertyListString="share" id="share">
+                      <connections>
+                        <action selector="share:" destination="C" id="share-a"/>
+                      </connections>
+                    </command>
+                    <menu title="Size" identifier="M-2" id="M-2">
+                      <menuOptions key="menuOptions" singleSelection="YES"/>
+                      <children>
+                        <command title="Small" propertyListString="small" menuElementState="on" id="small"/>
+                        <command title="Large" propertyListString="large" menuElementState="mixed" id="large"/>
+                      </children>
+                    </menu>
+                    <menu identifier="M-3" id="M-3">
+                      <menuOptions key="menuOptions" displayInline="YES" destructive="YES"/>
+                      <children>
+                        <command title="Delete" propertyListString="delete" id="delete">
+                          <menuElementAttributes key="attributes" destructive="YES"/>
+                          <connections>
+                            <action selector="erase:" destination="VC" id="delete-a"/>
+                          </connections>
+                        </command>
+                        <command title="Locked" propertyListString="locked" id="locked">
+                          <menuElementAttributes key="attributes" disabled="YES"/>
+                        </command>
+                        <command title="Secret" propertyListString="secret" id="secret">
+                          <menuElementAttributes key="attributes" hidden="YES"/>
+                        </command>
+                      </children>
+                    </menu>
+                  </children>
+                </menu>
+              </button>
+              <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" showsMenuAsPrimaryAction="YES" changesSelectionAsPrimaryAction="YES" id="B-2">
+                <rect key="frame" x="0" y="160" width="200" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <state key="normal" title="Sort"/>
+                <menu key="menu" identifier="M-4" id="M-4">
+                  <children>
+                    <command title="Name" propertyListString="name" menuElementState="on" id="name"/>
+                    <command title="Date" propertyListString="date" id="date"/>
+                  </children>
+                </menu>
+              </button>
+              <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="B-3">
+                <rect key="frame" x="0" y="220" width="200" height="30"/>
+                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                <state key="normal" title="Hold"/>
+                <menu key="menu" title="Nothing yet" identifier="M-5" id="M-5">
+                  <children/>
+                </menu>
+              </button>
+            </subviews>
+          </view>
+          <connections>
+            <outlet property="menu" destination="M-1" id="o-1"/>
+            <outlet property="command" destination="share" id="o-2"/>
+          </connections>
+        </viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="FRC" userLabel="First Responder" sceneMemberID="firstResponder"/>
+      </objects>
+    </scene>
+  </scenes>
+</document>

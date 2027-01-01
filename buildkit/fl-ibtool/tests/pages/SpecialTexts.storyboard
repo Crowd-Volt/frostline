@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23504" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23506"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="txt-sc-ene">
+            <objects>
+                <viewController storyboardIdentifier="SpecialTexts" id="txt-vc-one" sceneMemberID="viewController">
+                    <string key="title">Texts </string>
+                    <view key="view" contentMode="scaleToFill" id="txt-vi-ew1"><rect key="frame" x="0.0" y="0.0" width="393" height="852"/><autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb1-la-bel"><rect key="frame" x="20" y="105" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><string key="text">   </string><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="   " textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb2-la-bel"><rect key="frame" x="20" y="150" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb3-la-bel"><rect key="frame" x="20" y="195" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><string key="text">&#10;</string><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="one&#13;two&#13;&#10;three" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb4-la-bel"><rect key="frame" x="20" y="240" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb5-la-bel"><rect key="frame" x="20" y="285" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><string key="text">one&#13;two </string><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="one
+two	three" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb6-la-bel"><rect key="frame" x="20" y="330" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb7-la-bel"><rect key="frame" x="20" y="375" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><string key="text">one
+two	three</string><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb8-la-bel"><rect key="frame" x="20" y="420" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><string key="text"><![CDATA[one & <two>]]> three</string><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lb9-la-bel"><rect key="frame" x="20" y="465" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><string key="text" base64-UTF8="YES">ICBvbmUNdHdvIA</string><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="&#65279;one" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="0" id="lba-la-bel"><rect key="frame" x="20" y="510" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><fontDescription key="fontDescription" type="system" pointSize="17"/></label>
+                            <view contentMode="scaleToFill" id="acc-vi-ews"><rect key="frame" x="20" y="700" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><accessibility key="accessibilityConfiguration" label="one&#13;two"><string key="hint">  </string></accessibility><userDefinedRuntimeAttributes><userDefinedRuntimeAttribute type="string" keyPath="accessibilityValue"><mutableString key="value">one
+two</mutableString></userDefinedRuntimeAttribute><userDefinedRuntimeAttribute type="string" keyPath="accessibilityIdentifier"><mutableString key="value" base64-UTF8="YES">b25lAXR3bw</mutableString></userDefinedRuntimeAttribute></userDefinedRuntimeAttributes></view>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="txt-fr-one" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <scene sceneID="ttl-sc-ene">
+            <objects>
+                <viewController storyboardIdentifier="SpecialTitles" id="ttl-vc-one" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="ttl-vi-ew1"><rect key="frame" x="0.0" y="0.0" width="393" height="852"/><autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <navigationBar contentMode="scaleToFill" id="bar-na-vig"><rect key="frame" x="20" y="60" width="350" height="44"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><items><navigationItem title="  " id="bar-it-em1"/></items></navigationBar>
+                            <searchBar contentMode="redraw" text="" showsScopeBar="YES" id="sea-rc-bar"><rect key="frame" x="0.0" y="120" width="393" height="100"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/><textInputTraits key="textInputTraits"/>
+                                <scopeButtonTitles>
+                                    <string base64-UTF8="YES">QWxsIA</string>
+                                    <string> </string>
+                                    <mutableString>New</mutableString>
+                                </scopeButtonTitles>
+                            </searchBar>
+                        </subviews>
+                    </view>
+                    <navigationItem key="navigationItem" title=" Title&#160;" id="nav-it-em1"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="ttl-fr-one" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

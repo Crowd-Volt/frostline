@@ -1,0 +1,605 @@
+== made 17.0 - -
+== file Curl.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIStoryboardIdentifier=@"Curl" UITransitionStyle=0 UINavigationOrientation=0 UISpineLocation=2 UIDoubleSided=T UIPageSpacing=0 UIClassName=&5=@"UIPageViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Dates.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIStoryboardViewControllerPlaceholder(UIStoryboardIdentifier=@"Dates")] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file Double.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIClassSwapper(UIStoryboardIdentifier=@"Double" UIChildViewControllerSelectors=[@"make:" @"makeRoot:"] UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&8=UIClassSwapper(UITitle=&9=@"Master" UINavigationItem=
+&10=UINavigationItem(UITitle=&9 UIAttributedTitle=NSAttributedString(NSString=&9 NSAttributes=&11={}) UICenterItemGroups=&12=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&13={} UINibName=@"dma-vc-aaa-view-dma-vw-aaa" UIParentViewController=&7 UIClassName=&14=@"UIViewController" UIOriginalClassName=&14) =
+&15=UIClassSwapper(UITitle=&16=@"Detail" UINavigationItem=
+&17=UINavigationItem(UITitle=&16 UIAttributedTitle=NSAttributedString(NSString=&16 NSAttributes=&11) UICenterItemGroups=&12 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&13 UINibName=@"dde-vc-aaa-view-dde-vw-aaa" UIParentViewController=&7 UIClassName=&14 UIOriginalClassName=&14)) UISplitViewControllerStyle=1 UISplitViewControllerPrimaryEdge=0 UISplitViewControllerPreferredDisplayMode=1 UISplitViewControllerPreferredSplitBehavior=2 UIClassName=&18=@"UISplitViewController" UIOriginalClassName=&18)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &15 &8 &17 &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&19=@"storyboard" UISource=&7 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&19 UISource=&15 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&19 UISource=&8 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&4 UIDestination=&7)] UINibVisibleWindowsKey=&12 UINibAccessibilityConfigurationsKey=&12 UINibTraitStorageListsKey=&12 UINibKeyValuePairsKey=&12 IBUINibLNEVersionKey=1)
+== file Empty.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIStoryboardIdentifier=@"Empty" UINavigationBar=
+&5=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewContentHuggingPriority=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIDelegate=&4 UIBarPosition=2 UIBarTranslucence=1) UIClassName=&6=@"UINavigationController" UIOriginalClassName=&6)] UINibObjectsKey=[&1 &2 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&7=[] UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+== file Frames.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIClassSwapper(UIStoryboardIdentifier=@"Frames" GLKViewControllerPreferredFramesPerSecondCoderKey=30 GLKViewControllerPauseOnWillResignActiveCoderKey=F GLKViewControllerResumeOnDidBecomeActiveCoderKey=T UIClassName=&2=@"GLKViewController" UIOriginalClassName=&2) 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder")] UINibObjectsKey=[&1 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&1 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&3 UIDestination=&1)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Host.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=@"Hosted" UIStoryboardIdentifier=@"Host" UIClassName=@"SampleHost" UIOriginalClassName=@"UIViewController")] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file Images.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIStoryboardIdentifier=@"Images" UINavigationBar=
+&5=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UITintColor=&6=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewContentHuggingPriority=&7=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIDelegate=&4 UIBarPosition=2 UIBarTranslucence=1) UIToolbar=
+&8=UIToolbar(UIBounds=(0 0 393 54) UICenter=(196.5 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=10 UIClearsContextBeforeDrawing=F UITintColor=&6 UIViewContentHuggingPriority=&7 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIItems=&9=[] UIBarPosition=1 UIBarTranslucence=1) UINavigationBarHidden=T UIToolbarShown=T UINavigationControllerCondensesBarsOnSwipe=T UINavigationControllerHidesBarsOnTap=T UIAllowsImageEditing=T UIClassName=&10=@"UIImagePickerController" UIOriginalClassName=&10)] UINibObjectsKey=[&1 &2 &3 &4 &5 &8] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&9 UINibAccessibilityConfigurationsKey=&9 UINibTraitStorageListsKey=&9 UINibKeyValuePairsKey=&9 IBUINibLNEVersionKey=1)
+== file Info.plist
+{
+ "UIStoryboardDesignatedEntryPointIdentifier": "Popovers",
+ "UIStoryboardVersion": 1,
+ "UIViewControllerIdentifiersToExternalStoryboardReferences": {
+  "Dates": {
+   "UIReferencedControllerIdentifier": "Dates",
+   "UIReferencedStoryboardName": "Pickers"
+  },
+  "UIViewController-def-vc-aaa": {
+   "UIReferencedStoryboardName": "Effects"
+  },
+  "UIViewController-ode-vc-aaa": {
+   "UIReferencedControllerIdentifier": "Segments",
+   "UIReferencedStoryboardName": "Pickers"
+  },
+  "UIViewController-tph-vc-aaa": {
+   "UIReferencedControllerIdentifier": "Pickers",
+   "UIReferencedStoryboardName": "Pickers"
+  }
+ },
+ "UIViewControllerIdentifiersToNibNames": {
+  "Curl": "Curl",
+  "Dates": "Dates",
+  "Double": "Double",
+  "Empty": "Empty",
+  "Frames": "Frames",
+  "Host": "Host",
+  "Images": "Images",
+  "Old split": "Old split",
+  "Player": "Player",
+  "Popovers": "Popovers",
+  "Scroll": "Scroll",
+  "Street": "Street",
+  "Tabs": "Tabs",
+  "Triple": "Triple",
+  "UIViewController-def-vc-aaa": "UIViewController-def-vc-aaa",
+  "UIViewController-emb-vc-aaa": "UIViewController-emb-vc-aaa",
+  "UIViewController-tar-vc-aaa": "UIViewController-tar-vc-aaa"
+ }
+}
+== file Old split.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIClassSwapper(UITitle=@"Old" UIStoryboardIdentifier=@"Old split" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&8=UIViewController(UITitle=&9=@"Master" UINavigationItem=
+&10=UINavigationItem(UITitle=&9 UIAttributedTitle=NSAttributedString(NSString=&9 NSAttributes=&11={}) UICenterItemGroups=&12=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"oma-vc-aaa-view-oma-vw-aaa" UIParentViewController=&7) =
+&13=UIStoryboardViewControllerPlaceholder(UIStoryboardIdentifier=@"UIViewController-ode-vc-aaa" UIParentViewController=&7)) UISplitViewControllerPresentsWithGesture=F UISplitViewControllerPrimaryEdge=0 UIClassName=&14=@"UISplitViewController" UIOriginalClassName=&14)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &13 &8 
+UINavigationItem(UITitle=&15=@"Elsewhere" UIAttributedTitle=NSAttributedString(NSString=&15 NSAttributes=&11) UICenterItemGroups=&12 UILargeTitleDisplayMode=0) &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&16=@"storyboard" UISource=&7 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&16 UISource=&8 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&4 UIDestination=&7)] UINibVisibleWindowsKey=&12 UINibAccessibilityConfigurationsKey=&12 UINibTraitStorageListsKey=&12 UINibKeyValuePairsKey=&12 IBUINibLNEVersionKey=1)
+== file Player.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIClassSwapper(UIStoryboardIdentifier=@"Player" AVShowsPlaybackControls=F AVVideoLayerGravity=@"AVLayerVideoGravityResizeAspectFill" UIClassName=&2=@"AVPlayerViewController" UIOriginalClassName=&2) 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder")] UINibObjectsKey=[&1 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&1 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&3 UIDestination=&1)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Popovers.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UINavigationItem=
+&5=UINavigationItem(UITitle=&6=@"Popovers" UIAttributedTitle=NSAttributedString(NSString=&6 NSAttributes={}) UIRightBarButtonItem=
+&7=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=@"Bar") UICenterItemGroups=&8=[] UIRightBarButtonItems=[&7] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4 @"UpstreamPlaceholder-2" 
+&9=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"button" UIDestinationViewControllerIdentifier=&10=@"UIViewController-tar-vc-aaa" UIPermittedArrowDirections=3 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil) @"UpstreamPlaceholder-3" 
+&11=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"view" UIDestinationViewControllerIdentifier=&10 UIAnimates=F UIPermittedArrowDirections=0 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil) @"UpstreamPlaceholder-4" 
+&12=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"both" UIDestinationViewControllerIdentifier=&10 UICustomPrepareForChildViewControllersSegueName=&13=@"make:" UIPermittedArrowDirections=15 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil) @"UpstreamPlaceholder-5" 
+&14=UIStoryboardEmbedSegueTemplate(UIDestinationViewControllerIdentifier=@"UIViewController-emb-vc-aaa" UIPerformOnViewLoad=T UICustomPrepareForChildViewControllersSegueName=&13 UIContainerView=nil)} UINibName=@"pop-vc-aaa-view-pop-vw-aaa" UIStoryboardIdentifier=&6 UIStoryboardSegueTemplates=[&11 &12 
+&15=UIStoryboardShowSegueTemplate(UIIdentifier=@"other" UIDestinationViewControllerIdentifier=@"Dates" UIActionName=&16=@"showViewController:sender:") 
+&17=UIStoryboardShowSegueTemplate(UIIdentifier=@"first" UIDestinationViewControllerIdentifier=@"UIViewController-def-vc-aaa" UIActionName=&16) &9 &14 
+&18=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"bar" UIDestinationViewControllerIdentifier=&10 UIPermittedArrowDirections=12 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil)] UIClassName=&19=@"UIViewController" UIOriginalClassName=&19)] UINibObjectsKey=[&1 &2 &3 &4 &5 &11 &12 &15 &17 &9 &14 &18 &7] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&20=@"anchorBarButtonItem" UISource=&18 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=&20 UISource=&12 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21=@"viewController" UISource=&14 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&18 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&9 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&12 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&11 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&17 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&15 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&7 UIDestination=&18)] UINibVisibleWindowsKey=&8 UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== file Scroll.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UIStoryboardIdentifier=@"Scroll" UIAutoresizesArchivedViewToFullSize=F UITransitionStyle=1 UINavigationOrientation=1 UISpineLocation=0 UIPageSpacing=12 UIClassName=&5=@"UIPageViewController" UIOriginalClassName=&5)] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Street.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIClassSwapper(UIStoryboardIdentifier=@"Street" MKNavigationEnabled=T MKShowsRoadLabels=T MKPointOfInterestFilter=nil UIClassName=&2=@"MKLookAroundViewController" UIOriginalClassName=&2) 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder")] UINibObjectsKey=[&1 &3 &4 &5] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&1 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&3 UIDestination=&1)] UINibVisibleWindowsKey=&6=[] UINibAccessibilityConfigurationsKey=&6 UINibTraitStorageListsKey=&6 UINibKeyValuePairsKey=&6 IBUINibLNEVersionKey=1)
+== file Tabs.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&10=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&11=UIClassSwapper(UIStoryboardIdentifier=@"Tabs" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&12=AVPlayerViewController(UITabBarItem=
+&13=UITabBarItem(UIEnabled=T UITitle=@"Play") UIParentViewController=&11 AVShowsPlaybackControls=T AVVideoLayerGravity=@"AVLayerVideoGravityResizeAspect") =
+&14=UIPageViewController(UITabBarItem=
+&15=UITabBarItem(UIEnabled=T UITitle=@"Pages") UIParentViewController=&11 UITransitionStyle=0 UINavigationOrientation=0 UISpineLocation=1 UIDoubleSided=T UIPageSpacing=0) =
+&16=UIStoryboardViewControllerPlaceholder(UIStoryboardIdentifier=@"UIViewController-tph-vc-aaa" UIParentViewController=&11) =
+&17=UINavigationController(UITabBarItem=
+&18=UITabBarItem(UIEnabled=T UITitle=&19=@"Made") UIParentViewController=&11 UIChildViewControllerSelectors=[@"makeRoot:"] UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&20=UIClassSwapper(UITitle=&19 UINavigationItem=
+&21=UINavigationItem(UITitle=&19 UIAttributedTitle=NSAttributedString(NSString=&19 NSAttributes={}) UICenterItemGroups=&22=[] UILargeTitleDisplayMode=0 UINavigationBar=
+&23=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewContentHuggingPriority=&24=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&21) UIDelegate=&17 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading={} UINibName=@"mad-vc-aaa-view-mad-vw-aaa" UIParentViewController=&17 UIClassName=&25=@"UIViewController" UIOriginalClassName=&25)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&20) UINavigationBar=&23) =
+&26=UIClassSwapper(UITitle=&27=@"Hosted" UITabBarItem=
+&28=UITabBarItem(UIEnabled=T UITitle=&27 UISpringLoaded=T) UIStoryboardIdentifier=@"Host" UIParentViewController=&11 UIClassName=@"SampleHost" UIOriginalClassName=&25)) UITabBar=
+&29=UITabBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=10 UIViewContentHuggingPriority=&24 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDelegate=&11 UIItems=[&13 &15 
+&30=UITabBarItem(UIEnabled=T UITitle=@"Elsewhere") &18 &28] UIBarTranslucence=1) UICustomizableViewControllers=NSMutableArray(NSInlinedValue=T =&12 =&14 =&16 =&17 =&26) UIViewControllers=NSMutableArray(NSInlinedValue=T =&12 =&14 =&16 =&17 =&26) UIClassName=&31=@"UITabBarController" UIOriginalClassName=&31)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &8 &9 &10 &11 &29 &12 &14 &16 &17 &26 &13 &15 &30 &23 &18 &20 &21] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&32=@"storyboard" UISource=&11 UIDestination=&10) 
+UIRuntimeOutletConnection(UILabel=&32 UISource=&12 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=&32 UISource=&26 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=&32 UISource=&17 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&32 UISource=&14 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&32 UISource=&20 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&8 UIDestination=&11)] UINibVisibleWindowsKey=&22 UINibAccessibilityConfigurationsKey=&22 UINibTraitStorageListsKey=&22 UINibKeyValuePairsKey=&22 IBUINibLNEVersionKey=1)
+== file Triple.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&10=UIClassSwapper(UIStoryboardIdentifier=@"Triple" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&11=UINavigationController(UIParentViewController=&10 UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&12=UIViewController(UITitle=&13=@"List" UINavigationItem=
+&14=UINavigationItem(UITitle=&13 UIAttributedTitle=NSAttributedString(NSString=&13 NSAttributes=&15={}) UILeftBarButtonItem=
+&16=UIBarButtonItem(UICustomView=
+&17=UISwitch(UIBounds=(0 0 120 32) UICenter=(60 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&18=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewContentHuggingPriority=&19=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchTintColor=&18) UIEnabled=T UIStyle=1) UIRightBarButtonItem=
+&20=UIBarButtonItem(UICustomView=
+&21=UIActivityIndicatorView(UIBounds=(0 0 120 32) UICenter=(60 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&18 UIViewContentHuggingPriority=&19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=0 UIActivityIndicatorViewStyle=0 UIHidesWhenStopped=F UIColor=nil) UIEnabled=T UIStyle=1) UILeftBarButtonItems=[&16] UITitleView=
+&22=UISegmentedControl(UIBounds=(0 0 120 32) UICenter=(60 16) UISubviews=NSMutableArray(NSInlinedValue=T =
+&23=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"A" UISegmentStyle=5) =
+&24=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=@"B" UISegmentStyle=5 UISegmentPosition=3)) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UISegmentedControlTintColor=&18 UIViewContentHuggingPriority=&19 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&23 =&24) UISelectedSegmentIndex=-1) UICenterItemGroups=&25=[] UIRightBarButtonItems=[&20] UILargeTitleDisplayMode=0 UINavigationBar=
+&26=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UITintColor=&18 UIViewContentHuggingPriority=&19 UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&14) UIDelegate=&11 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading=&27={} UINibName=@"lst-vc-aaa-view-lst-vw-aaa" UIParentViewController=&11)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&12) UINavigationBar=&26) =
+&28=UIViewController(UITitle=&29=@"Middle" UINavigationItem=
+&30=UINavigationItem(UITitle=&29 UIAttributedTitle=NSAttributedString(NSString=&29 NSAttributes=&15) UICenterItemGroups=&25 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&27 UINibName=@"sup-vc-aaa-view-sup-vw-aaa" UIParentViewController=&10) =
+&31=UIViewController(UITitle=&32=@"Detail" UINavigationItem=
+&33=UINavigationItem(UITitle=&32 UIAttributedTitle=NSAttributedString(NSString=&32 NSAttributes=&15) UICenterItemGroups=&25 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&27 UINibName=@"det-vc-aaa-view-det-vw-aaa" UIParentViewController=&10)) UISplitViewControllerStyle=2 UISplitViewControllerCompactColumnVC=
+&34=UIViewController(UITitle=&35=@"Small" UINavigationItem=
+&36=UINavigationItem(UITitle=&35 UIAttributedTitle=NSAttributedString(NSString=&35 NSAttributes=&15) UICenterItemGroups=&25 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&27 UINibName=@"com-vc-aaa-view-com-vw-aaa") UISplitViewControllerMaximumPrimaryColumnWidth=420d UISplitViewControllerMinimumPrimaryColumnWidth=180d UISplitViewControllerPreferredPrimaryColumnWidthFraction=0.25d UISplitViewControllerMaximumSupplementaryColumnWidth=300d UISplitViewControllerMinimumSupplementaryColumnWidth=150d UISplitViewControllerPreferredSupplementaryColumnWidthFraction=0.30000000000000004d UISplitViewControllerPrimaryEdge=1 UISplitViewControllerPrimaryBackgroundStyle=1 UISplitViewControllerPreferredDisplayMode=4 UISplitViewControllerPreferredSplitBehavior=1 UIClassName=&37=@"UISplitViewController" UIOriginalClassName=&37)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &8 &9 &10 &34 &31 &11 &28 &36 &33 &26 &12 &30 &14 &22 &16 &20 &17 &21] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&38=@"storyboard" UISource=&10 UIDestination=&9) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&11 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&12 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&31 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&28 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&38 UISource=&34 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&7 UIDestination=&10)] UINibVisibleWindowsKey=&25 UINibAccessibilityConfigurationsKey=&25 UINibTraitStorageListsKey=&25 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&17 UIValue=NSValue(NS.special=3 NS.rectval=@"{{0, 0}, {120, 32}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== file UIViewController-def-vc-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIStoryboardViewControllerPlaceholder(UIStoryboardIdentifier=@"UIViewController-def-vc-aaa")] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file UIViewController-emb-vc-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=&5=@"Embedded" UINavigationItem=
+&6=UINavigationItem(UITitle=&5 UIAttributedTitle=NSAttributedString(NSString=&5 NSAttributes={}) UICenterItemGroups=&7=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"emb-vc-aaa-view-emb-vw-aaa" UIClassName=&8=@"UIViewController" UIOriginalClassName=&8)] UINibObjectsKey=[&1 &2 &3 &4 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&7 UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+== file UIViewController-tar-vc-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=&5=@"Target" UINavigationItem=
+&6=UINavigationItem(UITitle=&5 UIAttributedTitle=NSAttributedString(NSString=&5 NSAttributes={}) UICenterItemGroups=&7=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"tar-vc-aaa-view-tar-vw-aaa" UIClassName=&8=@"UIViewController" UIOriginalClassName=&8)] UINibObjectsKey=[&1 &2 &3 &4 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&7 UINibAccessibilityConfigurationsKey=&7 UINibTraitStorageListsKey=&7 UINibKeyValuePairsKey=&7 IBUINibLNEVersionKey=1)
+== file com-vc-aaa-view-com-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file dde-vc-aaa-view-dde-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file det-vc-aaa-view-det-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UINavigationBar(UIBounds=(0 0 393 44) UICenter=(196.5 422) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewContentHuggingPriority=&5=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIItems=NSMutableArray(NSInlinedValue=T =
+&6=UINavigationItem(UITitle=&7=@"Own" UIAttributedTitle=NSAttributedString(NSString=&7 NSAttributes={}) UIRightBarButtonItem=
+&8=UIBarButtonItem(UICustomView=
+&9=UISwitch(UIBounds=(0 0 120 32) UICenter=(60 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) UIEnabled=T UIStyle=1) UICenterItemGroups=&10=[] UIRightBarButtonItems=[&8] UILargeTitleDisplayMode=0 UINavigationBar=&4)) UIBarPosition=2 UIBarTranslucence=1)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &6 &8 &9] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&10 UINibAccessibilityConfigurationsKey=&10 UINibTraitStorageListsKey=&10 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&9 UIValue=NSValue(NS.special=3 NS.rectval=@"{{0, 0}, {120, 32}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== file dma-vc-aaa-view-dma-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file emb-vc-aaa-view-emb-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 200 200) UICenter=(100 100) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file lst-vc-aaa-view-lst-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UIToolbar(UIBounds=(0 0 393 44) UICenter=(196.5 422) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=10 UIClearsContextBeforeDrawing=F UIViewContentHuggingPriority=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIItems=&5=[] UIBarPosition=1 UIBarTranslucence=1)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&5 UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== file mad-vc-aaa-view-mad-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file oma-vc-aaa-view-oma-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file pop-vc-aaa-view-pop-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-4") 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-5") 
+&8=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&9=UIButton(UIBounds=(0 0 200 40) UICenter=(120 140) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&10=NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=@"Button")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&11=UIFont|NSFont(UIFontName=&12=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&12 NSSize=15d) UIButtonConfiguration=nil) =
+&13=UIButton(UIBounds=(0 0 200 40) UICenter=(120 200) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&10 =
+UIButtonContent(UITitle=@"Other")) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&11 UIButtonConfiguration=nil) =
+&14=UIView(UIBounds=(0 0 200 200) UICenter=(120 340) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &8 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &9 &13 &14] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&15=@"anchorView" UISource=&4 UIDestination=&9) 
+UIRuntimeOutletConnection(UILabel=&15 UISource=&5 UIDestination=&13) 
+UIRuntimeOutletConnection(UILabel=&15 UISource=&6 UIDestination=&8) 
+UIRuntimeOutletConnection(UILabel=@"containerView" UISource=&7 UIDestination=&14) 
+UIRuntimeOutletConnection(UILabel=@"other" UISource=&3 UIDestination=&13) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&8) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&9 UIDestination=&4 UIEventMask=64)] UINibVisibleWindowsKey=&16=[] UINibAccessibilityConfigurationsKey=&16 UINibTraitStorageListsKey=&16 UINibKeyValuePairsKey=&16 IBUINibLNEVersionKey=1)
+== file sup-vc-aaa-view-sup-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== file tar-vc-aaa-view-tar-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&4=[] UINibAccessibilityConfigurationsKey=&4 UINibTraitStorageListsKey=&4 UINibKeyValuePairsKey=&4 IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Curl.nib
+== same 17.0 - Dates.nib
+== same 17.0 - Double.nib
+== same 17.0 - Empty.nib
+== same 17.0 - Frames.nib
+== same 17.0 - Host.nib
+== same 17.0 - Images.nib
+== same 17.0 - Info.plist
+== same 17.0 - Old split.nib
+== same 17.0 - Player.nib
+== same 17.0 - Popovers.nib
+== same 17.0 - Scroll.nib
+== same 17.0 - Street.nib
+== same 17.0 - Tabs.nib
+== same 17.0 - Triple.nib
+== same 17.0 - UIViewController-def-vc-aaa.nib
+== same 17.0 - UIViewController-emb-vc-aaa.nib
+== same 17.0 - UIViewController-tar-vc-aaa.nib
+== same 17.0 - com-vc-aaa-view-com-vw-aaa.nib
+== same 17.0 - dde-vc-aaa-view-dde-vw-aaa.nib
+== same 17.0 - det-vc-aaa-view-det-vw-aaa.nib
+== same 17.0 - dma-vc-aaa-view-dma-vw-aaa.nib
+== same 17.0 - emb-vc-aaa-view-emb-vw-aaa.nib
+== same 17.0 - lst-vc-aaa-view-lst-vw-aaa.nib
+== same 17.0 - mad-vc-aaa-view-mad-vw-aaa.nib
+== same 17.0 - oma-vc-aaa-view-oma-vw-aaa.nib
+== same 17.0 - pop-vc-aaa-view-pop-vw-aaa.nib
+== same 17.0 - sup-vc-aaa-view-sup-vw-aaa.nib
+== same 17.0 - tar-vc-aaa-view-tar-vw-aaa.nib
+== made 17.0 Base.lproj SceneApp
+== same 17.0 - Curl.nib
+== same 17.0 - Dates.nib
+== file Double.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIClassSwapper(UIStoryboardIdentifier=@"Double" UIChildViewControllerSelectors=[@"make:" @"makeRoot:"] UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&8=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Master" NSKey=@"dma-vc-aaa.title" NSDev=&9=@"Master") UINavigationItem=
+&10=UINavigationItem(UITitle=&11=NSLocalizableString(NS.bytes="Master" NSKey=@"dma-ni-aaa.title" NSDev=&9) UIAttributedTitle=NSAttributedString(NSString=&11 NSAttributes=&12={}) UICenterItemGroups=&13=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&14={} UINibName=@"dma-vc-aaa-view-dma-vw-aaa" UIParentViewController=&7 UIClassName=&15=@"UIViewController" UIOriginalClassName=&15) =
+&16=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Detail" NSKey=@"dde-vc-aaa.title" NSDev=&17=@"Detail") UINavigationItem=
+&18=UINavigationItem(UITitle=&19=NSLocalizableString(NS.bytes="Detail" NSKey=@"dde-ni-aaa.title" NSDev=&17) UIAttributedTitle=NSAttributedString(NSString=&19 NSAttributes=&12) UICenterItemGroups=&13 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&14 UINibName=@"dde-vc-aaa-view-dde-vw-aaa" UIParentViewController=&7 UIClassName=&15 UIOriginalClassName=&15)) UISplitViewControllerStyle=1 UISplitViewControllerPrimaryEdge=0 UISplitViewControllerPreferredDisplayMode=1 UISplitViewControllerPreferredSplitBehavior=2 UIClassName=&20=@"UISplitViewController" UIOriginalClassName=&20)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &16 &8 &18 &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&21=@"storyboard" UISource=&7 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&16 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&8 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&4 UIDestination=&7)] UINibVisibleWindowsKey=&13 UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== same 17.0 - Empty.nib
+== same 17.0 - Frames.nib
+== file Host.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Hosted" NSKey=@"hos-vc-aaa.title" NSDev=@"Hosted") UIStoryboardIdentifier=@"Host" UIClassName=@"SampleHost" UIOriginalClassName=@"UIViewController")] UINibObjectsKey=[&1 &2 &3 &4] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&5=[] UINibAccessibilityConfigurationsKey=&5 UINibTraitStorageListsKey=&5 UINibKeyValuePairsKey=&5 IBUINibLNEVersionKey=1)
+== same 17.0 - Images.nib
+== same 17.0 - Info.plist
+== file Old split.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Old" NSKey=@"old-vc-aaa.title" NSDev=@"Old") UIStoryboardIdentifier=@"Old split" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&8=UIViewController(UITitle=NSLocalizableString(NS.bytes="Master" NSKey=@"oma-vc-aaa.title" NSDev=&9=@"Master") UINavigationItem=
+&10=UINavigationItem(UITitle=&11=NSLocalizableString(NS.bytes="Master" NSKey=@"oma-ni-aaa.title" NSDev=&9) UIAttributedTitle=NSAttributedString(NSString=&11 NSAttributes=&12={}) UICenterItemGroups=&13=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"oma-vc-aaa-view-oma-vw-aaa" UIParentViewController=&7) =
+&14=UIStoryboardViewControllerPlaceholder(UIStoryboardIdentifier=@"UIViewController-ode-vc-aaa" UIParentViewController=&7)) UISplitViewControllerPresentsWithGesture=F UISplitViewControllerPrimaryEdge=0 UIClassName=&15=@"UISplitViewController" UIOriginalClassName=&15)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &14 &8 
+UINavigationItem(UITitle=&16=NSLocalizableString(NS.bytes="Elsewhere" NSKey=@"ode-ni-aaa.title" NSDev=@"Elsewhere") UIAttributedTitle=NSAttributedString(NSString=&16 NSAttributes=&12) UICenterItemGroups=&13 UILargeTitleDisplayMode=0) &10] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&17=@"storyboard" UISource=&7 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&17 UISource=&8 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&4 UIDestination=&7)] UINibVisibleWindowsKey=&13 UINibAccessibilityConfigurationsKey=&13 UINibTraitStorageListsKey=&13 UINibKeyValuePairsKey=&13 IBUINibLNEVersionKey=1)
+== same 17.0 - Player.nib
+== file Popovers.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UINavigationItem=
+&5=UINavigationItem(UITitle=&6=NSLocalizableString(NS.bytes="Popovers" NSKey=@"pop-ni-aaa.title" NSDev=&7=@"Popovers") UIAttributedTitle=NSAttributedString(NSString=&6 NSAttributes={}) UIRightBarButtonItem=
+&8=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=NSLocalizableString(NS.bytes="Bar" NSKey=@"pop-i0-aaa.title" NSDev=@"Bar")) UICenterItemGroups=&9=[] UIRightBarButtonItems=[&8] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={@"UpstreamPlaceholder-1" &4 @"UpstreamPlaceholder-2" 
+&10=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"button" UIDestinationViewControllerIdentifier=&11=@"UIViewController-tar-vc-aaa" UIPermittedArrowDirections=3 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil) @"UpstreamPlaceholder-3" 
+&12=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"view" UIDestinationViewControllerIdentifier=&11 UIAnimates=F UIPermittedArrowDirections=0 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil) @"UpstreamPlaceholder-4" 
+&13=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"both" UIDestinationViewControllerIdentifier=&11 UICustomPrepareForChildViewControllersSegueName=&14=@"make:" UIPermittedArrowDirections=15 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil) @"UpstreamPlaceholder-5" 
+&15=UIStoryboardEmbedSegueTemplate(UIDestinationViewControllerIdentifier=@"UIViewController-emb-vc-aaa" UIPerformOnViewLoad=T UICustomPrepareForChildViewControllersSegueName=&14 UIContainerView=nil)} UINibName=@"pop-vc-aaa-view-pop-vw-aaa" UIStoryboardIdentifier=&7 UIStoryboardSegueTemplates=[&12 &13 
+&16=UIStoryboardShowSegueTemplate(UIIdentifier=@"other" UIDestinationViewControllerIdentifier=@"Dates" UIActionName=&17=@"showViewController:sender:") 
+&18=UIStoryboardShowSegueTemplate(UIIdentifier=@"first" UIDestinationViewControllerIdentifier=@"UIViewController-def-vc-aaa" UIActionName=&17) &10 &15 
+&19=UIStoryboardPopoverPresentationSegueTemplate(UIIdentifier=@"bar" UIDestinationViewControllerIdentifier=&11 UIPermittedArrowDirections=12 UIPassthroughViews=nil UIAnchorBarButtonItem=nil UIAnchorView=nil)] UIClassName=&20=@"UIViewController" UIOriginalClassName=&20)] UINibObjectsKey=[&1 &2 &3 &4 &5 &12 &13 &16 &18 &10 &15 &19 &8] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&21=@"anchorBarButtonItem" UISource=&19 UIDestination=&8) 
+UIRuntimeOutletConnection(UILabel=&21 UISource=&13 UIDestination=&8) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22=@"viewController" UISource=&15 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22 UISource=&19 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22 UISource=&10 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22 UISource=&13 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22 UISource=&12 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22 UISource=&18 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&22 UISource=&16 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&8 UIDestination=&19)] UINibVisibleWindowsKey=&9 UINibAccessibilityConfigurationsKey=&9 UINibTraitStorageListsKey=&9 UINibKeyValuePairsKey=&9 IBUINibLNEVersionKey=1)
+== same 17.0 - Scroll.nib
+== same 17.0 - Street.nib
+== file Tabs.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&10=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&11=UIClassSwapper(UIStoryboardIdentifier=@"Tabs" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&12=AVPlayerViewController(UITabBarItem=
+&13=UITabBarItem(UIEnabled=T UITitle=NSLocalizableString(NS.bytes="Play" NSKey=@"tpl-ti-aaa.title" NSDev=@"Play")) UIParentViewController=&11 AVShowsPlaybackControls=T AVVideoLayerGravity=@"AVLayerVideoGravityResizeAspect") =
+&14=UIPageViewController(UITabBarItem=
+&15=UITabBarItem(UIEnabled=T UITitle=NSLocalizableString(NS.bytes="Pages" NSKey=@"tpa-ti-aaa.title" NSDev=@"Pages")) UIParentViewController=&11 UITransitionStyle=0 UINavigationOrientation=0 UISpineLocation=1 UIDoubleSided=T UIPageSpacing=0) =
+&16=UIStoryboardViewControllerPlaceholder(UIStoryboardIdentifier=@"UIViewController-tph-vc-aaa" UIParentViewController=&11) =
+&17=UINavigationController(UITabBarItem=
+&18=UITabBarItem(UIEnabled=T UITitle=NSLocalizableString(NS.bytes="Made" NSKey=@"tna-ti-aaa.title" NSDev=&19=@"Made")) UIParentViewController=&11 UIChildViewControllerSelectors=[@"makeRoot:"] UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&20=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Made" NSKey=@"mad-vc-aaa.title" NSDev=&19) UINavigationItem=
+&21=UINavigationItem(UITitle=&22=NSLocalizableString(NS.bytes="Made" NSKey=@"mad-ni-aaa.title" NSDev=&19) UIAttributedTitle=NSAttributedString(NSString=&22 NSAttributes={}) UICenterItemGroups=&23=[] UILargeTitleDisplayMode=0 UINavigationBar=
+&24=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewContentHuggingPriority=&25=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&21) UIDelegate=&17 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading={} UINibName=@"mad-vc-aaa-view-mad-vw-aaa" UIParentViewController=&17 UIClassName=&26=@"UIViewController" UIOriginalClassName=&26)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&20) UINavigationBar=&24) =
+&27=UIClassSwapper(UITitle=&28=NSLocalizableString(NS.bytes="Hosted" NSKey=@"hos-vc-aaa.title" NSDev=@"Hosted") UITabBarItem=
+&29=UITabBarItem(UIEnabled=T UITitle=&28 UISpringLoaded=T) UIStoryboardIdentifier=@"Host" UIParentViewController=&11 UIClassName=@"SampleHost" UIOriginalClassName=&26)) UITabBar=
+&30=UITabBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=10 UIViewContentHuggingPriority=&25 UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIDelegate=&11 UIItems=[&13 &15 
+&31=UITabBarItem(UIEnabled=T UITitle=NSLocalizableString(NS.bytes="Elsewhere" NSKey=@"tph-ti-aaa.title" NSDev=@"Elsewhere")) &18 &29] UIBarTranslucence=1) UICustomizableViewControllers=NSMutableArray(NSInlinedValue=T =&12 =&14 =&16 =&17 =&27) UIViewControllers=NSMutableArray(NSInlinedValue=T =&12 =&14 =&16 =&17 =&27) UIClassName=&32=@"UITabBarController" UIOriginalClassName=&32)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &8 &9 &10 &11 &30 &12 &14 &16 &17 &27 &13 &15 &31 &24 &18 &20 &21] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&33=@"storyboard" UISource=&11 UIDestination=&10) 
+UIRuntimeOutletConnection(UILabel=&33 UISource=&12 UIDestination=&7) 
+UIRuntimeOutletConnection(UILabel=&33 UISource=&27 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=&33 UISource=&17 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&33 UISource=&14 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&33 UISource=&20 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&8 UIDestination=&11)] UINibVisibleWindowsKey=&23 UINibAccessibilityConfigurationsKey=&23 UINibTraitStorageListsKey=&23 UINibKeyValuePairsKey=&23 IBUINibLNEVersionKey=1)
+== file Triple.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=&2=@"UIStoryboardPlaceholder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&4=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&5=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&6=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&8=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&9=UIProxyObject(UIProxiedObjectIdentifier=&2) 
+&10=UIClassSwapper(UIStoryboardIdentifier=@"Triple" UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&11=UINavigationController(UIParentViewController=&10 UIChildViewControllers=NSMutableArray(NSInlinedValue=T =
+&12=UIViewController(UITitle=NSLocalizableString(NS.bytes="List" NSKey=@"lst-vc-aaa.title" NSDev=&13=@"List") UINavigationItem=
+&14=UINavigationItem(UITitle=&15=NSLocalizableString(NS.bytes="List" NSKey=@"lst-ni-aaa.title" NSDev=&13) UIAttributedTitle=NSAttributedString(NSString=&15 NSAttributes=&16={}) UILeftBarButtonItem=
+&17=UIBarButtonItem(UICustomView=
+&18=UISwitch(UIBounds=(0 0 120 32) UICenter=(60 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&19=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewContentHuggingPriority=&20=@"{250, 250}" UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T UISwitchTintColor=&19) UIEnabled=T UIStyle=1) UIRightBarButtonItem=
+&21=UIBarButtonItem(UICustomView=
+&22=UIActivityIndicatorView(UIBounds=(0 0 120 32) UICenter=(60 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UITintColor=&19 UIViewContentHuggingPriority=&20 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIActivityIndicatorViewStyle-Modern=0 UIActivityIndicatorViewStyle=0 UIHidesWhenStopped=F UIColor=nil) UIEnabled=T UIStyle=1) UILeftBarButtonItems=[&17] UITitleView=
+&23=UISegmentedControl(UIBounds=(0 0 120 32) UICenter=(60 16) UISubviews=NSMutableArray(NSInlinedValue=T =
+&24=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="A" NSKey=@"lst-s0-aaa.segmentTitles[0]" NSDev=@"A") UISegmentStyle=5) =
+&25=UISegment(UIBounds=(0 0 0 32) UICenter=(0 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISegmentInfo=NSLocalizableString(NS.bytes="B" NSKey=@"lst-s0-aaa.segmentTitles[1]" NSDev=@"B") UISegmentStyle=5 UISegmentPosition=3)) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UISegmentedControlTintColor=&19 UIViewContentHuggingPriority=&20 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIPointerInteractionEnabled=T UISegments=NSMutableArray(NSInlinedValue=T =&24 =&25) UISelectedSegmentIndex=-1) UICenterItemGroups=&26=[] UIRightBarButtonItems=[&21] UILargeTitleDisplayMode=0 UINavigationBar=
+&27=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UITintColor=&19 UIViewContentHuggingPriority=&20 UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewInsetsLayoutMarginsFromSafeArea=0 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIIsLocked=T UIItems=NSMutableArray(NSInlinedValue=T =&14) UIDelegate=&11 UIBarPosition=2 UIBarTranslucence=1)) UIExternalObjectsTableForViewLoading=&28={} UINibName=@"lst-vc-aaa-view-lst-vw-aaa" UIParentViewController=&11)) UIViewControllers=NSMutableArray(NSInlinedValue=T =&12) UINavigationBar=&27) =
+&29=UIViewController(UITitle=NSLocalizableString(NS.bytes="Middle" NSKey=@"sup-vc-aaa.title" NSDev=&30=@"Middle") UINavigationItem=
+&31=UINavigationItem(UITitle=&32=NSLocalizableString(NS.bytes="Middle" NSKey=@"sup-ni-aaa.title" NSDev=&30) UIAttributedTitle=NSAttributedString(NSString=&32 NSAttributes=&16) UICenterItemGroups=&26 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&28 UINibName=@"sup-vc-aaa-view-sup-vw-aaa" UIParentViewController=&10) =
+&33=UIViewController(UITitle=NSLocalizableString(NS.bytes="Detail" NSKey=@"det-vc-aaa.title" NSDev=&34=@"Detail") UINavigationItem=
+&35=UINavigationItem(UITitle=&36=NSLocalizableString(NS.bytes="Detail" NSKey=@"det-ni-aaa.title" NSDev=&34) UIAttributedTitle=NSAttributedString(NSString=&36 NSAttributes=&16) UICenterItemGroups=&26 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&28 UINibName=@"det-vc-aaa-view-det-vw-aaa" UIParentViewController=&10)) UISplitViewControllerStyle=2 UISplitViewControllerCompactColumnVC=
+&37=UIViewController(UITitle=NSLocalizableString(NS.bytes="Small" NSKey=@"com-vc-aaa.title" NSDev=&38=@"Small") UINavigationItem=
+&39=UINavigationItem(UITitle=&40=NSLocalizableString(NS.bytes="Small" NSKey=@"com-ni-aaa.title" NSDev=&38) UIAttributedTitle=NSAttributedString(NSString=&40 NSAttributes=&16) UICenterItemGroups=&26 UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading=&28 UINibName=@"com-vc-aaa-view-com-vw-aaa") UISplitViewControllerMaximumPrimaryColumnWidth=420d UISplitViewControllerMinimumPrimaryColumnWidth=180d UISplitViewControllerPreferredPrimaryColumnWidthFraction=0.25d UISplitViewControllerMaximumSupplementaryColumnWidth=300d UISplitViewControllerMinimumSupplementaryColumnWidth=150d UISplitViewControllerPreferredSupplementaryColumnWidthFraction=0.30000000000000004d UISplitViewControllerPrimaryEdge=1 UISplitViewControllerPrimaryBackgroundStyle=1 UISplitViewControllerPreferredDisplayMode=4 UISplitViewControllerPreferredSplitBehavior=1 UIClassName=&41=@"UISplitViewController" UIOriginalClassName=&41)] UINibObjectsKey=[&1 &3 &4 &5 &6 &7 &8 &9 &10 &37 &33 &11 &29 &39 &35 &27 &12 &31 &14 &23 &17 &21 &18 &22] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&42=@"storyboard" UISource=&10 UIDestination=&9) 
+UIRuntimeOutletConnection(UILabel=&42 UISource=&11 UIDestination=&6) 
+UIRuntimeOutletConnection(UILabel=&42 UISource=&12 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=&42 UISource=&33 UIDestination=&4) 
+UIRuntimeOutletConnection(UILabel=&42 UISource=&29 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=&42 UISource=&37 UIDestination=&1) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&7 UIDestination=&10)] UINibVisibleWindowsKey=&26 UINibAccessibilityConfigurationsKey=&26 UINibTraitStorageListsKey=&26 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&18 UIValue=NSValue(NS.special=3 NS.rectval=@"{{0, 0}, {120, 32}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== same 17.0 - UIViewController-def-vc-aaa.nib
+== file UIViewController-emb-vc-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Embedded" NSKey=@"emb-vc-aaa.title" NSDev=&5=@"Embedded") UINavigationItem=
+&6=UINavigationItem(UITitle=&7=NSLocalizableString(NS.bytes="Embedded" NSKey=@"emb-ni-aaa.title" NSDev=&5) UIAttributedTitle=NSAttributedString(NSString=&7 NSAttributes={}) UICenterItemGroups=&8=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"emb-vc-aaa-view-emb-vw-aaa" UIClassName=&9=@"UIViewController" UIOriginalClassName=&9)] UINibObjectsKey=[&1 &2 &3 &4 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&8 UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== file UIViewController-tar-vc-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UIStoryboardPlaceholder") 
+&4=UIClassSwapper(UITitle=NSLocalizableString(NS.bytes="Target" NSKey=@"tar-vc-aaa.title" NSDev=&5=@"Target") UINavigationItem=
+&6=UINavigationItem(UITitle=&7=NSLocalizableString(NS.bytes="Target" NSKey=@"tar-ni-aaa.title" NSDev=&5) UIAttributedTitle=NSAttributedString(NSString=&7 NSAttributes={}) UICenterItemGroups=&8=[] UILargeTitleDisplayMode=0) UIExternalObjectsTableForViewLoading={} UINibName=@"tar-vc-aaa-view-tar-vw-aaa" UIClassName=&9=@"UIViewController" UIOriginalClassName=&9)] UINibObjectsKey=[&1 &2 &3 &4 &6] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"storyboard" UISource=&4 UIDestination=&3) 
+UIRuntimeOutletConnection(UILabel=@"sceneViewController" UISource=&1 UIDestination=&4)] UINibVisibleWindowsKey=&8 UINibAccessibilityConfigurationsKey=&8 UINibTraitStorageListsKey=&8 UINibKeyValuePairsKey=&8 IBUINibLNEVersionKey=1)
+== same 17.0 - com-vc-aaa-view-com-vw-aaa.nib
+== same 17.0 - dde-vc-aaa-view-dde-vw-aaa.nib
+== file det-vc-aaa-view-det-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&4=UINavigationBar(UIBounds=(0 0 393 44) UICenter=(196.5 422) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=34 UIViewContentHuggingPriority=&5=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIItems=NSMutableArray(NSInlinedValue=T =
+&6=UINavigationItem(UITitle=&7=NSLocalizableString(NS.bytes="Own" NSKey=@"det-n0-aaa.title" NSDev=@"Own") UIAttributedTitle=NSAttributedString(NSString=&7 NSAttributes={}) UIRightBarButtonItem=
+&8=UIBarButtonItem(UICustomView=
+&9=UISwitch(UIBounds=(0 0 120 32) UICenter=(60 16) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewContentHuggingPriority=&5 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UISwitchEnabled=T) UIEnabled=T UIStyle=1) UICenterItemGroups=&10=[] UIRightBarButtonItems=[&8] UILargeTitleDisplayMode=0 UINavigationBar=&4)) UIBarPosition=2 UIBarTranslucence=1)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &4 &6 &8 &9] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&3)] UINibVisibleWindowsKey=&10 UINibAccessibilityConfigurationsKey=&10 UINibTraitStorageListsKey=&10 UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&9 UIValue=NSValue(NS.special=3 NS.rectval=@"{{0, 0}, {120, 32}}") UIKeyPath=@"frame")] IBUINibLNEVersionKey=1)
+== same 17.0 - dma-vc-aaa-view-dma-vw-aaa.nib
+== same 17.0 - emb-vc-aaa-view-emb-vw-aaa.nib
+== same 17.0 - lst-vc-aaa-view-lst-vw-aaa.nib
+== same 17.0 - mad-vc-aaa-view-mad-vw-aaa.nib
+== same 17.0 - oma-vc-aaa-view-oma-vw-aaa.nib
+== file pop-vc-aaa-view-pop-vw-aaa.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-1") 
+&4=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-2") 
+&5=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-3") 
+&6=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-4") 
+&7=UIProxyObject(UIProxiedObjectIdentifier=@"UpstreamPlaceholder-5") 
+&8=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&9=UIButton(UIBounds=(0 0 200 40) UICenter=(120 140) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&10=NSNumber(NS.intval=0) =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Button" NSKey=@"pop-b0-aaa.normalTitle" NSDev=@"Button"))) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&11=UIFont|NSFont(UIFontName=&12=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=15d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=15d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&12 NSSize=15d) UIButtonConfiguration=nil) =
+&13=UIButton(UIBounds=(0 0 200 40) UICenter=(120 200) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIButtonStatefulContent=NSMutableDictionary(NSInlinedValue=T =&10 =
+UIButtonContent(UITitle=NSLocalizableString(NS.bytes="Other" NSKey=@"pop-b1-aaa.normalTitle" NSDev=@"Other"))) UIAdjustsImageWhenHighlighted=T UIAdjustsImageWhenDisabled=T UIButtonType=1 UIFont=&11 UIButtonConfiguration=nil) =
+&14=UIView(UIBounds=(0 0 200 200) UICenter=(120 340) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UITintColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.5f UIBlue=0.8f UIBlue-Double=0.8d UIAlpha=1f NSRGB="0.2 0.5 0.8" NSColorSpace=2) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)] UINibObjectsKey=[&1 &2 &3 &4 &5 &6 &7 &8 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &9 &13 &14] UINibConnectionsKey=[
+UIRuntimeOutletConnection(UILabel=&15=@"anchorView" UISource=&4 UIDestination=&9) 
+UIRuntimeOutletConnection(UILabel=&15 UISource=&5 UIDestination=&13) 
+UIRuntimeOutletConnection(UILabel=&15 UISource=&6 UIDestination=&8) 
+UIRuntimeOutletConnection(UILabel=@"containerView" UISource=&7 UIDestination=&14) 
+UIRuntimeOutletConnection(UILabel=@"other" UISource=&3 UIDestination=&13) 
+UIRuntimeOutletConnection(UILabel=@"view" UISource=&1 UIDestination=&8) 
+UIRuntimeEventConnection(UILabel=@"perform:" UISource=&9 UIDestination=&4 UIEventMask=64)] UINibVisibleWindowsKey=&16=[] UINibAccessibilityConfigurationsKey=&16 UINibTraitStorageListsKey=&16 UINibKeyValuePairsKey=&16 IBUINibLNEVersionKey=1)
+== same 17.0 - sup-vc-aaa-view-sup-vw-aaa.nib
+== same 17.0 - tar-vc-aaa-view-tar-vw-aaa.nib

@@ -1,0 +1,569 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Items-->
+        <scene sceneID="itm-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Items" id="itm-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="itm-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="itm-b0-aaa">
+                                <rect key="frame" x="20" y="120" width="200" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Knows the bars"/>
+                                <connections>
+                                    <outlet property="other" destination="itm-l2-aaa" id="itm-o1-aaa"/>
+                                    <outlet property="owner" destination="itm-vc-aaa" id="itm-o2-aaa"/>
+                                    <outlet property="view2" destination="itm-t1-aaa" id="itm-o3-aaa"/>
+                                    <outlet property="group" destination="itm-g1-aaa" id="itm-o4-aaa"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="itm-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <toolbarItems>
+                        <barButtonItem title="Tool" id="itm-b1-aaa">
+                            <connections>
+                                <action selector="same:" destination="itm-vc-aaa" id="itm-a3-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                        <barButtonItem systemItem="flexibleSpace" id="itm-b2-aaa"/>
+                        <barButtonItem style="plain" id="itm-b3-aaa">
+                            <button key="customView" opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="itm-bb-aaa">
+                                <rect key="frame" x="200" y="6" width="80" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Inside"/>
+                                <connections>
+                                    <action selector="press:" destination="itm-vc-aaa" eventType="touchUpInside" id="itm-a4-aaa"/>
+                                </connections>
+                            </button>
+                        </barButtonItem>
+                        <barButtonItem width="20" systemItem="fixedSpace" id="itm-b4-aaa"/>
+                        <barButtonItem title="Last" id="itm-b5-aaa">
+                            <userDefinedRuntimeAttributes>
+                                <userDefinedRuntimeAttribute type="string" keyPath="accessibilityIdentifier" value="last"/>
+                            </userDefinedRuntimeAttributes>
+                        </barButtonItem>
+                    </toolbarItems>
+                    <navigationItem key="navigationItem" title="Items" prompt="Prompt" largeTitleDisplayMode="never" leftItemsSupplementBackButton="YES" style="editor" id="itm-ni-aaa">
+                        <barButtonItem key="backBarButtonItem" title="Back" id="itm-bk-aaa"/>
+                        <leftBarButtonItems>
+                            <barButtonItem systemItem="cancel" id="itm-l1-aaa">
+                                <connections>
+                                    <segue destination="det-vc-aaa" kind="presentation" id="itm-s1-aaa"/>
+                                </connections>
+                            </barButtonItem>
+                            <barButtonItem title="Picture" image="star" catalog="system" landscapeImage="heart" landscapeImageCatalog="system" largeContentSizeImage="star" largeContentSizeImageCatalog="system" tag="7" id="itm-l2-aaa">
+                                <inset key="imageInsets" minX="1" minY="2" maxX="3" maxY="4"/>
+                                <inset key="landscapeImageInsets" minX="5" minY="6" maxX="7" maxY="8"/>
+                                <inset key="largeContentSizeImageInsets" minX="9" minY="10" maxX="11" maxY="12"/>
+                                <color key="tintColor" systemColor="systemRedColor"/>
+                                <connections>
+                                    <action selector="same:" destination="itm-vc-aaa" id="itm-a1-aaa"/>
+                                </connections>
+                            </barButtonItem>
+                        </leftBarButtonItems>
+                        <stackView key="titleView" opaque="NO" contentMode="scaleToFill" axis="vertical" id="itm-tv-aaa">
+                            <rect key="frame" x="130" y="4" width="130" height="46"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <subviews>
+                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" text="Top" id="itm-t1-aaa">
+                                    <rect key="frame" x="0" y="0" width="130" height="23"/>
+                                    <fontDescription key="fontDescription" type="system" weight="bold" pointSize="15"/>
+                                    <color key="textColor" systemColor="labelColor"/>
+                                    <nil key="highlightedColor"/>
+                                </label>
+                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" text="Bottom" id="itm-t2-aaa">
+                                    <rect key="frame" x="0" y="23" width="130" height="23"/>
+                                    <accessibility key="accessibilityConfiguration" label="Under the title"/>
+                                    <fontDescription key="fontDescription" type="system" pointSize="11"/>
+                                    <color key="textColor" systemColor="systemGrayColor"/>
+                                    <nil key="highlightedColor"/>
+                                    <variation key="heightClass=compact" hidden="YES"/>
+                                </label>
+                            </subviews>
+                        </stackView>
+                        <centerItemGroups>
+                            <barButtonItemGroup customizationDisposition="optional" customizationIdentifier="group" id="itm-g1-aaa">
+                                <barButtonItems>
+                                    <barButtonItem title="One" id="itm-c1-aaa">
+                                        <connections>
+                                            <action selector="same:" destination="itm-vc-aaa" id="itm-a2-aaa"/>
+                                        </connections>
+                                    </barButtonItem>
+                                    <barButtonItem title="Two" selected="NO" id="itm-c2-aaa"/>
+                                </barButtonItems>
+                                <barButtonItem key="representativeItem" title="Both" id="itm-cr-aaa"/>
+                            </barButtonItemGroup>
+                            <barButtonItemGroup customizationIdentifier="other" id="itm-g2-aaa">
+                                <barButtonItems>
+                                    <barButtonItem systemItem="action" id="itm-c3-aaa"/>
+                                </barButtonItems>
+                            </barButtonItemGroup>
+                        </centerItemGroups>
+                        <rightBarButtonItems>
+                            <barButtonItem style="done" systemItem="done" id="itm-r1-aaa">
+                                <connections>
+                                    <segue destination="det-vc-aaa" kind="show" id="itm-s2-aaa"/>
+                                </connections>
+                            </barButtonItem>
+                            <barButtonItem style="plain" id="itm-r2-aaa">
+                                <view key="customView" contentMode="scaleToFill" id="itm-cv-aaa">
+                                    <rect key="frame" x="330" y="6" width="44" height="32"/>
+                                    <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                                    <subviews>
+                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="itm-cw-aaa">
+                                            <rect key="frame" x="0" y="0" width="10" height="10"/>
+                                            <color key="backgroundColor" systemColor="systemRedColor"/>
+                                        </view>
+                                    </subviews>
+                                    <color key="backgroundColor" systemColor="systemTealColor"/>
+                                    <constraints>
+                                        <constraint firstItem="itm-cw-aaa" firstAttribute="leading" secondItem="itm-cv-aaa" secondAttribute="leading" constant="4" id="itm-cc1-aaa"/>
+                                        <constraint firstItem="itm-cw-aaa" firstAttribute="top" secondItem="itm-cv-aaa" secondAttribute="top" constant="4" id="itm-cc2-aaa"/>
+                                        <constraint firstAttribute="bottom" secondItem="itm-cw-aaa" secondAttribute="bottom" constant="4" id="itm-cc3-aaa"/>
+                                        <constraint firstAttribute="trailing" secondItem="itm-cw-aaa" secondAttribute="trailing" constant="4" id="itm-cc4-aaa"/>
+                                    </constraints>
+                                </view>
+                            </barButtonItem>
+                            <barButtonItem image="ellipsis" catalog="system" springLoaded="YES" changesSelectionAsPrimaryAction="YES" id="itm-r3-aaa">
+                                <menu key="menu" identifier="itm" id="itm-mn-aaa">
+                                    <children>
+                                        <command title="Copy" id="itm-m1-aaa">
+                                            <connections>
+                                                <action selector="copy:" destination="itm-fr-aaa" id="itm-ma-aaa"/>
+                                            </connections>
+                                        </command>
+                                        <command title="Plain" propertyListString="plain" menuElementState="on" id="itm-m2-aaa"/>
+                                        <menu title="More" identifier="itm.more" id="itm-m3-aaa">
+                                            <children>
+                                                <command title="Delete" propertyListString="delete" id="itm-m4-aaa">
+                                                    <menuElementAttributes key="attributes" destructive="YES"/>
+                                                </command>
+                                            </children>
+                                        </menu>
+                                    </children>
+                                </menu>
+                            </barButtonItem>
+                            <barButtonItem title="Off" enabled="NO" hidden="YES" width="50" id="itm-r4-aaa"/>
+                        </rightBarButtonItems>
+                    </navigationItem>
+                    <connections>
+                        <outlet property="firstItem" destination="itm-l1-aaa" id="itm-w1-aaa"/>
+                        <outlet property="bars" destination="itm-ni-aaa" id="itm-w2-aaa"/>
+                        <outlet property="inside" destination="itm-cv-aaa" id="itm-w3-aaa"/>
+                        <outlet property="button" destination="itm-b0-aaa" id="itm-w4-aaa"/>
+                        <outletCollection property="many" destination="itm-b1-aaa" collectionClass="NSMutableArray" id="itm-w5-aaa"/>
+                        <outletCollection property="many" destination="itm-l1-aaa" collectionClass="NSMutableArray" id="itm-w6-aaa"/>
+                        <segue destination="det-vc-aaa" kind="show" identifier="own" id="itm-s3-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="itm-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Detail-->
+        <scene sceneID="det-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Detail" id="det-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="det-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews></subviews>
+                        <viewLayoutGuide key="safeArea" id="det-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemPinkColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Detail" id="det-ni-aaa">
+                        <barButtonItem key="rightBarButtonItem" systemItem="add" id="det-r1-aaa"/>
+                        <barButtonItem key="leftBarButtonItem" title="Left" id="det-l1-aaa"/>
+                    </navigationItem>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="det-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Old-->
+        <scene sceneID="old-sc-aaa">
+            <objects>
+                <navigationController toolbarHidden="NO" hidesBarsOnSwipe="YES" hidesBarsWhenVerticallyCompact="YES" hidesBarsWhenKeyboardAppears="YES" storyboardIdentifier="Old" id="old-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" barStyle="black" translucent="NO" largeTitles="YES" preservesSuperviewLayoutMargins="YES" id="old-nb-aaa">
+                        <rect key="frame" x="0" y="59" width="393" height="96"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <viewLayoutGuide key="safeArea" id="old-sa-aaa"/>
+                        <color key="tintColor" systemColor="systemRedColor"/>
+                        <color key="barTintColor" systemColor="systemYellowColor"/>
+                        <textAttributes key="titleTextAttributes">
+                            <fontDescription key="fontDescription" type="system" pointSize="19"/>
+                            <color key="textColor" systemColor="systemBlueColor"/>
+                            <color key="textShadowColor" systemColor="systemGrayColor"/>
+                            <offsetWrapper key="textShadowOffset" horizontal="2" vertical="3"/>
+                        </textAttributes>
+                        <textAttributes key="largeTitleTextAttributes">
+                            <fontDescription key="fontDescription" type="system" weight="bold" pointSize="30"/>
+                            <color key="textColor" systemColor="systemRedColor"/>
+                        </textAttributes>
+                        <imageReference key="backIndicatorImage" image="star" catalog="system"/>
+                        <imageReference key="backIndicatorTransitionMaskImage" image="star" catalog="system"/>
+                        <imageReference key="shadowImage" image="heart" catalog="system"/>
+                        <connections>
+                            <outlet property="owner" destination="old-vc-aaa" id="old-o1-aaa"/>
+                            <outlet property="other" destination="old-tb-aaa" id="old-o2-aaa"/>
+                        </connections>
+                    </navigationBar>
+                    <toolbar key="toolbar" opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" barStyle="black" translucent="NO" id="old-tb-aaa">
+                        <rect key="frame" x="0" y="769" width="393" height="49"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <color key="tintColor" systemColor="systemRedColor"/>
+                        <color key="barTintColor" systemColor="systemGreenColor"/>
+                        <connections>
+                            <outletCollection property="owners" destination="old-vc-aaa" id="old-o3-aaa"/>
+                            <outlet property="other" destination="old-nb-aaa" id="old-o4-aaa"/>
+                        </connections>
+                    </toolbar>
+                    <connections>
+                        <segue destination="lst-vc-aaa" kind="relationship" relationship="rootViewController" id="old-sg-aaa"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="old-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Last-->
+        <scene sceneID="lst-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Last" id="lst-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="lst-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews></subviews>
+                        <viewLayoutGuide key="safeArea" id="lst-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <toolbarItems>
+                        <barButtonItem title="Tool" id="lst-b1-aaa">
+                            <connections>
+                                <action selector="same:" destination="lst-vc-aaa" id="lst-a1-aaa"/>
+                                <outlet property="owner" destination="lst-vc-aaa" id="lst-o1-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                    </toolbarItems>
+                    <navigationItem key="navigationItem" title="Last" id="lst-ni-aaa">
+                        <barButtonItem key="rightBarButtonItem" title="Right" id="lst-r1-aaa">
+                            <connections>
+                                <action selector="same:" destination="lst-vc-aaa" id="lst-a2-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                    </navigationItem>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="lst-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--New-->
+        <scene sceneID="new-sc-aaa">
+            <objects>
+                <navigationController toolbarHidden="NO" storyboardIdentifier="New" id="new-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" id="new-nb-aaa">
+                        <rect key="frame" x="0" y="59" width="393" height="96"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <navigationBarAppearance key="standardAppearance">
+                            <offsetWrapper key="titlePositionAdjustment" horizontal="5" vertical="6"/>
+                            <textAttributes key="titleTextAttributes">
+                                <fontDescription key="fontDescription" type="system" pointSize="21"/>
+                                <color key="textColor" systemColor="systemRedColor"/>
+                            </textAttributes>
+                            <textAttributes key="largeTitleTextAttributes">
+                                <fontDescription key="fontDescription" type="system" pointSize="0"/>
+                                <color key="textColor" systemColor="systemBlueColor"/>
+                            </textAttributes>
+                            <barButtonItemAppearance key="buttonAppearance"/>
+                            <barButtonItemAppearance key="backButtonAppearance"/>
+                        </navigationBarAppearance>
+                        <navigationBarAppearance key="compactAppearance"/>
+                        <navigationBarAppearance key="scrollEdgeAppearance"/>
+                    </navigationBar>
+                    <toolbar key="toolbar" opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" id="new-tb-aaa">
+                        <rect key="frame" x="0" y="0" width="0" height="0"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <toolbarAppearance key="standardAppearance">
+                            <barButtonItemAppearance key="buttonAppearance"/>
+                        </toolbarAppearance>
+                        <toolbarAppearance key="compactAppearance"/>
+                        <toolbarAppearance key="scrollEdgeAppearance"/>
+                    </toolbar>
+                    <connections>
+                        <segue destination="bar-vc-aaa" kind="relationship" relationship="rootViewController" id="new-sg-aaa"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="new-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Bars-->
+        <scene sceneID="bar-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Bars" id="bar-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="bar-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <navigationBar contentMode="scaleToFill" id="bar-nb-aaa">
+                                <rect key="frame" x="0" y="120" width="393" height="54"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items>
+                                    <navigationItem title="Under" id="bar-n1-aaa"></navigationItem>
+                                    <navigationItem title="Bar" id="bar-n2-aaa">
+                                        <barButtonItem key="leftBarButtonItem" title="Left" id="bar-l1-aaa">
+                                            <connections>
+                                                <action selector="same:" destination="bar-vc-aaa" id="bar-a1-aaa"/>
+                                            </connections>
+                                        </barButtonItem>
+                                        <barButtonItem key="rightBarButtonItem" systemItem="save" id="bar-r1-aaa">
+                                            <connections>
+                                                <action selector="same:" destination="bar-vc-aaa" id="bar-a2-aaa"/>
+                                            </connections>
+                                        </barButtonItem>
+                                    </navigationItem>
+                                </items>
+                                <connections>
+                                    <outlet property="delegate" destination="bar-vc-aaa" id="bar-o1-aaa"/>
+                                </connections>
+                            </navigationBar>
+                            <toolbar opaque="NO" contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="bar-tb-aaa">
+                                <rect key="frame" x="0" y="200" width="393" height="49"/>
+                                <items>
+                                    <barButtonItem title="One" id="bar-t1-aaa">
+                                        <connections>
+                                            <action selector="same:" destination="bar-vc-aaa" id="bar-a3-aaa"/>
+                                        </connections>
+                                    </barButtonItem>
+                                    <barButtonItem systemItem="flexibleSpace" id="bar-t2-aaa"/>
+                                    <barButtonItem id="bar-t3-aaa">
+                                        <view key="customView" contentMode="scaleToFill" id="bar-iv-aaa">
+                                            <rect key="frame" x="100" y="6" width="60" height="32"/>
+                                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                            <color key="backgroundColor" systemColor="systemTealColor"/>
+                                        </view>
+                                    </barButtonItem>
+                                    <barButtonItem title="Menu" id="bar-t4-aaa">
+                                        <menu key="menu" identifier="bar" id="bar-mn-aaa">
+                                            <children>
+                                                <command title="Copy" propertyListString="copy" id="bar-m1-aaa"></command>
+                                                <command title="Plain" propertyListString="plain" menuElementState="on" id="bar-m2-aaa"/>
+                                                <menu title="More" identifier="bar.more" id="bar-m3-aaa">
+                                                    <children>
+                                                        <command title="Delete" propertyListString="delete" id="bar-m4-aaa">
+                                                            <menuElementAttributes key="attributes" destructive="YES"/>
+                                                        </command>
+                                                    </children>
+                                                </menu>
+                                            </children>
+                                        </menu>
+                                    </barButtonItem>
+                                </items>
+                                <toolbarAppearance key="standardAppearance"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="49" id="bar-c1-aaa"/>
+                                </constraints>
+                            </toolbar>
+                            <toolbar opaque="NO" contentMode="scaleToFill" barStyle="black" translucent="NO" horizontalHuggingPriority="250" id="bar-t0-aaa">
+                                <rect key="frame" x="0" y="260" width="393" height="44"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items/>
+                                <color key="barTintColor" systemColor="systemOrangeColor"/>
+                            </toolbar>
+                            <tabBar contentMode="scaleToFill" selectedItem="bar-i2-aaa" itemPositioning="centered" itemWidth="60" itemSpacing="12" id="bar-ta-aaa">
+                                <rect key="frame" x="0" y="320" width="393" height="49"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items>
+                                    <tabBarItem systemItem="search" id="bar-i1-aaa"/>
+                                    <tabBarItem title="Two" image="star" catalog="system" badgeValue="3" tag="4" id="bar-i2-aaa">
+                                        <color key="badgeColor" systemColor="systemBlueColor"/>
+                                    </tabBarItem>
+                                    <tabBarItem title="Three" enabled="NO" id="bar-i3-aaa"/>
+                                </items>
+                                <color key="barTintColor" systemColor="systemGrayColor"/>
+                                <tabBarAppearance key="standardAppearance">
+                                    <tabBarItemAppearance key="inlineLayoutAppearance"/>
+                                </tabBarAppearance>
+                            </tabBar>
+                            <tabBar contentMode="scaleToFill" id="bar-te-aaa">
+                                <rect key="frame" x="0" y="390" width="393" height="49"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items/>
+                            </tabBar>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="bar-bt-aaa">
+                                <rect key="frame" x="20" y="460" width="120" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Knows"/>
+                                <connections>
+                                    <outlet property="one" destination="bar-t1-aaa" id="bar-o2-aaa"/>
+                                    <outlet property="two" destination="bar-i2-aaa" id="bar-o3-aaa"/>
+                                    <outlet property="three" destination="bar-n2-aaa" id="bar-o4-aaa"/>
+                                    <outlet property="four" destination="bar-iv-aaa" id="bar-o5-aaa"/>
+                                    <action selector="same:" destination="bar-vc-aaa" eventType="touchUpInside" id="bar-a4-aaa"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="bar-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="bar-tb-aaa" firstAttribute="leading" secondItem="bar-sa-aaa" secondAttribute="leading" id="bar-c2-aaa"/>
+                            <constraint firstItem="bar-tb-aaa" firstAttribute="trailing" secondItem="bar-sa-aaa" secondAttribute="trailing" id="bar-c3-aaa"/>
+                            <constraint firstItem="bar-tb-aaa" firstAttribute="top" secondItem="bar-vw-aaa" secondAttribute="top" constant="200" id="bar-c4-aaa"/>
+                        </constraints>
+                    </view>
+                    <navigationItem key="navigationItem" title="Large" largeTitleDisplayMode="always" id="bar-ni-aaa"/>
+                    <connections>
+                        <outlet property="tabs" destination="bar-ta-aaa" id="bar-w1-aaa"/>
+                        <outlet property="menu" destination="bar-t4-aaa" id="bar-w2-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="bar-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Tabs-->
+        <scene sceneID="tab-sc-aaa">
+            <objects>
+                <tabBarController storyboardIdentifier="Tabs" id="tab-vc-aaa" sceneMemberID="viewController">
+                    <tabBar key="tabBar" contentMode="scaleToFill" id="tab-tb-aaa">
+                        <rect key="frame" x="0" y="769" width="393" height="49"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <tabBarAppearance key="standardAppearance">
+                            <tabBarItemAppearance key="stackedLayoutAppearance"/>
+                            <tabBarItemAppearance key="inlineLayoutAppearance"/>
+                            <tabBarItemAppearance key="compactInlineLayoutAppearance"/>
+                        </tabBarAppearance>
+                        <tabBarAppearance key="scrollEdgeAppearance"/>
+                        <connections>
+                            <outlet property="owner" destination="tab-vc-aaa" id="tab-o1-aaa"/>
+                        </connections>
+                    </tabBar>
+                    <connections>
+                        <segue destination="tb1-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-s1-aaa"/>
+                        <segue destination="tb2-vc-aaa" kind="relationship" relationship="viewControllers" id="tab-s2-aaa"/>
+                    </connections>
+                </tabBarController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tab-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Tab 1-->
+        <scene sceneID="tb1-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Tab1" id="tb1-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="tb1-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews></subviews>
+                        <viewLayoutGuide key="safeArea" id="tb1-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <tabBarItem key="tabBarItem" title="Tab 1" image="star" catalog="system" landscapeImage="heart" landscapeImageCatalog="system" largeContentSizeImage="star" largeContentSizeImageCatalog="system" id="tb1-ti-aaa">
+                        <inset key="imageInsets" minX="1" minY="2" maxX="3" maxY="4"/>
+                        <inset key="landscapeImageInsets" minX="5" minY="6" maxX="7" maxY="8"/>
+                        <inset key="largeContentSizeImageInsets" minX="9" minY="10" maxX="11" maxY="12"/>
+                        <offsetWrapper key="titlePositionAdjustment" horizontal="0.0" vertical="2"/>
+                    </tabBarItem>
+                    <navigationItem key="navigationItem" title="In tab 1" id="tb1-ni-aaa">
+                        <barButtonItem key="leftBarButtonItem" title="Same" id="tb1-l1-aaa">
+                            <connections>
+                                <action selector="same:" destination="tb1-vc-aaa" id="tb1-a1-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                    </navigationItem>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tb1-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Tab 2-->
+        <scene sceneID="tb2-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Tab2" id="tb2-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="tb2-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews></subviews>
+                        <viewLayoutGuide key="safeArea" id="tb2-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <tabBarItem key="tabBarItem" title="Tab 2" id="tb2-ti-aaa"/>
+                    <navigationItem key="navigationItem" title="In tab 2" id="tb2-ni-aaa">
+                        <view key="titleView" contentMode="scaleToFill" id="tb2-tv-aaa">
+                            <rect key="frame" x="100" y="5" width="193" height="34"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <subviews>
+                                <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="tb2-iv-aaa">
+                                    <rect key="frame" x="0" y="0" width="40" height="34"/>
+                                    <color key="backgroundColor" systemColor="systemRedColor"/>
+                                </view>
+                            </subviews>
+                            <color key="backgroundColor" systemColor="systemTealColor"/>
+                            <constraints>
+                                <constraint firstItem="tb2-iv-aaa" firstAttribute="width" constant="40" id="tb2-c1-aaa">
+                                    <variation key="heightClass=compact" constant="80"/>
+                                </constraint>
+                                <constraint firstItem="tb2-iv-aaa" firstAttribute="top" secondItem="tb2-tv-aaa" secondAttribute="top" id="tb2-c2-aaa"/>
+                                <constraint firstAttribute="bottom" secondItem="tb2-iv-aaa" secondAttribute="bottom" id="tb2-c3-aaa"/>
+                                <constraint firstItem="tb2-iv-aaa" firstAttribute="leading" secondItem="tb2-tv-aaa" secondAttribute="leading" id="tb2-c4-aaa"/>
+                            </constraints>
+                            <connections>
+                                <outlet property="owner" destination="tb2-vc-aaa" id="tb2-o1-aaa"/>
+                            </connections>
+                        </view>
+                        <barButtonItem key="leftBarButtonItem" title="Same" id="tb2-l1-aaa">
+                            <connections>
+                                <action selector="same:" destination="tb2-vc-aaa" id="tb2-a1-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                    </navigationItem>
+                    <connections>
+                        <outlet property="title_view" destination="tb2-tv-aaa" id="tb2-w1-aaa"/>
+                        <outlet property="width" destination="tb2-c1-aaa" id="tb2-w2-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="tb2-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="ellipsis" catalog="system" width="128" height="37"/>
+        <image name="heart" catalog="system" width="128" height="109"/>
+        <image name="star" catalog="system" width="128" height="116"/>
+        <systemColor name="labelColor">
+            <color white="0.0" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemBlueColor">
+            <color red="0.0" green="0.47843137254901963" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGrayColor">
+            <color red="0.55686274509803924" green="0.55686274509803924" blue="0.57647058823529407" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGreenColor">
+            <color red="0.20392156862745098" green="0.7803921568627451" blue="0.34901960784313724" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemOrangeColor">
+            <color red="1" green="0.58431372549019611" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemPinkColor">
+            <color red="1" green="0.17647058823529413" blue="0.33333333333333331" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemRedColor">
+            <color red="1" green="0.23137254901960785" blue="0.18823529411764706" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemTealColor">
+            <color red="0.18823529411764706" green="0.69019607843137254" blue="0.7803921568627451" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemYellowColor">
+            <color red="1" green="0.80000000000000004" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>

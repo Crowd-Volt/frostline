@@ -1,0 +1,53 @@
+== made 17.0 - -
+== file Controllers.nib
+&0=NSObject(UINibTopLevelObjectsKey=[
+&1=UIProxyObject(UIProxiedObjectIdentifier=@"IBFilesOwner") 
+&2=UIProxyObject(UIProxiedObjectIdentifier=@"IBFirstResponder") 
+&3=UIClassSwapper(UIView=
+&4=UIView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UISubviews=NSMutableArray(NSInlinedValue=T =
+&5=UILabel(UIBounds=(0 0 353 21) UICenter=(196.5 90.5) UIDeepDrawRect=T UIUserInteractionDisabled=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIContentMode=7 UIViewDoesNotTranslateAutoresizingMaskIntoConstraints=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIText=@"Badge" UIFont=UIFont|NSFont(UIFontName=&6=@".SFUI-Regular" UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes={@"NSCTFontUIUsageAttribute" @"CTFontRegularUsage" @"NSFontSizeAttribute" NSNumber(NS.dblval=17d)} UIFontDescriptorOptions=2147517444) UIFontPointSize=17d UIFontTextStyleForScaling=nil UIFontPointSizeForScaling=0d UIFontMaximumPointSizeAfterScaling=0d UIFontTraits=0 UISystemFont=T NSName=&6 NSSize=17d) UITextColor=UIColor|NSColor(UISystemColorName=@"labelColor" UIColorComponentCount=2 UIWhite=0f UIAlpha=1f NSWhite="0" NSColorSpace=4) UIShadowOffset=(0 -1) UITextAlignment=4 UIDisableUpdateTextColorOnTraitCollectionChange=F) =
+&7=UIView(UIBounds=(0 0 200 100) UICenter=(120 250) UIBackgroundColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=0.2f UIRed-Double=0.2d UIGreen=0.4f UIGreen-Double=0.4d UIBlue=0.6f UIBlue-Double=0.6d UIAlpha=1f NSRGB="0.2 0.4 0.6" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) UIBackgroundColor=&8=UIColor|NSColor(UISystemColorName=@"systemBackgroundColor" UIColorComponentCount=2 UIWhite=1f UIAlpha=1f NSWhite="1" NSColorSpace=4) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewAutolayoutConstraints=NSMutableArray(NSInlinedValue=T =
+&9=NSLayoutConstraint(NSFirstItem=
+&10=UILayoutGuide(UILayoutGuideOwningView=&4 UILayoutGuideIdentifier=@"UIViewSafeAreaLayoutGuide" UILayoutGuideOwningViewIsLocked=T UILayoutGuideShouldBeArchived=T UILayoutGuideAllowsNegativeDimensions=T UILayoutGuideSystemConstraints=[
+NSLayoutConstraint(NSFirstItem=&10 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&4 NSSecondAttributeV2=3 NSSecondAttribute=3 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-top") 
+NSLayoutConstraint(NSFirstItem=&10 NSFirstAttributeV2=1 NSFirstAttribute=1 NSSecondItem=&4 NSSecondAttributeV2=1 NSSecondAttribute=1 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-left") 
+NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=4 NSFirstAttribute=4 NSSecondItem=&10 NSSecondAttributeV2=4 NSSecondAttribute=4 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-bottom") 
+NSLayoutConstraint(NSFirstItem=&4 NSFirstAttributeV2=2 NSFirstAttribute=2 NSSecondItem=&10 NSSecondAttributeV2=2 NSSecondAttribute=2 NSShouldBeArchived=F NSLayoutIdentifier=@"UIViewSafeAreaLayoutGuide-right")]) NSFirstAttributeV2=6 NSFirstAttribute=6 NSSecondItem=&5 NSSecondAttributeV2=6 NSSecondAttribute=6 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&11=NSLayoutConstraint(NSFirstItem=&5 NSFirstAttributeV2=5 NSFirstAttribute=5 NSSecondItem=&10 NSSecondAttributeV2=5 NSSecondAttribute=5 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d) =
+&12=NSLayoutConstraint(NSFirstItem=&5 NSFirstAttributeV2=3 NSFirstAttribute=3 NSSecondItem=&10 NSSecondAttributeV2=3 NSSecondAttribute=3 NSConstantV2=20d NSShouldBeArchived=T NSConstant=20d)) UIViewLayoutGuides=NSMutableArray(NSInlinedValue=T =&10) UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) UITitle=&13=@"First" UITabBarItem=
+&14=UITabBarItem(UIEnabled=T UITitle=@"Tab") UINavigationItem=
+&15=UINavigationItem(UITitle=&16=@"Item" UIAttributedTitle=NSAttributedString(NSString=&16 NSAttributes={}) UIRightBarButtonItem=
+&17=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=@"Go") UITitleView=
+&18=UIView(UIBounds=(0 0 120 30) UICenter=(60 15) UIBackgroundColor=UIColor|NSColor(UIColorComponentCount=4 UIRed=1f UIGreen=0.5f UIBlue=0f UIAlpha=1f NSRGB="1 0.5 0" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=36 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil) UICenterItemGroups=&19=[] UIRightBarButtonItems=[&17] UILargeTitleDisplayMode=0) UIStoryboardIdentifier=&13 UIRestorationIdentifier=&13 UIAutoresizesArchivedViewToFullSize=F UIToolbarItems=[
+&20=UIBarButtonItem(UIEnabled=T UIStyle=1 UITitle=@"Tool") 
+&21=UIBarButtonItem(UIEnabled=T UIIsSystemItem=T UISystemItem=5 UIStyle=1 UIHidesSharedBG=T)] UIModalPresentationStyle=2 UIHidesBottomBarWhenPushed=T UIClassName=&22=@"SampleOwner" UIOriginalClassName=&23=@"UIViewController") 
+&24=UITapGestureRecognizer(UIGestureRecognizer.allowedTouchTypes=15 UIGestureRecognizer.requiresExclusiveTouchType=T UITapGestureRecognizer._imp=
+UITapRecognizer()) 
+&25=UIViewController(UIView=
+&26=UIView(UIBounds=(0 0 300 500) UICenter=(150 250) UIBackgroundColor=&8 UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil)) 
+&27=UIClassSwapper(UINibName=@"Objects" UIClassName=&22 UIOriginalClassName=&23) 
+&28=UITableViewController(UIView=
+&29=UITableView(UIBounds=(0 0 393 852) UICenter=(196.5 426) UIBackgroundColor=UIColor|NSColor(UISystemColorName=@"groupTableViewBackgroundColor" UIColorComponentCount=4 UIRed=0.9490196f UIRed-Double=0.9490196078d UIGreen=0.9490196f UIGreen-Double=0.9490196078d UIBlue=0.96862745f UIBlue-Double=0.968627451d UIAlpha=1f NSRGB="0.949 0.949 0.969" NSColorSpace=2) UIDeepDrawRect=T UIOpaque=T UIAutoresizeSubviews=T UIAutoresizingMask=18 UIClipsToBounds=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIScrollViewIndicatorInsetAdjustmentBehavior=1 UIBouncesZoom=T UIAlwaysBounceVertical=T UIScrollViewContentInsetAdjustmentBehavior=0 UITableViewStyle=1 UIStyle=1 UISeparatorStyle=1 UISeparatorStyleIOS5AndLater=1 UIPrefetchingEnabled=T UIRowHeight=44f UISectionHeaderHeight=18f UISectionFooterHeight=18f UIEstimatedRowHeight=0f UIEstimatedSectionHeaderHeight=0f UIEstimatedSectionFooterHeight=0f UIFillerRowHeight=0d UISectionHeaderTopPadding=-1d UIInsetsContentViewsToSafeArea=T UISeparatorInsetReference=0)) 
+&30=UINavigationController(UINavigationBar=
+&31=UINavigationBar(UIBounds=(0 0 0 54) UICenter=(0 27) UIDeepDrawRect=T UIAutoresizeSubviews=T UIAutoresizingMask=2 UIViewContentHuggingPriority=@"{250, 250}" UIViewLayoutMargins=(0 0 0 0) UIViewLayoutMarginsAreDirectional=T UIViewSemanticContentAttribute=0 UIViewLargeContentStoredProperties=nil UIBarStyle=1 UIIsLocked=T UIDelegate=&30 UIBarPosition=2 UIBarTranslucence=1))] UINibObjectsKey=[&1 &2 &3 &24 &25 &27 &28 &30 &15 &14 &4 &20 &21 &26 &29 &31 &18 &17 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&32=@"" UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F) &9 &11 &12 &5 &7 
+UILayoutGuide(UILayoutGuideOwningView=nil UILayoutGuideIdentifier=&32 UILayoutGuideOwningViewIsLocked=F UILayoutGuideShouldBeArchived=F UILayoutGuideAllowsNegativeDimensions=F)] UINibConnectionsKey=[
+UIRuntimeOutletCollectionConnection(UILabel=@"gestureRecognizers" UISource=&7 UIDestination=NSMutableArray(NSInlinedValue=T =&24) runtimeCollectionClassName=@"NSArray" addsContentToExistingCollection=T) 
+UIRuntimeOutletConnection(UILabel=@"badge" UISource=&3 UIDestination=&5) 
+UIRuntimeOutletConnection(UILabel=@"item" UISource=&3 UIDestination=&17) 
+UIRuntimeOutletConnection(UILabel=@"panel" UISource=&3 UIDestination=&18) 
+UIRuntimeOutletConnection(UILabel=@"dataSource" UISource=&29 UIDestination=&28) 
+UIRuntimeOutletConnection(UILabel=@"delegate" UISource=&29 UIDestination=&28) 
+UIRuntimeOutletConnection(UILabel=@"other" UISource=&1 UIDestination=&4) 
+UIRuntimeEventConnection(UILabel=@"go:" UISource=&17 UIDestination=&1) 
+UIRuntimeEventConnection(UILabel=@"tap:" UISource=&24 UIDestination=&3)] UINibVisibleWindowsKey=&19 UINibAccessibilityConfigurationsKey=[
+UIRuntimeAccessibilityConfiguration(UIAccessibileObject=&5 UIAccessibilityLabel=@"A badge")] UINibTraitStorageListsKey=[
+_UITraitStorageList(UITopLevelObject=&3 UITraitStorages=[
+_UIAttributeTraitStorage(UIObject=&5 UIKeyPath=@"hidden" UIRecords=NSMutableArray(NSInlinedValue=T =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection(UITraitCollectionBuiltinTrait-_UITraitNameVerticalSizeClass=1) UIValue=NSNumber(NS.intval=1)) =
+_UIAttributeTraitStorageRecord(UITraitCollection=
+UITraitCollection() UIValue=NSNumber(NS.intval=0))))] UIDescendants=NSSet(NS.object.0=&5))] UINibKeyValuePairsKey=[
+UINibKeyValuePair(UIObject=&3 UIValue=@"Set" UIKeyPath=@"view.restorationIdentifier")] IBUINibLNEVersionKey=1)
+== made 16.4 - -
+== same 17.0 - Controllers.nib

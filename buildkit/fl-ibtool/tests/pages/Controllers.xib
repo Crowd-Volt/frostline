@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="SampleOwner">
+            <connections>
+                <outlet property="other" destination="one-vw-aaa" id="own-o1-aaa"/>
+            </connections>
+        </placeholder>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <viewController title="First" storyboardIdentifier="First" restorationIdentifier="First" autoresizesArchivedViewToFullSize="NO" hidesBottomBarWhenPushed="YES" modalPresentationStyle="formSheet" id="one-vc-aaa" customClass="SampleOwner">
+            <view key="view" contentMode="scaleToFill" id="one-vw-aaa">
+                <rect key="frame" x="0" y="0" width="393" height="852"/>
+                <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                <subviews>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Badge" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="one-l1-aaa">
+                        <rect key="frame" x="20" y="80" width="353" height="21"/>
+                        <accessibility key="accessibilityConfiguration" label="A badge"/>
+                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                        <nil key="textColor"/>
+                        <nil key="highlightedColor"/>
+                        <variation key="heightClass=compact" hidden="YES"/>
+                    </label>
+                    <view contentMode="scaleToFill" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="one-v1-aaa">
+                        <rect key="frame" x="20" y="200" width="200" height="100"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <color key="backgroundColor" red="0.2" green="0.4" blue="0.6" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <connections>
+                            <outletCollection property="gestureRecognizers" destination="one-g1-aaa" appends="YES" id="one-o6-aaa"/>
+                        </connections>
+                    </view>
+                </subviews>
+                <viewLayoutGuide key="safeArea" id="one-sa-aaa"/>
+                <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                <constraints>
+                    <constraint firstItem="one-l1-aaa" firstAttribute="top" secondItem="one-sa-aaa" secondAttribute="top" constant="20" id="one-c1-aaa"/>
+                    <constraint firstItem="one-l1-aaa" firstAttribute="leading" secondItem="one-sa-aaa" secondAttribute="leading" constant="20" id="one-c2-aaa"/>
+                    <constraint firstItem="one-sa-aaa" firstAttribute="trailing" secondItem="one-l1-aaa" secondAttribute="trailing" constant="20" id="one-c3-aaa"/>
+                </constraints>
+            </view>
+            <toolbarItems>
+                <barButtonItem title="Tool" id="one-b2-aaa"/>
+                <barButtonItem systemItem="flexibleSpace" id="one-b3-aaa"/>
+            </toolbarItems>
+            <navigationItem key="navigationItem" title="Item" id="one-n1-aaa">
+                <view key="titleView" contentMode="scaleToFill" id="one-t1-aaa">
+                    <rect key="frame" x="0" y="0" width="120" height="30"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <color key="backgroundColor" red="1" green="0.5" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                </view>
+                <barButtonItem key="rightBarButtonItem" title="Go" id="one-b1-aaa">
+                    <connections>
+                        <action selector="go:" destination="-1" id="one-o5-aaa"/>
+                    </connections>
+                </barButtonItem>
+            </navigationItem>
+            <tabBarItem key="tabBarItem" title="Tab" id="one-i1-aaa"/>
+            <userDefinedRuntimeAttributes>
+                <userDefinedRuntimeAttribute type="string" keyPath="view.restorationIdentifier" value="Set"/>
+            </userDefinedRuntimeAttributes>
+            <connections>
+                <outlet property="badge" destination="one-l1-aaa" id="one-o1-aaa"/>
+                <outlet property="item" destination="one-b1-aaa" id="one-o2-aaa"/>
+                <outlet property="panel" destination="one-t1-aaa" id="one-o3-aaa"/>
+            </connections>
+        </viewController>
+        <tapGestureRecognizer id="one-g1-aaa">
+            <connections>
+                <action selector="tap:" destination="one-vc-aaa" id="one-o7-aaa"/>
+            </connections>
+        </tapGestureRecognizer>
+        <viewController id="two-vc-aaa">
+            <view key="view" contentMode="scaleToFill" id="two-vw-aaa">
+                <rect key="frame" x="0" y="0" width="300" height="500"/>
+                <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                <subviews/>
+                <viewLayoutGuide key="safeArea" id="two-sa-aaa"/>
+                <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+            </view>
+            <size key="freeformSize" width="300" height="500"/>
+        </viewController>
+        <viewController nibName="Objects" id="thr-vc-aaa" customClass="SampleOwner"/>
+        <tableViewController id="fou-vc-aaa">
+            <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" style="grouped" separatorStyle="default" rowHeight="44" sectionHeaderHeight="18" sectionFooterHeight="18" id="fou-vw-aaa">
+                <rect key="frame" x="0" y="0" width="393" height="852"/>
+                <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                <color key="backgroundColor" systemColor="groupTableViewBackgroundColor"/>
+                <connections>
+                    <outlet property="dataSource" destination="fou-vc-aaa" id="fou-o1-aaa"/>
+                    <outlet property="delegate" destination="fou-vc-aaa" id="fou-o2-aaa"/>
+                </connections>
+            </tableView>
+        </tableViewController>
+        <navigationController id="fiv-vc-aaa">
+            <navigationBar key="navigationBar" contentMode="scaleToFill" barStyle="black" id="fiv-br-aaa">
+                <rect key="frame" x="0" y="0" width="393" height="44"/>
+                <autoresizingMask key="autoresizingMask"/>
+            </navigationBar>
+        </navigationController>
+    </objects>
+    <resources>
+        <systemColor name="groupTableViewBackgroundColor">
+            <color red="0.94901960780000005" green="0.94901960780000005" blue="0.96862745100000003" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

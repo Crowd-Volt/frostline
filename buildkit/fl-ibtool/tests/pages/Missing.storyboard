@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="mis-vc">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="mis-sc">
+            <objects>
+                <viewController storyboardIdentifier="mis" title="Missing" id="mis-vc" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="mis-vw">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" contentMode="left" text="A" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="l01-00-mis">
+                                <rect key="frame" x="10" y="100" width="50" height="20"/>
+                                <fontDescription key="fontDescription" style="UICTFontTextStyleSubheadline"/>
+                            </label>
+                            <label opaque="NO" contentMode="left" text="A" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="l02-00-mis">
+                                <rect key="frame" x="10" y="130" width="50" height="20"/>
+                                <fontDescription key="fontDescription" style="UICTFontTextStyleSubheadline"/>
+                            </label>
+                            <label opaque="NO" contentMode="left" text="A" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="l03-00-mis">
+                                <rect key="frame" x="10" y="160" width="50" height="20"/>
+                                <animations/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <color key="backgroundColor" name="Missing"/>
+                            </label>
+                            <button opaque="NO" contentMode="scaleToFill" fixedFrame="YES" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="bt1-00-aaa">
+                                <rect key="frame" x="0" y="300" width="50" height="30"/>
+                                <fontDescription key="fontDescription" style="Unknown"/>
+                                <state key="normal" title="x" image="inside"/>
+                            </button>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleToFill" fixedFrame="YES" image="inside" highlightedImage="elsewhere" translatesAutoresizingMaskIntoConstraints="NO" id="im1-00-mis">
+                                <rect key="frame" x="0" y="340" width="25" height="25"/>
+                            </imageView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleToFill" fixedFrame="YES" image="star" catalog="system" translatesAutoresizingMaskIntoConstraints="NO" id="im2-00-mis">
+                                <rect key="frame" x="40" y="340" width="25" height="25"/>
+                                <preferredSymbolConfiguration key="preferredSymbolConfiguration"/>
+                            </imageView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleToFill" fixedFrame="YES" image="star" catalog="system" translatesAutoresizingMaskIntoConstraints="NO" id="im3-00-mis">
+                                <rect key="frame" x="80" y="340" width="25" height="25"/>
+                                <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="pointSize" pointSize="0.0" weight="bold"/>
+                            </imageView>
+                            <button opaque="NO" contentMode="scaleToFill" fixedFrame="YES" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="bt2-00-mis">
+                                <rect key="frame" x="120" y="340" width="100" height="30"/>
+                                <state key="normal" title="x"/>
+                                <buttonConfiguration key="configuration" style="plain" image="star" catalog="system" title="x">
+                                    <preferredSymbolConfiguration key="preferredSymbolConfigurationForImage"/>
+                                </buttonConfiguration>
+                            </button>
+                            <navigationBar contentMode="scaleToFill" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="nb1-00-mis">
+                                <rect key="frame" x="0" y="400" width="393" height="44"/>
+                                <textAttributes key="titleTextAttributes">
+                                    <color key="textColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                </textAttributes>
+                                <textAttributes key="largeTitleTextAttributes">
+                                    <color key="textColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                </textAttributes>
+                            </navigationBar>
+                        </subviews>
+                    </view>
+                    <connections/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="mis-fr" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="elsewhere" width="25" height="25"/>
+        <image name="star" catalog="system" width="128" height="122"/>
+        <image name="inside" width="25" height="25">
+            <mutableData key="keyedArchiveRepresentation">
+YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8Q
+D05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGoCwwZGiAkKC5VJG51bGzWDQ4PEBESExQVFhcYVk5T
+U2l6ZV5OU1Jlc2l6aW5nTW9kZVYkY2xhc3NcTlNJbWFnZUZsYWdzVk5TUmVwc1dOU0NvbG9ygAIQ
+AIADEiDAAACABIAGWHsyNSwgMjV90hscHR5aJGNsYXNzbmFtZVgkY2xhc3Nlc1dOU0ltYWdloh0f
+WE5TT2JqZWN00iEPIiNaTlMub2JqZWN0c6CABdIbHCUmXk5TTXV0YWJsZUFycmF5oyUnH1dOU0Fy
+cmF50ykqDyssLVdOU1doaXRlXE5TQ29sb3JTcGFjZUQwIDAAEAOAB9IbHBIvohIfAAgAEQAaACQA
+KQAyADcASQBMAFEAUwBcAGIAbwB2AIUAjACZAKAAqACqAKwArgCzALUAtwDAAMUA0ADZAOEA5ADt
+APIA/QD+AQABBQEUARgBIAEnAS8BPAFBAUMBRQFKAAAAAAAAAgEAAAAAAAAAMAAAAAAAAAAAAAAA
+AAAAAU0
+            </mutableData>
+        </image>
+    </resources>
+    <color key="tintColor" name="MissingTint"/>
+</document>

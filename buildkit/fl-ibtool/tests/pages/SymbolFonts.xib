@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+  <dependencies>
+    <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+  </dependencies>
+  <objects>
+    <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner"/>
+    <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+    <view contentMode="scaleToFill" id="V">
+      <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+      <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+      <subviews>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I0">
+          <rect key="frame" x="10" y="60" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="semibold" pointSize="17"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I1">
+          <rect key="frame" x="70" y="60" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" pointSize="18"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I2">
+          <rect key="frame" x="130" y="60" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="boldSystem" pointSize="19"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I3">
+          <rect key="frame" x="190" y="60" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="italicSystem" pointSize="20"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I4">
+          <rect key="frame" x="250" y="60" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" name="HelveticaNeue-Bold" family="Helvetica Neue" pointSize="21"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I5">
+          <rect key="frame" x="310" y="60" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" name="HelveticaNeue" family="Helvetica Neue" pointSize="22"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I6">
+          <rect key="frame" x="10" y="120" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font" scale="large" weight="bold"><fontDescription key="fontDescription" type="system" weight="light" pointSize="23"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I7">
+          <rect key="frame" x="70" y="120" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font" weight="thin"><fontDescription key="fontDescription" name="HelveticaNeue" family="Helvetica Neue" pointSize="24"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I8">
+          <rect key="frame" x="130" y="120" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font" scale="small"/>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I9">
+          <rect key="frame" x="190" y="120" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="black" pointSize="0.0"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I10">
+          <rect key="frame" x="250" y="120" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" name="OwnFont-Bold" family="Own Font" pointSize="25"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I11">
+          <rect key="frame" x="310" y="120" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="ultraLight" pointSize="13.5"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I12">
+          <rect key="frame" x="10" y="180" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="thin" pointSize="26"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I13">
+          <rect key="frame" x="70" y="180" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="medium" pointSize="27"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I14">
+          <rect key="frame" x="130" y="180" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="heavy" pointSize="28"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I15">
+          <rect key="frame" x="190" y="180" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="bold" pointSize="29"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I16">
+          <rect key="frame" x="250" y="180" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" name="AvenirNext-DemiBold" family="Avenir Next" pointSize="30"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I17">
+          <rect key="frame" x="310" y="180" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" name="Georgia-Italic" family="Georgia" pointSize="31"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I18">
+          <rect key="frame" x="10" y="240" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="system" weight="semibold"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I19">
+          <rect key="frame" x="70" y="240" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" name="HelveticaNeue" family="Helvetica Neue"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I20">
+          <rect key="frame" x="130" y="240" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font" pointSize="40"><fontDescription key="fontDescription" type="system" pointSize="32"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I21">
+          <rect key="frame" x="190" y="240" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font" weight="unspecified"><fontDescription key="fontDescription" type="system" weight="heavy" pointSize="33"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I22">
+          <rect key="frame" x="10" y="300" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="italicSystem"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I23">
+          <rect key="frame" x="70" y="300" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="italicSystem" pointSize="0.0"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I24">
+          <rect key="frame" x="130" y="300" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="boldSystem"/></preferredSymbolConfiguration>
+        </imageView>
+        <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="star.fill" catalog="system" id="I25">
+          <rect key="frame" x="190" y="300" width="50" height="49"/>
+          <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+          <preferredSymbolConfiguration key="preferredSymbolConfiguration" configurationType="font"><fontDescription key="fontDescription" type="boldSystem" pointSize="0.0"/></preferredSymbolConfiguration>
+        </imageView>
+      </subviews>
+    </view>
+  </objects>
+  <resources>
+    <image name="star.fill" catalog="system" width="128" height="116"/>
+  </resources>
+</document>

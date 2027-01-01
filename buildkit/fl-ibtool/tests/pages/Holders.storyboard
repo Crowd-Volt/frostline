@@ -1,0 +1,225 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="one-ho-ctl">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--HolderViews-->
+        <scene sceneID="one-sc-hol">
+            <objects>
+                <viewController storyboardIdentifier="HolderViews" id="one-ho-ctl" sceneMemberID="viewController" customClass="SampleHolders">
+                    <view key="view" contentMode="scaleToFill" id="root-ho-vw">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="box-ho-vw1">
+                                <rect key="frame" x="20" y="79" width="300" height="200"/>
+                                <subviews>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="inn-ho-vw1">
+                                        <rect key="frame" x="10" y="10" width="120" height="100"/>
+                                        <subviews>
+                                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="dep-ho-vw1">
+                                                <rect key="frame" x="5" y="5" width="40" height="20"/>
+                                                <color key="backgroundColor" systemColor="systemRedColor"/>
+                                            </view>
+                                        </subviews>
+                                        <color key="backgroundColor" systemColor="systemBlueColor"/>
+                                        <viewLayoutGuide key="safeArea" id="ins-ho-gui"/>
+                                    </view>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="sid-ho-vw1">
+                                        <rect key="frame" x="140" y="10" width="60" height="100"/>
+                                        <color key="backgroundColor" systemColor="systemGreenColor"/>
+                                        <constraints>
+                                            <constraint firstItem="root-ho-vw" firstAttribute="leading" secondItem="box-ho-vw1" secondAttribute="leading" constant="-20" id="far-ho-con"/>
+                                        </constraints>
+                                    </view>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="low-ho-vw1">
+                                        <rect key="frame" x="10" y="120" width="200" height="70"/>
+                                        <color key="backgroundColor" systemColor="systemOrangeColor"/>
+                                        <constraints>
+                                            <constraint firstAttribute="height" constant="70" customClass="SampleConstraint" id="cls-ho-con"/>
+                                        </constraints>
+                                    </view>
+                                </subviews>
+                                <color key="backgroundColor" systemColor="systemGray5Color"/>
+                            </view>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemGray5Color"/>
+                        <constraints>
+                            <constraint firstItem="box-ho-vw1" firstAttribute="top" secondItem="saf-ho-gui" secondAttribute="top" constant="20" id="k03-ho-con"/>
+                            <constraint firstItem="box-ho-vw1" firstAttribute="height" constant="200" id="k04-ho-con"/>
+                            <constraint firstItem="sid-ho-vw1" firstAttribute="leading" secondItem="inn-ho-vw1" secondAttribute="trailing" constant="10" id="sib-ho-con"/>
+                            <constraint firstItem="sid-ho-vw1" firstAttribute="top" secondItem="inn-ho-vw1" secondAttribute="top" id="k06-ho-con"/>
+                            <constraint firstItem="box-ho-vw1" firstAttribute="width" constant="300" id="k07-ho-con"/>
+                            <constraint firstItem="inn-ho-vw1" firstAttribute="leading" secondItem="box-ho-vw1" secondAttribute="leading" constant="10" id="mov-ho-con"/>
+                            <constraint firstItem="inn-ho-vw1" firstAttribute="top" secondItem="box-ho-vw1" secondAttribute="top" constant="10" id="k09-ho-con"/>
+                            <constraint firstItem="inn-ho-vw1" firstAttribute="width" constant="120" id="k10-ho-con"/>
+                            <constraint firstItem="inn-ho-vw1" firstAttribute="height" constant="100" id="k11-ho-con"/>
+                            <constraint firstItem="dep-ho-vw1" firstAttribute="leading" secondItem="inn-ho-vw1" secondAttribute="leading" constant="5" id="k12-ho-con"/>
+                            <constraint firstItem="dep-ho-vw1" firstAttribute="top" secondItem="inn-ho-vw1" secondAttribute="top" constant="5" id="k13-ho-con"/>
+                            <constraint firstItem="dep-ho-vw1" firstAttribute="width" secondItem="dep-ho-vw1" secondAttribute="height" multiplier="2:1" id="k14-ho-con"/>
+                            <constraint firstItem="dep-ho-vw1" firstAttribute="height" constant="20" id="k15-ho-con"/>
+                            <constraint firstItem="dep-ho-vw1" firstAttribute="width" secondItem="inn-ho-vw1" secondAttribute="width" multiplier="0.5" id="mask-ho-cn"/>
+                            <constraint firstItem="sid-ho-vw1" firstAttribute="width" constant="60" id="k17-ho-con"/>
+                            <constraint firstItem="sid-ho-vw1" firstAttribute="height" secondItem="inn-ho-vw1" secondAttribute="height" id="k18-ho-con"/>
+                            <constraint firstItem="low-ho-vw1" firstAttribute="leading" secondItem="box-ho-vw1" secondAttribute="leading" constant="10" id="k19-ho-con"/>
+                            <constraint firstItem="low-ho-vw1" firstAttribute="top" secondItem="inn-ho-vw1" secondAttribute="bottom" constant="10" id="k20-ho-con"/>
+                            <constraint firstItem="low-ho-vw1" firstAttribute="width" constant="200" id="k21-ho-con"/>
+                            <constraint firstItem="ins-ho-gui" firstAttribute="bottom" secondItem="inn-ho-vw1" secondAttribute="bottom" id="k22-ho-con"/>
+                        </constraints>
+                        <viewLayoutGuide key="safeArea" id="saf-ho-gui"/>
+                        <variation key="default">
+                            <mask key="constraints">
+                                <exclude reference="mask-ho-cn"/>
+                            </mask>
+                        </variation>
+                    </view>
+                    <connections>
+                        <outlet property="moved" destination="mov-ho-con" id="o01-ho-out"/>
+                        <outlet property="sibling" destination="sib-ho-con" id="o02-ho-out"/>
+                        <outlet property="far" destination="far-ho-con" id="o03-ho-out"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="one-fr-hol" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <!--HolderCells-->
+        <scene sceneID="two-sc-hol">
+            <objects>
+                <tableViewController storyboardIdentifier="HolderCells" id="two-ho-ctl" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="28" sectionFooterHeight="28" id="tbl-ho-vw1">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <prototypes>
+                            <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="Row" id="row-ho-cel">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="90"/>
+                                <autoresizingMask key="autoresizingMask"/>
+                                <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="row-ho-cel" id="row-cv-cel">
+                                    <rect key="frame" x="0.0" y="0.0" width="393" height="90"/>
+                                    <autoresizingMask key="autoresizingMask"/>
+                                    <subviews>
+                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="One" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="one-ho-lab">
+                                            <rect key="frame" x="20" y="10" width="200" height="20"/>
+                                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                            <nil key="textColor"/>
+                                            <nil key="highlightedColor"/>
+                                        </label>
+                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Two" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="two-ho-lab">
+                                            <rect key="frame" x="20" y="40" width="200" height="20"/>
+                                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                            <nil key="textColor"/>
+                                            <nil key="highlightedColor"/>
+                                        </label>
+                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="sqr-ho-vw1">
+                                            <rect key="frame" x="340" y="10" width="30" height="30"/>
+                                            <color key="backgroundColor" systemColor="systemRedColor"/>
+                                        </view>
+                                    </subviews>
+                                    <constraints>
+                                        <constraint firstItem="one-ho-lab" firstAttribute="leading" secondItem="row-cv-cel" secondAttribute="leading" constant="20" id="k23-ho-con"/>
+                                        <constraint firstItem="two-ho-lab" firstAttribute="top" secondItem="one-ho-lab" secondAttribute="bottom" constant="10" id="k24-ho-con"/>
+                                        <constraint firstItem="two-ho-lab" firstAttribute="leading" secondItem="one-ho-lab" secondAttribute="leading" id="k25-ho-con"/>
+                                    </constraints>
+                                </tableViewCellContentView>
+                                <constraints>
+                                    <constraint firstItem="one-ho-lab" firstAttribute="top" secondItem="row-cv-cel" secondAttribute="top" constant="10" id="k26-ho-con"/>
+                                    <constraint firstItem="row-ho-cel" firstAttribute="trailing" secondItem="sqr-ho-vw1" secondAttribute="trailing" constant="23" id="k27-ho-con"/>
+                                    <constraint firstItem="sqr-ho-vw1" firstAttribute="top" secondItem="row-ho-cel" secondAttribute="top" constant="10" id="k28-ho-con"/>
+                                    <constraint firstItem="sqr-ho-vw1" firstAttribute="width" constant="30" id="k29-ho-con"/>
+                                    <constraint firstItem="sqr-ho-vw1" firstAttribute="height" secondItem="sqr-ho-vw1" secondAttribute="width" id="k30-ho-con"/>
+                                    <constraint firstItem="row-cv-cel" firstAttribute="bottom" secondItem="two-ho-lab" secondAttribute="bottom" constant="30" relation="greaterThanOrEqual" id="k31-ho-con"/>
+                                </constraints>
+                                <viewLayoutGuide key="safeArea" id="rsf-ho-gui"/>
+                            </tableViewCell>
+                            <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="Head" textLabel="ttl-ho-lab" detailTextLabel="sub-ho-lab" style="IBUITableViewCellStyleSubtitle" id="hea-ho-cel">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="60"/>
+                                <autoresizingMask key="autoresizingMask"/>
+                                <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="hea-ho-cel" id="hea-cv-cel">
+                                    <rect key="frame" x="0.0" y="0.0" width="393" height="60"/>
+                                    <autoresizingMask key="autoresizingMask"/>
+                                    <subviews>
+                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="ttl-ho-lab">
+                                            <rect key="frame" x="16" y="10" width="36" height="20"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                            <nil key="textColor"/>
+                                            <nil key="highlightedColor"/>
+                                        </label>
+                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Detail" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="sub-ho-lab">
+                                            <rect key="frame" x="16" y="32" width="44" height="15"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                            <nil key="textColor"/>
+                                            <nil key="highlightedColor"/>
+                                        </label>
+                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="dot-ho-vw1">
+                                            <rect key="frame" x="300" y="20" width="20" height="20"/>
+                                            <color key="backgroundColor" systemColor="systemBlueColor"/>
+                                        </view>
+                                    </subviews>
+                                    <constraints>
+                                        <constraint firstItem="dot-ho-vw1" firstAttribute="width" constant="20" id="k32-ho-con"/>
+                                        <constraint firstItem="dot-ho-vw1" firstAttribute="height" constant="20" id="k33-ho-con"/>
+                                    </constraints>
+                                </tableViewCellContentView>
+                                <constraints>
+                                    <constraint firstItem="hea-ho-cel" firstAttribute="trailing" secondItem="dot-ho-vw1" secondAttribute="trailing" constant="40" id="k34-ho-con"/>
+                                    <constraint firstItem="dot-ho-vw1" firstAttribute="centerY" secondItem="hea-ho-cel" secondAttribute="centerY" id="k35-ho-con"/>
+                                </constraints>
+                                <viewLayoutGuide key="safeArea" id="hsf-ho-gui"/>
+                            </tableViewCell>
+                            <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="Inner" id="inr-ho-cel">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="60"/>
+                                <autoresizingMask key="autoresizingMask"/>
+                                <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="inr-ho-cel" id="inr-cv-cel">
+                                    <rect key="frame" x="0.0" y="0.0" width="393" height="60"/>
+                                    <autoresizingMask key="autoresizingMask"/>
+                                    <subviews>
+                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="Inner" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="pic-ho-lab">
+                                            <rect key="frame" x="16" y="20" width="60" height="20"/>
+                                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                            <nil key="textColor"/>
+                                            <nil key="highlightedColor"/>
+                                        </label>
+                                    </subviews>
+                                </tableViewCellContentView>
+                                <constraints>
+                                    <constraint firstItem="pic-ho-lab" firstAttribute="leading" secondItem="inr-cv-cel" secondAttribute="leadingMargin" id="k36-ho-con"/>
+                                    <constraint firstItem="pic-ho-lab" firstAttribute="centerY" secondItem="inr-cv-cel" secondAttribute="centerY" id="k37-ho-con"/>
+                                </constraints>
+                            </tableViewCell>
+                        </prototypes>
+                    </tableView>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="two-fr-hol" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemBlueColor">
+            <color red="0.0" green="0.47843137250000001" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGray5Color">
+            <color red="0.89803921570000002" green="0.89803921570000002" blue="0.91764705879999997" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemGreenColor">
+            <color red="0.20392156859999999" green="0.78039215689999997" blue="0.34901960780000002" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemOrangeColor">
+            <color red="1" green="0.58431372550000005" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemRedColor">
+            <color red="1" green="0.23137254900000001" blue="0.18823529410000001" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>

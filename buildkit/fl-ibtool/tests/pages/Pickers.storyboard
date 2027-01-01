@@ -1,0 +1,339 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="seg-vc-aaa">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="seg-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Segments" id="seg-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="seg-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <segmentedControl contentMode="scaleToFill" selectedSegmentIndex="0" segmentControlStyle="plain" toolTip="The first" contentHorizontalAlignment="left" contentVerticalAlignment="top" id="seg-s0-aaa">
+                                <rect key="frame" x="20" y="80" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <segments>
+                                    <segment title="First"/>
+                                    <segment title="Second"/>
+                                </segments>
+                                <connections>
+                                    <action selector="pick:" destination="seg-vc-aaa" eventType="valueChanged" id="seg-a0-aaa"/>
+                                </connections>
+                            </segmentedControl>
+                            <segmentedControl contentMode="scaleToFill" selectedSegmentIndex="2" id="seg-s1-aaa">
+                                <rect key="frame" x="20" y="130" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <segments>
+                                    <segment title="A"/>
+                                    <segment title="B"/>
+                                    <segment title="C"/>
+                                    <segment title="D"/>
+                                </segments>
+                            </segmentedControl>
+                            <segmentedControl contentMode="scaleToFill" momentary="YES" springLoaded="YES" id="seg-s2-aaa">
+                                <rect key="frame" x="20" y="180" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <segments>
+                                    <segment title="Only"/>
+                                </segments>
+                            </segmentedControl>
+                            <segmentedControl contentMode="scaleToFill" selectedSegmentIndex="1" apportionsSegmentWidthsByContent="YES" id="seg-s3-aaa">
+                                <rect key="frame" x="20" y="230" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <segments>
+                                    <segment title="">
+                                        <imageReference key="image" image="star" catalog="system" symbolScale="large"/>
+                                    </segment>
+                                    <segment title="Wide" width="120"/>
+                                    <segment title="Off" enabled="NO"/>
+                                    <segment title="Moved" width="60.5">
+                                        <size key="contentOffset" width="3" height="-4"/>
+                                    </segment>
+                                </segments>
+                                <color key="backgroundColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="tintColor" red="0" green="0.5" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <color key="selectedSegmentTintColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </segmentedControl>
+                            <segmentedControl contentMode="scaleToFill" enabled="NO" alpha="0.75" selectedSegmentIndex="9" id="seg-s4-aaa">
+                                <rect key="frame" x="20" y="280" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <segments>
+                                    <segment title="First"/>
+                                    <segment title="Second"/>
+                                </segments>
+                            </segmentedControl>
+                            <segmentedControl contentMode="scaleToFill" opaque="NO" horizontalHuggingPriority="251" verticalHuggingPriority="751" id="seg-s5-aaa">
+                                <rect key="frame" x="20" y="330" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </segmentedControl>
+                            <segmentedControl contentMode="scaleToFill" selectedSegmentIndex="0" customClass="SampleSegments" id="seg-s6-aaa">
+                                <rect key="frame" x="20" y="380" width="350" height="32"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <segments>
+                                    <segment title="First"/>
+                                    <segment title="Second"/>
+                                </segments>
+                                <color key="selectedSegmentTintColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <accessibility key="accessibilityConfiguration" label="Pages"/>
+                                <variation key="heightClass=compact" hidden="YES">
+                                    <color key="selectedSegmentTintColor" red="0" green="0.5" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                </variation>
+                            </segmentedControl>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="seg-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <connections>
+                        <outlet property="pages" destination="seg-s6-aaa" id="seg-o1-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="seg-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="dat-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Dates" id="dat-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="dat-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <datePicker contentMode="scaleToFill" datePickerMode="date" minuteInterval="1" style="compact" contentHorizontalAlignment="center" contentVerticalAlignment="center" id="dat-d0-aaa">
+                                <rect key="frame" x="20" y="60" width="320" height="120"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <date key="minimumDate" timeIntervalSinceReferenceDate="-31536000"/>
+                                <date key="maximumDate" timeIntervalSinceReferenceDate="820454400.5"/>
+                                <connections>
+                                    <action selector="pick:" destination="dat-vc-aaa" eventType="valueChanged" id="dat-a0-aaa"/>
+                                </connections>
+                            </datePicker>
+                            <datePicker contentMode="scaleToFill" minuteInterval="1" useCurrentDate="NO" id="dat-d1-aaa">
+                                <rect key="frame" x="20" y="190" width="320" height="120"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <date key="date" timeIntervalSinceReferenceDate="757382400"/>
+                            </datePicker>
+                            <datePicker contentMode="scaleToFill" datePickerMode="time" minuteInterval="15" useCurrentDate="NO" style="wheels" id="dat-d2-aaa">
+                                <rect key="frame" x="20" y="320" width="320" height="120"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <locale key="locale" localeIdentifier="nl_NL"/>
+                                <date key="date" timeIntervalSinceReferenceDate="757384200"/>
+                            </datePicker>
+                            <datePicker contentMode="scaleToFill" datePickerMode="countDownTimer" minuteInterval="5" style="wheels" id="dat-d3-aaa">
+                                <rect key="frame" x="20" y="450" width="320" height="120"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </datePicker>
+                            <datePicker contentMode="scaleToFill" datePickerMode="dateAndTime" style="inline" enabled="NO" useCurrentDate="NO" id="dat-d4-aaa">
+                                <rect key="frame" x="20" y="580" width="320" height="120"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <date key="date" timeIntervalSinceReferenceDate="700000000.25"/>
+                                <color key="tintColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </datePicker>
+                            <datePicker contentMode="scaleToFill" style="compact" toolTip="The day" minuteInterval="1" useCurrentDate="NO" id="dat-d5-aaa">
+                                <rect key="frame" x="20" y="710" width="320" height="120"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <locale key="locale" localeIdentifier="nl_NL"/>
+                                <date key="date" timeIntervalSinceReferenceDate="757382400"/>
+                            </datePicker>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="dat-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dat-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="pic-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Pickers" id="pic-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="pic-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <pickerView contentMode="scaleToFill" id="pic-p1-aaa">
+                                <rect key="frame" x="20" y="60" width="350" height="160"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <accessibility key="accessibilityConfiguration" hint="Turn it" label="Rows"/>
+                                <connections>
+                                    <outlet property="dataSource" destination="pic-vc-aaa" id="pic-o1-aaa"/>
+                                    <outlet property="delegate" destination="pic-vc-aaa" id="pic-o2-aaa"/>
+                                </connections>
+                            </pickerView>
+                            <pickerView contentMode="scaleToFill" opaque="NO" userInteractionEnabled="NO" horizontalHuggingPriority="251" id="pic-p2-aaa">
+                                <rect key="frame" x="20" y="230" width="350" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                            </pickerView>
+                            <colorWell contentMode="scaleToFill" id="pic-w1-aaa">
+                                <rect key="frame" x="20" y="350" width="44" height="44"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <action selector="colour:" destination="pic-vc-aaa" eventType="valueChanged" id="pic-a1-aaa"/>
+                                </connections>
+                            </colorWell>
+                            <colorWell contentMode="scaleToFill" supportsAlpha="NO" title="Pick one" enabled="NO" id="pic-w2-aaa">
+                                <rect key="frame" x="80" y="350" width="44" height="44"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="selectedColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <variation key="widthClass=regular">
+                                    <color key="selectedColor" red="0" green="0.5" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                </variation>
+                            </colorWell>
+                            <colorWell contentMode="scaleToFill" id="pic-w3-aaa">
+                                <rect key="frame" x="140" y="350" width="44" height="44"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <string key="title">Twolines</string>
+                                <color key="selectedColor" systemColor="systemTealColor"/>
+                            </colorWell>
+                            <pasteControl contentMode="scaleToFill" id="pic-c0-aaa">
+                                <rect key="frame" x="20" y="410" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" displayMode="iconOnly" id="pic-c1-aaa">
+                                <rect key="frame" x="110" y="410" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" displayMode="labelOnly" cornerStyle="capsule" id="pic-c2-aaa">
+                                <rect key="frame" x="200" y="410" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" cornerStyle="fixed" enabled="NO" id="pic-c3-aaa">
+                                <rect key="frame" x="290" y="410" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" cornerStyle="dynamic" id="pic-c4-aaa">
+                                <rect key="frame" x="20" y="460" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" cornerStyle="small" id="pic-c5-aaa">
+                                <rect key="frame" x="110" y="460" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" cornerStyle="medium" id="pic-c6-aaa">
+                                <rect key="frame" x="200" y="460" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <pasteControl contentMode="scaleToFill" cornerStyle="large" id="pic-c7-aaa">
+                                <rect key="frame" x="290" y="460" width="80" height="40"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pasteControl>
+                            <scrollView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" id="pic-s1-aaa">
+                                <rect key="frame" x="20" y="520" width="350" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <subviews>
+                                    <refreshControl opaque="NO" multipleTouchEnabled="YES" contentMode="center" id="pic-r1-aaa">
+                                        <rect key="frame" x="0" y="0" width="1000" height="1000"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                    </refreshControl>
+                                </subviews>
+                            </scrollView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="pic-sa-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pic-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="ref-sc-aaa">
+            <objects>
+                <tableViewController storyboardIdentifier="Refresh" id="ref-vc-aaa" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="grouped" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="-1" estimatedSectionHeaderHeight="-1" sectionFooterHeight="-1" estimatedSectionFooterHeight="-1" id="ref-tv-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <view key="tableHeaderView" contentMode="scaleToFill" id="ref-h1-aaa">
+                            <rect key="frame" x="0" y="0" width="393" height="50"/>
+                            <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                        </view>
+                        <view key="tableFooterView" contentMode="scaleToFill" id="ref-f1-aaa">
+                            <rect key="frame" x="0" y="0" width="393" height="60"/>
+                            <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                        </view>
+                    </tableView>
+                    <refreshControl key="refreshControl" opaque="NO" multipleTouchEnabled="YES" contentMode="center" enabled="NO" contentHorizontalAlignment="center" contentVerticalAlignment="center" id="ref-r1-aaa">
+                        <rect key="frame" x="0" y="0" width="1000" height="1000"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <attributedString key="attributedTitle">
+                            <fragment content="Pull">
+                                <attributes>
+                                    <color key="NSColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                </attributes>
+                            </fragment>
+                        </attributedString>
+                        <color key="tintColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <accessibility key="accessibilityConfiguration" label="Refresh"/>
+                        <connections>
+                            <action selector="refresh:" destination="ref-vc-aaa" eventType="valueChanged" id="ref-a1-aaa"/>
+                        </connections>
+                    </refreshControl>
+                    <connections>
+                        <outlet property="refresher" destination="ref-r1-aaa" id="ref-o1-aaa"/>
+                        <outlet property="footer" destination="ref-f1-aaa" id="ref-o2-aaa"/>
+                    </connections>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="ref-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+        <scene sceneID="pla-sc-aaa">
+            <objects>
+                <tableViewController storyboardIdentifier="Plain" id="pla-vc-aaa" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="-1" estimatedSectionHeaderHeight="-1" sectionFooterHeight="-1" estimatedSectionFooterHeight="-1" id="pla-tv-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <datePicker key="tableHeaderView" contentMode="scaleToFill" minuteInterval="1" useCurrentDate="NO" style="wheels" id="pla-h1-aaa">
+                            <rect key="frame" x="0" y="0" width="393" height="162"/>
+                            <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                            <date key="date" timeIntervalSinceReferenceDate="757382400"/>
+                        </datePicker>
+                        <view key="tableFooterView" contentMode="scaleToFill" id="pla-f1-aaa">
+                            <rect key="frame" x="0" y="0" width="393" height="60"/>
+                            <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                        </view>
+                    </tableView>
+                    <refreshControl key="refreshControl" opaque="NO" multipleTouchEnabled="YES" contentMode="center" id="pla-r1-aaa">
+                        <rect key="frame" x="0" y="0" width="1000" height="1000"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <attributedString key="attributedTitle">
+                            <fragment content="Pull">
+                                <attributes>
+                                    <color key="NSColor" red="1" green="0.25" blue="0.5" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                </attributes>
+                            </fragment>
+                            <fragment content=" more">
+                                <attributes>
+                                    <color key="NSColor" red="0" green="0.5" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                    <paragraphStyle key="NSParagraphStyle" alignment="center" lineBreakMode="wordWrapping" baseWritingDirection="natural"/>
+                                </attributes>
+                            </fragment>
+                        </attributedString>
+                    </refreshControl>
+                    <connections>
+                        <outletCollection property="parts" destination="pla-r1-aaa" id="pla-o1-aaa"/>
+                        <outletCollection property="parts" destination="pla-h1-aaa" id="pla-o2-aaa"/>
+                        <outletCollection property="parts" destination="pla-f1-aaa" id="pla-o3-aaa"/>
+                    </connections>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pla-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0" y="0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="star" catalog="system" width="128" height="122"/>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemTealColor">
+            <color red="0.18823529411764706" green="0.69019607843137254" blue="0.7803921568627451" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>

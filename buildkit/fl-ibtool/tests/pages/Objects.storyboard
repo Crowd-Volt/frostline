@@ -1,0 +1,434 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="key-vc-aaa">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Keyboard-->
+        <scene sceneID="key-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Keyboard" customClass="SampleOwner" id="key-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="key-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <textField opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="center" borderStyle="roundedRect" placeholder="Message" textAlignment="natural" minimumFontSize="17" translatesAutoresizingMaskIntoConstraints="NO" id="key-f0-aaa">
+                                <rect key="frame" x="20" y="774" width="353" height="34"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                                <textInputTraits key="textInputTraits"/>
+                            </textField>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Note" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="key-l0-aaa">
+                                <rect key="frame" x="20" y="79" width="200" height="21"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="key-v0-aaa">
+                                <rect key="frame" x="20" y="120" width="200" height="100"/>
+                                <viewLayoutGuide key="safeArea" id="key-g2-aaa"/>
+                                <viewLayoutGuide key="keyboard" followsUndockedKeyboard="YES" id="key-g3-aaa"/>
+                                <constraints>
+                                    <constraint firstItem="key-g3-aaa" firstAttribute="top" secondItem="key-v0-aaa" secondAttribute="top" constant="10" id="key-c9-aaa"/>
+                                </constraints>
+                            </view>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="key-g0-aaa"/>
+                        <viewLayoutGuide key="keyboard" id="key-g1-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="key-g1-aaa" firstAttribute="top" secondItem="key-f0-aaa" secondAttribute="bottom" constant="10" id="key-c0-aaa"/>
+                            <constraint firstItem="key-f0-aaa" firstAttribute="leading" secondItem="key-g0-aaa" secondAttribute="leading" constant="20" id="key-c1-aaa"/>
+                            <constraint firstItem="key-g0-aaa" firstAttribute="trailing" secondItem="key-f0-aaa" secondAttribute="trailing" constant="20" id="key-c2-aaa"/>
+                            <constraint firstItem="key-l0-aaa" firstAttribute="firstBaseline" secondItem="key-g0-aaa" secondAttribute="top" constant="36" id="key-c3-aaa"/>
+                            <constraint firstItem="key-l0-aaa" firstAttribute="leading" secondItem="key-g1-aaa" secondAttribute="leading" constant="20" id="key-c4-aaa"/>
+                            <constraint firstItem="key-v0-aaa" firstAttribute="top" secondItem="key-l0-aaa" secondAttribute="baseline" constant="24" id="key-c5-aaa"/>
+                            <constraint firstItem="key-v0-aaa" firstAttribute="leading" secondItem="key-l0-aaa" secondAttribute="leading" id="key-c6-aaa"/>
+                            <constraint firstItem="key-v0-aaa" firstAttribute="width" constant="200" id="key-c7-aaa"/>
+                            <constraint firstItem="key-v0-aaa" firstAttribute="height" constant="100" id="key-c8-aaa"/>
+                        </constraints>
+                    </view>
+                    <connections>
+                        <outlet property="field" destination="key-f0-aaa" id="key-o0-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="key-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Every guide of a scroll view-->
+        <scene sceneID="scr-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Scroll" id="scr-vc-aaa" sceneMemberID="viewController">
+                    <scrollView key="view" contentMode="scaleToFill" clipsSubviews="YES" multipleTouchEnabled="YES" id="scr-s0-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="scr-v0-aaa">
+                                <rect key="frame" x="0" y="0" width="393" height="1200"/>
+                                <color key="backgroundColor" systemColor="systemTealColor"/>
+                            </view>
+                            <textField opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="center" borderStyle="roundedRect" placeholder="Message" textAlignment="natural" minimumFontSize="17" translatesAutoresizingMaskIntoConstraints="NO" id="scr-f0-aaa">
+                                <rect key="frame" x="20" y="700" width="353" height="34"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="14"/>
+                                <textInputTraits key="textInputTraits"/>
+                            </textField>
+                        </subviews>
+                        <viewLayoutGuide key="contentLayoutGuide" id="scr-g0-aaa"/>
+                        <viewLayoutGuide key="frameLayoutGuide" id="scr-g1-aaa"/>
+                        <viewLayoutGuide key="keyboard" id="scr-g2-aaa"/>
+                        <constraints>
+                            <constraint firstItem="scr-v0-aaa" firstAttribute="top" secondItem="scr-g0-aaa" secondAttribute="top" id="scr-c0-aaa"/>
+                            <constraint firstItem="scr-v0-aaa" firstAttribute="leading" secondItem="scr-g0-aaa" secondAttribute="leading" id="scr-c1-aaa"/>
+                            <constraint firstItem="scr-v0-aaa" firstAttribute="trailing" secondItem="scr-g0-aaa" secondAttribute="trailing" id="scr-c2-aaa"/>
+                            <constraint firstItem="scr-v0-aaa" firstAttribute="bottom" secondItem="scr-g0-aaa" secondAttribute="bottom" id="scr-c3-aaa"/>
+                            <constraint firstItem="scr-v0-aaa" firstAttribute="width" secondItem="scr-g1-aaa" secondAttribute="width" id="scr-c4-aaa"/>
+                            <constraint firstItem="scr-v0-aaa" firstAttribute="height" constant="1200" id="scr-c5-aaa"/>
+                            <constraint firstItem="scr-g2-aaa" firstAttribute="top" secondItem="scr-f0-aaa" secondAttribute="bottom" constant="8" id="scr-c6-aaa"/>
+                            <constraint firstItem="scr-f0-aaa" firstAttribute="leading" secondItem="scr-g1-aaa" secondAttribute="leading" constant="20" id="scr-c7-aaa"/>
+                            <constraint firstItem="scr-f0-aaa" firstAttribute="trailing" secondItem="scr-g1-aaa" secondAttribute="trailing" constant="-20" id="scr-c8-aaa"/>
+                        </constraints>
+                    </scrollView>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="scr-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Objects beside a controller-->
+        <scene sceneID="bes-sc-aaa">
+            <objects>
+                <viewController storyboardIdentifier="Beside" customClass="SampleOwner" id="bes-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="bes-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="bes-b1-aaa">
+                                <rect key="frame" x="20" y="100" width="100" height="30"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <state key="normal" title="Same"/>
+                                <connections>
+                                    <action selector="go:" destination="bes-h0-aaa" eventType="touchUpInside" id="bes-a2-aaa"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="bes-g0-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <connections>
+                        <outlet property="panel" destination="bes-v0-aaa" id="bes-u0-aaa"/>
+                        <outlet property="badge" destination="bes-l1-aaa" id="bes-u1-aaa"/>
+                        <outlet property="helper" destination="bes-h0-aaa" id="bes-u2-aaa"/>
+                        <outlet property="item" destination="bes-i0-aaa" id="bes-u3-aaa"/>
+                        <outlet property="other" destination="bes-v1-aaa" id="bes-u4-aaa"/>
+                        <outlet property="table" destination="bes-t1-aaa" id="bes-u5-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="bes-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Badge" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="bes-l1-aaa">
+                    <rect key="frame" x="0" y="0" width="42" height="21"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                    <nil key="textColor"/>
+                    <nil key="highlightedColor"/>
+                    <connections>
+                        <outlet property="controller" destination="bes-vc-aaa" id="bes-q0-aaa"/>
+                    </connections>
+                </label>
+                <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" style="medium" id="bes-k0-aaa">
+                    <rect key="frame" x="0" y="0" width="20" height="20"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <connections>
+                        <outlet property="controller" destination="bes-vc-aaa" id="bes-q1-aaa"/>
+                    </connections>
+                </activityIndicatorView>
+                <view contentMode="scaleToFill" id="bes-v0-aaa">
+                    <rect key="frame" x="0" y="0" width="240" height="100"/>
+                    <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    <subviews>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Panel" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="bes-l0-aaa">
+                            <rect key="frame" x="20" y="10" width="200" height="40"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                            <nil key="textColor"/>
+                            <nil key="highlightedColor"/>
+                            <variation key="widthClass=regular">
+                                <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                            </variation>
+                        </label>
+                        <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="bes-b0-aaa">
+                            <rect key="frame" x="20" y="60" width="80" height="30"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <state key="normal" title="Go"/>
+                            <connections>
+                                <action selector="go:" destination="bes-h0-aaa" eventType="touchUpInside" id="bes-a0-aaa"/>
+                                <action selector="same:" destination="bes-vc-aaa" eventType="touchUpInside" id="bes-a1-aaa"/>
+                            </connections>
+                        </button>
+                        <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="bes-b2-aaa">
+                            <rect key="frame" x="120" y="60" width="80" height="30"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <state key="normal" title="Again"/>
+                            <connections>
+                                <action selector="go:" destination="bes-h0-aaa" eventType="touchUpInside" id="bes-a5-aaa"/>
+                            </connections>
+                        </button>
+                    </subviews>
+                    <viewLayoutGuide key="safeArea" id="bes-g1-aaa"/>
+                    <color key="backgroundColor" systemColor="secondarySystemBackgroundColor"/>
+                    <connections>
+                        <outlet property="owner" destination="bes-vc-aaa" id="bes-o7-aaa"/>
+                        <outletCollection property="gestureRecognizers" destination="bes-t0-aaa" appends="YES" id="bes-o8-aaa"/>
+                    </connections>
+                </view>
+                <customObject customClass="SampleHelper" id="bes-h0-aaa">
+                    <connections>
+                        <outlet property="panel" destination="bes-v0-aaa" id="bes-o5-aaa"/>
+                        <outlet property="controller" destination="bes-vc-aaa" id="bes-o6-aaa"/>
+                        <outletCollection property="labels" destination="bes-l0-aaa" id="bes-p0-aaa"/>
+                        <outletCollection property="labels" destination="bes-l1-aaa" id="bes-p1-aaa"/>
+                    </connections>
+                </customObject>
+                <tapGestureRecognizer numberOfTapsRequired="2" id="bes-t0-aaa">
+                    <connections>
+                        <action selector="go:" destination="bes-h0-aaa" id="bes-a3-aaa"/>
+                    </connections>
+                </tapGestureRecognizer>
+                <customObject id="bes-h1-aaa"/>
+                <barButtonItem title="Bar" id="bes-i0-aaa">
+                    <connections>
+                        <action selector="go:" destination="bes-h0-aaa" id="bes-a4-aaa"/>
+                    </connections>
+                </barButtonItem>
+                <view contentMode="scaleToFill" id="bes-v1-aaa">
+                    <rect key="frame" x="10" y="20" width="100" height="50"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMaxY="YES"/>
+                    <subviews>
+                        <containerView opaque="NO" contentMode="scaleToFill" id="bes-c0-aaa">
+                            <rect key="frame" x="0" y="0" width="80" height="40"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <connections>
+                                <segue destination="emb-vc-aaa" kind="embed" id="bes-s0-aaa"/>
+                            </connections>
+                        </containerView>
+                    </subviews>
+                    <constraints>
+                        <constraint firstItem="bes-v1-aaa" firstAttribute="width" constant="100" id="bes-c1-aaa"/>
+                        <constraint firstItem="bes-v1-aaa" firstAttribute="height" constant="50" id="bes-c2-aaa"/>
+                    </constraints>
+                </view>
+                <tableView clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="-1" estimatedSectionHeaderHeight="-1" sectionFooterHeight="-1" estimatedSectionFooterHeight="-1" id="bes-t1-aaa">
+                    <rect key="frame" x="0" y="0" width="240" height="200"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <prototypes>
+                        <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="Row" id="bes-t2-aaa">
+                            <rect key="frame" x="0" y="50" width="240" height="44"/>
+                            <autoresizingMask key="autoresizingMask"/>
+                            <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="bes-t2-aaa" id="bes-t3-aaa">
+                                <rect key="frame" x="0" y="0" width="240" height="44"/>
+                                <autoresizingMask key="autoresizingMask"/>
+                                <subviews>
+                                    <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="bes-b3-aaa">
+                                        <rect key="frame" x="20" y="7" width="80" height="30"/>
+                                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                        <state key="normal" title="Row"/>
+                                        <connections>
+                                            <action selector="go:" destination="bes-h0-aaa" eventType="touchUpInside" id="bes-a6-aaa"/>
+                                        </connections>
+                                    </button>
+                                </subviews>
+                            </tableViewCellContentView>
+                            <connections>
+                                <outlet property="controller" destination="bes-vc-aaa" id="bes-q2-aaa"/>
+                                <outlet property="helper" destination="bes-h2-aaa" id="bes-q3-aaa"/>
+                            </connections>
+                        </tableViewCell>
+                    </prototypes>
+                </tableView>
+                <customObject customClass="SampleHelper" id="bes-h2-aaa"/>
+                <barButtonItem id="bev-i0-aaa">
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Button" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="bev-l0-aaa">
+                        <rect key="frame" x="0" y="0" width="80" height="30"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                        <nil key="textColor"/>
+                        <nil key="highlightedColor"/>
+                        <accessibility key="accessibilityConfiguration" label="Spoken Button"/>
+                        <variation key="widthClass=regular">
+                            <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                        </variation>
+                    </label>
+                </barButtonItem>
+                <navigationItem title="Beside" id="ben-n0-aaa">
+                    <barButtonItem key="leftBarButtonItem" id="benl-i0-aaa">
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Beside left" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="benl-l0-aaa">
+                            <rect key="frame" x="0" y="0" width="80" height="30"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                            <nil key="textColor"/>
+                            <nil key="highlightedColor"/>
+                            <accessibility key="accessibilityConfiguration" label="Spoken Beside left"/>
+                            <variation key="widthClass=regular">
+                                <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                            </variation>
+                        </label>
+                    </barButtonItem>
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Beside title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="titleView" id="ben-t0-aaa">
+                        <rect key="frame" x="0" y="0" width="80" height="30"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                        <nil key="textColor"/>
+                        <nil key="highlightedColor"/>
+                        <accessibility key="accessibilityConfiguration" label="Spoken Beside title"/>
+                        <variation key="widthClass=regular">
+                            <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                        </variation>
+                    </label>
+                    <barButtonItem key="rightBarButtonItem" id="benr-i0-aaa">
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Beside right" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="benr-l0-aaa">
+                            <rect key="frame" x="0" y="0" width="80" height="30"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                            <nil key="textColor"/>
+                            <nil key="highlightedColor"/>
+                            <accessibility key="accessibilityConfiguration" label="Spoken Beside right"/>
+                            <variation key="widthClass=regular">
+                                <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                            </variation>
+                        </label>
+                    </barButtonItem>
+                </navigationItem>
+            </objects>
+        </scene>
+        <scene sceneID="emb-sc-aaa">
+            <objects>
+                <viewController id="emb-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="emb-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="80" height="40"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="emb-g0-aaa"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="emb-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Beside a navigation controller-->
+        <scene sceneID="nav-sc-aaa">
+            <objects>
+                <navigationController storyboardIdentifier="Bars" id="nav-vc-aaa" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" insetsLayoutMarginsFromSafeArea="NO" id="nav-b0-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="54"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                        <viewLayoutGuide key="keyboard" id="nav-g0-aaa"/>
+                    </navigationBar>
+                    <connections>
+                        <segue destination="roo-vc-aaa" kind="relationship" relationship="rootViewController" id="nav-s0-aaa"/>
+                        <outlet property="note" destination="nav-l0-aaa" id="nav-o0-aaa"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="nav-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Nav" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="nav-l0-aaa">
+                    <rect key="frame" x="0" y="0" width="42" height="21"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                    <nil key="textColor"/>
+                    <nil key="highlightedColor"/>
+                    <variation key="widthClass=regular">
+                        <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                    </variation>
+                </label>
+            </objects>
+        </scene>
+        <scene sceneID="roo-sc-aaa">
+            <objects>
+                <viewController id="roo-vc-aaa" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="roo-vw-aaa">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <viewLayoutGuide key="safeArea" id="roo-g0-aaa"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Root" id="roo-n0-aaa">
+                        <barButtonItem key="leftBarButtonItem" id="rool-i0-aaa">
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Root left" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="rool-l0-aaa">
+                                <rect key="frame" x="0" y="0" width="80" height="30"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                                <accessibility key="accessibilityConfiguration" label="Spoken Root left"/>
+                                <variation key="widthClass=regular">
+                                    <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                                </variation>
+                            </label>
+                        </barButtonItem>
+                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Root title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="titleView" id="roo-t0-aaa">
+                            <rect key="frame" x="0" y="0" width="80" height="30"/>
+                            <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                            <nil key="textColor"/>
+                            <nil key="highlightedColor"/>
+                            <accessibility key="accessibilityConfiguration" label="Spoken Root title"/>
+                            <variation key="widthClass=regular">
+                                <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                            </variation>
+                        </label>
+                        <barButtonItem key="rightBarButtonItem" id="roor-i0-aaa">
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Root right" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="roor-l0-aaa">
+                                <rect key="frame" x="0" y="0" width="80" height="30"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                                <accessibility key="accessibilityConfiguration" label="Spoken Root right"/>
+                                <variation key="widthClass=regular">
+                                    <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                                </variation>
+                            </label>
+                        </barButtonItem>
+                    </navigationItem>
+                    <connections>
+                        <outlet property="badge" destination="roo-l0-aaa" id="roo-o0-aaa"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="roo-fr-aaa" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Root" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="roo-l0-aaa">
+                    <rect key="frame" x="0" y="0" width="42" height="21"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                    <nil key="textColor"/>
+                    <nil key="highlightedColor"/>
+                    <accessibility key="accessibilityConfiguration" label="Spoken badge"/>
+                    <variation key="widthClass=regular">
+                        <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                    </variation>
+                </label>
+                <barButtonItem id="rob-i0-aaa">
+                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Other" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" key="customView" id="rob-l0-aaa">
+                        <rect key="frame" x="0" y="0" width="80" height="30"/>
+                        <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                        <nil key="textColor"/>
+                        <nil key="highlightedColor"/>
+                        <accessibility key="accessibilityConfiguration" label="Spoken Other"/>
+                        <variation key="widthClass=regular">
+                            <fontDescription key="fontDescription" type="system" pointSize="30"/>
+                        </variation>
+                    </label>
+                </barButtonItem>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="secondarySystemBackgroundColor">
+            <color red="0.94901960784313721" green="0.94901960784313721" blue="0.96862745098039216" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemTealColor">
+            <color red="0.18823529411764706" green="0.69019607843137254" blue="0.7803921568627451" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>

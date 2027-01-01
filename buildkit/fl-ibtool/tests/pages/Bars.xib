@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner">
+            <connections>
+                <outlet property="item" destination="xib-t1-aaa" id="xib-o1-aaa"/>
+                <outlet property="view" destination="xib-vw-aaa" id="xib-o2-aaa"/>
+            </connections>
+        </placeholder>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <view contentMode="scaleToFill" id="xib-vw-aaa">
+            <rect key="frame" x="0" y="0" width="393" height="200"/>
+            <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            <subviews>
+                <navigationBar contentMode="scaleToFill" customClass="Bar" customModule="SceneApp" customModuleProvider="target" id="xib-nb-aaa">
+                    <rect key="frame" x="0" y="0" width="393" height="54"/>
+                    <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                    <items>
+                        <navigationItem title="Xib" customClass="Item" customModule="SceneApp" customModuleProvider="target" id="xib-ni-aaa">
+                            <barButtonItem key="leftBarButtonItem" title="Left" customClass="Button" customModule="SceneApp" customModuleProvider="target" id="xib-l1-aaa">
+                                <connections>
+                                    <action selector="same:" destination="-1" id="xib-a1-aaa"/>
+                                </connections>
+                            </barButtonItem>
+                            <view key="titleView" contentMode="scaleToFill" id="xib-tv-aaa">
+                                <rect key="frame" x="100" y="5" width="100" height="30"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                                <color key="backgroundColor" systemColor="systemRedColor"/>
+                            </view>
+                            <centerItemGroups>
+                                <barButtonItemGroup customizationDisposition="movable" customizationIdentifier="moves" id="xib-g1-aaa">
+                                    <barButtonItems>
+                                        <barButtonItem title="Moves" id="xib-c1-aaa"/>
+                                    </barButtonItems>
+                                </barButtonItemGroup>
+                                <barButtonItemGroup customizationDisposition="fixed" id="xib-g2-aaa">
+                                    <barButtonItems/>
+                                </barButtonItemGroup>
+                            </centerItemGroups>
+                        </navigationItem>
+                    </items>
+                </navigationBar>
+                <toolbar opaque="NO" contentMode="scaleToFill" customClass="Tools" customModule="SceneApp" customModuleProvider="target" id="xib-tb-aaa">
+                    <rect key="frame" x="0" y="60" width="393" height="44"/>
+                    <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                    <items>
+                        <barButtonItem title="One" id="xib-t1-aaa">
+                            <connections>
+                                <action selector="same:" destination="-1" id="xib-a2-aaa"/>
+                            </connections>
+                        </barButtonItem>
+                        <barButtonItem title="Menu" id="xib-t2-aaa">
+                            <menu key="menu" identifier="xib" id="xib-mn-aaa">
+                                <children>
+                                    <command title="Copy" id="xib-m1-aaa">
+                                        <connections>
+                                            <action selector="copy:" destination="-1" id="xib-ma-aaa"/>
+                                        </connections>
+                                    </command>
+                                    <command title="Plain" menuElementState="on" id="xib-m2-aaa"/>
+                                    <menu title="More" identifier="xib.more" id="xib-m3-aaa">
+                                        <children>
+                                            <command title="Delete" propertyListString="delete" id="xib-m4-aaa">
+                                                <menuElementAttributes key="attributes" destructive="YES"/>
+                                            </command>
+                                        </children>
+                                    </menu>
+                                </children>
+                            </menu>
+                        </barButtonItem>
+                    </items>
+                </toolbar>
+                <tabBar contentMode="scaleToFill" id="xib-ta-aaa">
+                    <rect key="frame" x="0" y="120" width="393" height="49"/>
+                    <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                    <items>
+                        <tabBarItem title="Tab" customClass="Tab" customModule="SceneApp" customModuleProvider="target" id="xib-i1-aaa"/>
+                    </items>
+                </tabBar>
+            </subviews>
+            <viewLayoutGuide key="safeArea" id="xib-sa-aaa"/>
+            <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+            <freeformSimulatedSizeMetrics key="simulatedDestinationMetrics"/>
+        </view>
+    </objects>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemRedColor">
+            <color red="1" green="0.23137254901960785" blue="0.18823529411764706" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>
