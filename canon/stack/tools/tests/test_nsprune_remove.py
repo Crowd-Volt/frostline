@@ -3,6 +3,7 @@ removal runs is removed as a link, and the folder the link names keeps its files
 
 import importlib.util
 import os
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -58,10 +59,6 @@ class Remove(unittest.TestCase):
         self.assertTrue(all((self.outside / n).read_text() == "kept" for n in "abc"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SpareViewFolders(unittest.TestCase):
     """a launch's spare view build folder (protected/views/.ns-<hex>, launch.py tree_grant) goes with its namespace: `own` takes
     both, `stale` takes a spare whose namespace is gone and keeps one whose namespace is still there"""
@@ -100,3 +97,62 @@ class SpareViewFolders(unittest.TestCase):
         self.assertEqual(
             sorted(os.listdir(self.views)), [".ns-89abcdef", ".ns-zz", "f0a3"]
         )
+
+
+class AnythingStale(unittest.TestCase):
+    """`up` starts the program only when it would have something to look at (up_effects.prune_stale)"""
+
+    def setUp(self) -> None:
+        self.R = Path(scratch_dir(self.addCleanup))
+
+    def folder(self, name: str, age: float) -> Path:
+        path = self.R / name
+        path.mkdir(parents=True)
+        then = time.time() - age
+        os.utime(path, (then, then))
+        return path
+
+    def stale(self, *keep: Path) -> bool:
+        return nsprune.anything_stale(str(self.R), [str(p) for p in keep])
+
+    def test_what_a_start_finds(self) -> None:
+        self.assertFalse(self.stale())
+        self.folder("runs", 1e6)
+        self.folder("dn-0123abcd", 60)
+        self.assertFalse(self.stale(), "no namespace, or one that is new")
+        old = self.folder("dn-89abcdef", 1801)
+        self.assertTrue(self.stale())
+        self.assertFalse(self.stale(old), "a session's")
+        (old / "p").mkdir()
+        self.assertFalse(self.stale(), "its prefix is new")
+
+    def test_what_a_namespace_left(self) -> None:
+        for left in ("arm-dnssd/task7-dn-89abcdef", "protected/views/.ns-89abcdef"):
+            with self.subTest(left=left):
+                path = self.folder(left, 1801)
+                self.assertTrue(self.stale())
+                kept = self.folder("dn-89abcdef", 1801)
+                self.assertFalse(self.stale(kept), "its namespace is a session's")
+                kept.rmdir()
+                path.rmdir()
+
+    def test_it_never_misses_what_the_program_would_take(self) -> None:
+        for name in (
+            "dn-00000001",
+            "arm-dnssd/task7-dn-00000002",
+            "protected/views/.ns-00000003",
+        ):
+            with self.subTest(name=name):
+                path = self.folder(name, 1801)
+                self.assertTrue(self.stale())
+                with (
+                    mock.patch.object(nsprune, "R", str(self.R)),
+                    mock.patch("builtins.print"),
+                ):
+                    self.assertEqual(nsprune.main(["stale"]), 0)
+                self.assertFalse(path.exists())
+                self.assertFalse(self.stale())
+
+
+if __name__ == "__main__":
+    unittest.main()
