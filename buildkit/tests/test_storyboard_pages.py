@@ -5,6 +5,7 @@ from support import ROOT, unittest
 
 sys.path.insert(0, str(ROOT / 'fl-ibtool/tests'))
 import compare  # noqa: E402
+import coverage  # noqa: E402
 import pages  # noqa: E402
 import values  # noqa: E402
 
@@ -33,6 +34,15 @@ class Pages(unittest.TestCase):
             self.assertIn(before, words)
             with self.subTest(kind=kind):
                 self.assertEqual({one[0] for one in compare.compare(values.Page(words.replace(before, after, 1)), whole)}, {kind})
+
+    def test_the_page_of_the_docs_is_the_count(self):
+        """docs/storyboards.md says what settings.tsv and gaps.tsv say. When it does not: python3 fl-ibtool/tests/coverage.py, with a compiler when settings were mended."""
+        self.assertEqual(coverage.PAGE.read_text(), coverage.page())
+
+    def test_no_setting_falls_silent(self):
+        """Settings that do nothing and are not told of: this number may only go down."""
+        unsaid = [line for line in coverage.SETTINGS.read_text().splitlines() if line.split('\t')[2] == 'unsaid']
+        self.assertLessEqual(len(unsaid), 58, 'a setting is dropped without a warning')
 
 
 if __name__ == '__main__':

@@ -9,12 +9,8 @@ They are compiled on this machine and need no phone, also those that an older Xc
 a newer Xcode first; the build says so.
 
 A word in a storyboard or xib that these tools do not know does not stop the build. The build names it, the view it stands on and the scene, and the view gets the
-default there. So the app starts, and that one view can look different from Xcode's. These are left out in this way today:
-
-- the menu of a button or of a bar button item
-- the content configuration of a list cell
-- some words for the look of a navigation bar or tab bar (`navigationBarAppearance`, `tabBarAppearance`); the fonts and colours of its title are read
-- exact colours for print: such a colour comes out close to Xcode's
+default there. So the app starts, and that one view can look different from Xcode's. [What is left out today](storyboards.md) is counted by a program, setting by setting,
+also the few that are dropped without a word. Exact colours for print come out close to Xcode's.
 
 An outlet that leads to nothing in the file does not stop the build either. The build names it, and it is nil when the app runs.
 
