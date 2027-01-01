@@ -921,7 +921,9 @@ def tree_state_entries(grant: list[tuple] | None) -> list[tuple]:
 def register_standin(uid: int, pid: int, start: int | None) -> str | None:
     """Say, where the account's core can read it, that `pid` is the stand-in of a process the service started (the client of a unit's
     `supervise`, `tree` or `enter`): it sits in the unit's cgroup and the host's mount namespace by construction, while the process it
-    stands for is masked inside the account's namespace. The file holds the stand-in's start time, so a reused pid is not vouched for."""
+    stands for is masked inside the account's namespace. The file holds the stand-in's start time, so a reused pid is not vouched for.
+    -> the file, for the request that wrote it to take away; None when another request of the same process already vouches for it (a
+    waiting `supervise` writes its place in line through an `enter` of its own): that one takes it away."""
     if start is None:
         return None
     try:
@@ -932,6 +934,9 @@ def register_standin(uid: int, pid: int, start: int | None) -> str | None:
             folder, 0o711
         )  # one made before (the folder outlives a restart of the service)
         path = os.path.join(folder, str(pid))
+        with contextlib.suppress(FileNotFoundError), open(path) as f:
+            if f.read() == f"{start}\n":
+                return None
         with open(path, "w") as f:
             f.write(f"{start}\n")
         os.chmod(path, 0o644)
@@ -3466,6 +3471,16 @@ def mount_walk(
     return {"rc": out["rc"], "err": out["err"], "made": out.get("made") or []}
 
 
+def vouch_for(uid: int, peer: Peer) -> str | None:
+    """register_standin for a caller that lives. One that ended while the file was written is not vouched for: its pid may be another
+    process's by now."""
+    vouched = register_standin(uid, peer.pid, peer.start) if peer.alive() else None
+    if vouched and not peer.alive():
+        os.unlink(vouched)
+        return None
+    return vouched
+
+
 def op_spawn(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
 ) -> Reply | None:
@@ -3532,24 +3547,37 @@ def op_spawn(
     device = req.get("device")
     # a team box: the supervisor of a device is a slot, counted for the member and the box under one lock before the fork (ARBITER.md)
     slot = None
+    # the core may be told this stand-in is ours, so it does not look for masks in it: a unit's first process (supervise), an
+    # ExecStopPost (enter), and the child of a supervisor this service started (tree). Not an app that asks for a sandbox.
+    vouched = None
     if kind == "supervise":
+        # before the slot: it may wait in line for one for minutes, in its unit and outside the account's namespace all the while,
+        # and the core refuses the private files of every call of the account while a device process is neither masked nor vouched for
+        vouched = vouch_for(uid, peer)
         reserve = req.get(
             "reserve"
         )  # the core's memory figure for the device (frostline_launch supervise --reserve)
         queue = queue_seconds(req.get("queue"))
-        slot, borrowed = ARB.take_slot(
-            peer,
-            device if isinstance(device, str) else None,
-            reserve=reserve if type(reserve) is int and 0 < reserve < 1 << 40 else None,
-            uncached=req.get("uncached") is True,
-            queue=queue,
-            waiting=queue_progress(conn, peer) if queue else None,
-        )
+        try:
+            slot, borrowed = ARB.take_slot(
+                peer,
+                device if isinstance(device, str) else None,
+                reserve=reserve
+                if type(reserve) is int and 0 < reserve < 1 << 40
+                else None,
+                uncached=req.get("uncached") is True,
+                queue=queue,
+                waiting=queue_progress(conn, peer) if queue else None,
+            )
+        except BaseException:
+            # refused, or its caller left the line: nobody stands in for anything
+            if vouched:
+                with contextlib.suppress(OSError):
+                    os.unlink(vouched)
+            raise
         # the device's processes are ended before a core, a user manager or a box service when memory runs out, and a borrower's first
         # (ARB.OOM_*): its trees copy the supervisor's score
         spawn.oom = str(ARB.device_oom_score(peer.uid, borrowed))
-    # the core may be told this stand-in is ours, so it does not look for masks in it: a unit's first process (supervise), an
-    # ExecStopPost (enter), and the child of a supervisor this service started (tree). Not an app that asks for a sandbox.
     ppid = parent_pid(peer.pid)
     parent = (
         supervisor_record(uid, ppid) if kind == "tree" and ppid is not None else None
@@ -3572,15 +3600,8 @@ def op_spawn(
                 flush=True,
             )
         spawn.walled_unit = wall_localhost(peer.cgroup, own=localhost == "own")
-    vouch = kind in ("supervise", "enter") or parent is not None
-    vouched = (
-        register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
-    )
-    if (
-        vouched and not peer.alive()
-    ):  # it ended while the file was written: its pid may be another process's by now
-        os.unlink(vouched)
-        vouched = None
+    if kind == "enter" or parent is not None:
+        vouched = vouch_for(uid, peer)
     errr, errw = os.pipe2(os.O_CLOEXEC)
     try:
         pid = fork_apart() if spawn.walled_unit else os.fork()

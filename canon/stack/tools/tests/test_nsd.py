@@ -1662,6 +1662,81 @@ class StandInFolder(unittest.TestCase):
             self.assertEqual(os.stat(os.path.join(tmp, "1001")).st_mode & 0o777, 0o711)
 
 
+class VouchedWhileInLine(unittest.TestCase):
+    """A `supervise` that waits in line for a slot stands in its unit as one that runs does, so the service vouches for it from the
+    start of its wait: unvouched, it had every other device of the account refused its private files for as long as it waited."""
+
+    ME = os.getpid()
+
+    @contextlib.contextmanager
+    def service(
+        self, take_slot: Callable[..., tuple[str, bool]]
+    ) -> Generator[tuple[Path, N.Peer]]:
+        """op_spawn up to its fork, with `take_slot` in place of the wait in line. -> (the caller's vouch, the caller)."""
+        caller = peer()
+        caller.pid = self.ME
+        caller.start = N.start_time(self.ME)
+        with (
+            scratch_dir() as d,
+            mock.patch.object(N, "STANDIN_DIR", d),
+            mock.patch.object(N, "check_kit"),
+            mock.patch.object(
+                N, "account_of", return_value=(1000, 1000, "acct", "/nonexistent")
+            ),
+            mock.patch.object(N, "own_state", return_value="/nonexistent"),
+            mock.patch.object(N, "ns_alive", return_value=True),
+            mock.patch.object(N, "Spawn"),
+            mock.patch.object(N.os, "getgrouplist", return_value=[1000]),
+            mock.patch.object(caller, "alive", return_value=True),
+            mock.patch.object(ARB, "take_slot", side_effect=take_slot),
+            mock.patch.object(N.os, "fork", side_effect=N.Refused("no fork in a test")),
+        ):
+            yield Path(d, "1000", str(self.ME)), caller
+
+    def ask(self, caller: N.Peer, kind: str) -> None:
+        with self.assertRaises(N.Refused):
+            N.op_spawn(unused(), caller, {"kind": kind}, [])
+
+    def test_it_is_vouched_for_while_it_waits_and_not_after_a_refusal(self) -> None:
+        seen: list[str] = []
+
+        def wait(*_: object, **__: object) -> tuple[str, bool]:
+            seen.append(vouch.read_text())
+            raise N.Refused("the box is short of memory")
+
+        with self.service(wait) as (vouch, caller):
+            self.ask(caller, "supervise")
+            self.assertEqual(seen, [f"{caller.start}\n"])
+            self.assertFalse(vouch.exists())
+
+    def test_what_it_runs_beside_the_wait_does_not_end_its_vouch(self) -> None:
+        # it writes its place in line through an `enter` of its own, asked for by the same process
+        seen: list[bool] = []
+
+        def wait(*_: object, **__: object) -> tuple[str, bool]:
+            self.ask(caller, "enter")
+            seen.append(vouch.exists())
+            return "/x", False
+
+        with self.service(wait) as (vouch, caller):
+            self.ask(caller, "supervise")
+            self.assertEqual(seen, [True])
+            self.assertFalse(vouch.exists())
+            self.ask(caller, "enter")  # alone, an enter takes its own away
+            self.assertFalse(vouch.exists())
+
+    def test_a_vouch_left_for_another_process_of_that_number_is_replaced(self) -> None:
+        with (
+            scratch_dir() as d,
+            mock.patch.object(N, "STANDIN_DIR", d),
+        ):
+            self.assertIsNotNone(N.register_standin(1000, 4242, 777))
+            self.assertIsNone(N.register_standin(1000, 4242, 777))
+            path = N.register_standin(1000, 4242, 778)
+            assert path is not None
+            self.assertEqual(Path(path).read_text(), "778\n")
+
+
 class AloneInItsUnit(unittest.TestCase):
     """root 12-10: after a unit's memory kill, cgroup.procs still lists the killed processes when systemd
     starts ExecStopPost. Those that run no more code do not make the stop hook not alone; one that still runs does."""
