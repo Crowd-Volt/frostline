@@ -1485,6 +1485,8 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
         old = set(l for l in skip.read_text().splitlines() if l)
         new = [x for x in dict.fromkeys(st) if x not in old]
         skip.write_text(''.join(x + '\n' for x in sorted(old | set(new))))
+        if not done and FT.one_at_a_time(cap):   # any of the Swift tests that were open may be why: one after the other now
+            env.update(FT.SWIFT_SERIAL)
         new_st = FT.st_seen(txt) - st_seen_all
         st_seen_all |= new_st
         iterations.append({'name': 'headless' if it == 0 else 'headless-r%d' % it, 'app_run': str(cap), 'stop': stop,
@@ -1494,8 +1496,8 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
             rep.update({k: irep.get(k) for k in ('device', 'session', 'donor_pid', 'guests', 'same_paths', 'slot') if irep.get(k) is not None})
         if done or rc == EXIT_TIMEOUT:
             break
-        if FT.SUITE_DONE.search(txt):
-            break   # the XCTest suite ended; a cut-off Swift Testing run is reported, not rerun (no skip list for it)
+        if FT.SUITE_DONE.search(txt) and not FT.swift_run(txt):
+            break   # the XCTest suite ended; a cut-off Swift Testing run whose tests have no names is reported, not rerun
         if new or new_st:
             retries = max(0, a.no_progress_retries)
         else:

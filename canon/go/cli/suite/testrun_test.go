@@ -376,6 +376,16 @@ func TestTheEndSaysHowToRunTheFailedOnesAlone(t *testing.T) {
 	}
 }
 
+func TestAFailedSwiftTestIsRunAgainByItsName(t *testing.T) {
+	s := &TestSummary{Tests: []TestRow{{Class: "Shop.Outer/Inner", Name: "deep(n:)", Result: "failed", Framework: "swift-testing"},
+		{Class: "Shop", Name: "alone()", Result: "crashed", Framework: "swift-testing"},
+		{Class: "Shop", Name: "(outside every test)", Result: "crashed", Framework: "swift-testing"}}}
+	got, left := s.rerun([]string{"test", "xctest", "/p"})
+	if got != "frostline test xctest '--only=Outer/Inner/deep(n:)' '--only=alone()' /p" || !slices.Equal(left, []string{"Shop/(outside every test)"}) {
+		t.Errorf("%q, %v", got, left)
+	}
+}
+
 // sameWords is whether two commands have the same words, whatever the order of their options.
 func sameWords(a, b string) bool {
 	x, y := strings.Fields(a), strings.Fields(b)

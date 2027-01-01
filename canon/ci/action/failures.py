@@ -157,7 +157,9 @@ class Checkout:
                 if TESTS.search(text):
                     self.tests[path] = text
         group, _, name = case.rpartition('/')
-        group, name = group.rpartition('.')[2], re.sub(r'\(.*', '', name, flags=re.S)
+        if name.endswith(')') and not re.search(r'[./]', group):   # Module/test(): a Swift test in no suite
+            group = ''
+        group, name = re.split(r'[./]', group)[-1], re.sub(r'\(.*', '', name, flags=re.S)
         if not re.fullmatch(r'\w+', name):   # a test that has a title in place of its name
             return None
         test = re.compile(r'(?:\bfunc\s+|-\s*\(\s*void\s*\)\s*)%s\b' % re.escape(name))

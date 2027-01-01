@@ -111,6 +111,61 @@ func TestEveryClassRunsOnceOverAllShardsAndParts(t *testing.T) {
 	}
 }
 
+// swiftBy is how often each of 50 Swift tests runs over all shards, whose jobs have DEVICES devices each, as the parts' words say.
+func swiftBy(t *testing.T, p *testPlan, devices func(shard int) int) []int {
+	t.Helper()
+	ran := make([]int, 50)
+	for s := range p.shards {
+		for _, pt := range p.parts(s, devices(s)) {
+			_, share, named := strings.Cut(pt.spec, ":swift:")
+			k, n := 0, 1
+			if named {
+				if _, err := fmt.Sscanf(share, "%d/%d", &k, &n); err != nil {
+					t.Fatalf("%q: %v", pt.spec, err)
+				}
+			} else if strings.Contains(pt.spec, ":only:") {
+				continue
+			}
+			for i := k; i < len(ran); i += n {
+				ran[i]++
+			}
+		}
+	}
+	return ran
+}
+
+func TestEverySwiftTestRunsOnceOverAllShardsAndDevices(t *testing.T) {
+	for _, classes := range []int{0, 1, 7, 60} {
+		for _, shards := range []int{1, 2, 5} {
+			for devices := 1; devices <= MaxDevices; devices++ {
+				for _, shares := range []bool{false, true} {
+					l := bundle(classes)
+					l.SwiftTesting, l.SwiftShares = true, shares
+					p := newTestPlan(l, shards, map[string]float64{"C000Tests/test0": 3, "Cart/adds()": 40})
+					// the jobs of a matrix need not have the same number of devices
+					for i, times := range swiftBy(t, p, func(s int) int { return 1 + (devices+s)%MaxDevices }) {
+						if times != 1 {
+							t.Fatalf("%d classes, %d shards, %d devices, shared %v: Swift test %d ran %d times", classes, shards, devices, shares, i, times)
+						}
+					}
+				}
+			}
+		}
+	}
+	l := bundle(0)
+	l.SwiftTesting, l.SwiftShares = true, true
+	if got := len(newTestPlan(l, 1, nil).parts(0, 3)); got != 3 {
+		t.Errorf("a bundle of Swift tests alone has %d parts for 3 devices", got)
+	}
+	one := newTestPlan(l, 2, nil).id
+	if l.SwiftShares = false; newTestPlan(l, 2, nil).id == one {
+		t.Error("a machine that shares the Swift tests out and one that does not have the same plan: their shards would be put together")
+	}
+	if l.OnlyNamed, l.SwiftShares = true, true; newTestPlan(l, 1, nil).swift {
+		t.Error("a selection by names is shared out as if it were every test")
+	}
+}
+
 // A CI matrix has no server: each job works the plan out for itself, whatever order the listing or the maps come in.
 func TestThePlanIsTheSameOnEveryMachine(t *testing.T) {
 	times := map[string]float64{}

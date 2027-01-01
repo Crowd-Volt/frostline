@@ -94,7 +94,9 @@ frostline test xctest Products/ --devices 4 --timings last/summary.json
 - **Who gets what.** With `--timings` (the `summary.json` of an earlier run) by the classes' times, else by their number of tests. A device that is done
   takes what is left. Shards are worked out from the products alone: the same products, N and timings give the same shards on every machine, and `--shard 2/3
   --list` shows one without running it.
-- **What the static list cannot name** (Swift Testing, a class whose parent is in a framework or that overrides `defaultTestSuite`) stays together on one
+- **Swift Testing's tests are shared out one by one**, evenly over all devices and shards: only a running app can list them, so each device asks for its share.
+  Without an XCTest that names them (see [Swift Testing](#swift-testing)) they stay together, as the next ones do.
+- **What the static list cannot name** (a class whose parent is in a framework or that overrides `defaultTestSuite`) stays together on one
   device, in shard 1. So do two classes of one name in two modules.
 - **Nothing is lost quietly.** Each test of the list is held against the results. One that nothing has a result of is `no-result` in the summary and an error in the JUnit
   file, and the run is red. A test that crashed its process is `crashed`, as on one device. When a device ends without leaving results, its classes run once more, and
@@ -110,10 +112,11 @@ Failed tests are not run again by themselves. The end of the run prints the comm
 names the device and the part each test ran on:
 
 ```bash
-frostline test xctest --target=AppTests --only=CartTests/testTotal Products/    # --only CLASS or CLASS/TEST, as often as needed
+frostline test xctest --target=AppTests --only=CartTests/testTotal Products/    # --only CLASS or CLASS/TEST, SUITE or 'SUITE/test(label:)', as often as needed
 ```
 
-Below it stand the failed tests that no name can run alone: those of Swift Testing, and those of two classes that have one name in two modules.
+Below it stand the failed tests that no name can run alone: those of two classes that have one name in two modules, and those of Swift Testing when XCTest
+does not tell their full names.
 
 ## Files the tests read at their build path
 
@@ -216,13 +219,21 @@ It cannot be combined with `pace60`, `pace120`, `pacediag` or `nopace`.
 
 ## Swift Testing
 
-Swift Testing results are read from its console lines, including tests with a display name (`@Test("Title ...")`,
-printed quoted) and parameterized tests (one result per test, not per case).
+Each test has a row with its full name: class `Shop.Cart`, name `adds(count:)`; a suite in a suite is `Shop.Outer/Inner`, and a test in no suite has its module for
+a class. A test with arguments is one row, which failed when one of its cases did. The row says why a test failed or was left out, and where.
 
-## Not yet
+- **A test that hangs or ends the app** is `crashed`, and the app starts again for the rest. Swift tests may run side by side: when several were open, those left
+  run once more one after the other, and only the one that stops the run again is `crashed`. When none does, the row `(the tests side by side)` says which were open,
+  and the run is red.
+- **An issue that belongs to no test** (from a detached task) is the row `(outside every test)`, and the run is red.
+- **A failed `XCTAssert` in a Swift test** is a warning and no failure, as in Xcode 27: it stands in the test's row (`warnings`).
+  Apple's switch for it is `SWIFT_TESTING_XCTEST_INTEROP_MODE` (`limited`, `complete` or `strict`) in the test's environment.
+- **A known issue** makes a test `expected_failure`. XCTest does not hand it on, so it is taken from the console by the function's name: a test with a title, or one of
+  two with one name, stays `passed` and is named in `known_issues_of`.
+- `--only 'Cart/adds(count:)'` runs one test, `--only Cart` a suite, `--only 'alone()'` a test in no suite. A test's name that nothing has makes the run red.
 
-- Swift Testing tests are not skipped individually on a relaunch (XCTest's skip list does not cover them); a hung Swift
-  Testing test ends the run, and the tests after it are reported as not run.
+The names come from what XCTest itself reports of each test. An XCTest without such reports is read from its console lines as before: class `SwiftTesting`, the
+function's name or its title, no names for `--only`, and a test that hangs ends the run. `FROSTLINE_XCT_SWIFT_NAMES=0` in the test's environment asks for that way.
 
 ## UI tests (XCUITest)
 

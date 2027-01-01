@@ -1415,6 +1415,15 @@ def _refused_leaves_nothing(
         raise
 
 
+def _xctest_platform(host: Host, variant: str | None) -> Path | None:
+    """the folder of the user's XCTest files that a test on VARIANT gets, None when there are none"""
+    recipe = json.loads((host.CANON / "core.json").read_text())
+    pick = (recipe.get("additions_xct") or {}).get("path")
+    if _ios_of(variant):  # another iOS has a tree of its own
+        pick = _derived_for(host.R, variant)["additions-xct"]["path"]
+    return Path(pick.replace("${STATE}", str(host.R))) / "resources" if pick else None
+
+
 def _cmd_test(
     host: Host,
     a: "TestArgs | argparse.Namespace",
@@ -1448,18 +1457,20 @@ def _cmd_test(
         a, "list", False
     ):  # lab 2 C155: static listing, no device and no Apple files needed
         try:
-            return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name, named))
+            shares = False
+            with contextlib.suppress(KeyError, OSError, ValueError):  # no XCTest here
+                shares = ft.shares_swift(_xctest_platform(host, a.variant))
+            return dict(
+                ok=True,
+                cmd="test",
+                swift_shares=shares,
+                **ft.list_tests(xr, a.target_name, named),
+            )
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
     host.variant_refused(a.variant)  # before the products are copied
     try:
-        recipe = json.loads((host.CANON / "core.json").read_text())
-        pick = (recipe.get("additions_xct") or {}).get("path")
-        if _ios_of(a.variant):  # another iOS has a tree of its own
-            pick = _derived_for(host.R, a.variant)["additions-xct"]["path"]
-        platform = (
-            Path(pick.replace("${STATE}", str(host.R))) / "resources" if pick else None
-        )
+        platform = _xctest_platform(host, a.variant)
         part = getattr(a, "part", None)
         part_tests = None  # one part of a split run: its tests of the static list
         only_xctest = []  # what keeps Swift Testing out of a run of named classes
@@ -1474,7 +1485,7 @@ def _cmd_test(
                 shutil.rmtree(d, ignore_errors=True)
                 raise
             note_part = f"part of the bundle: {len(part_tests)} of its {listed['selected_count']} listed tests"
-        if named or part and ":only:" in part:
+        if named or part and ":only:" in part and "swift_part" not in cfg:
             only_xctest = [ft.NO_SWIFT_TESTING]
         # a part that runs "everything but" has no list to wait for: what no list names runs in it too
         whole = part and ":only:" in part
@@ -1781,6 +1792,11 @@ def _cmd_test(
         old = set(line for line in skip.read_text().splitlines() if line)
         new = [x for x in dict.fromkeys(st) if x not in old]
         skip.write_text("".join(x + "\n" for x in sorted(old | set(new))))
+        if app_run and stop != "suite" and ft.one_at_a_time(app_run):
+            cfg["swift_serial"] = True
+            note(
+                f"iteration {iname} stopped with several Swift tests open: those left run one after the other"
+            )
         new_st = (ft.st_seen(ft.logs(app_run)) - st_seen_all) if app_run else set()
         st_seen_all |= new_st
         iterations.append(
@@ -1792,6 +1808,7 @@ def _cmd_test(
                 "new_swift_testing": len(new_st),
                 "seconds": round(host.time.time() - t0, 1),
                 **({"session_tests": len(chunk)} if chunk else {}),
+                **({"swift_part": cfg["swift_part"]} if "swift_part" in cfg else {}),
             }
         )
         if plan:  # C173: the next session takes the next tests (lab 2 t64: with the relaunch rules below, applied per session)
@@ -1866,6 +1883,7 @@ def _cmd_test(
             break
     log.close()
     summary = ft.aggregate(iterations)
+    ft.no_such_swift_test(summary, named)
     summary.update(
         skipped_classes=[
             it["skipped_class"] for it in iterations if it.get("skipped_class")

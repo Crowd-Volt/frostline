@@ -1747,7 +1747,7 @@ Flags
   --junit FILE                JUnit XML output path (default RUN.test/junit.xml)
   --only CLASS[/TEST]         run only this test class or test (repeatable), as xcodebuild
                               -only-testing; in place of the tests the .xctestrun names. A Swift
-                              Testing test cannot be named
+                              Testing test is 'SUITE/TEST(LABEL:)', as summary.json writes it
   --variant VARIANT           diagnostic launch variant tokens (as up; e.g. a bisect core-<name>)
   --reduce-motion [{on,off}]  Settings > Accessibility > Motion > Reduce Motion for this device;
                               kept for later launches until set again, as on a simulator

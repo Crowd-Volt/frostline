@@ -1,8 +1,8 @@
 {
  "dylib": "libFrostlineXCTConfig2.dylib",
- "sha256": "0d60c25b172c83401c5e03f0b2bde9ece5863cf6e56f1d1eddab48a9c68a40cf",
+ "sha256": "0f962b3b1e339693d7fb53d7649a25e1a6480dfb4c180f4094b68cce79f86b1f",
  "source": "xctconfig2.m",
- "source_sha256": "5ffddb40a1c1fcd092920b2d089015033552b01d5da9534ab1b52d23ff380d23",
+ "source_sha256": "b40f3da23a1915f1e4cab53d932913e871702bd216010742201db613f69d7be3",
  "origin": "lab 3 verdict24 0174 (v24/xctconfig/xctconfig2.m, built by lab 3); Frostline code, not an Apple file; canon4.27 r2: rebuilt by canon for lab 2 C103; canon4.28 r1: rebuilt by canon from lab 2 C103 + lab 3 v58 L3-0320 merged (valtools/c428/build_xct_helper.sh, reproduces 4.27's 2a8b5497 from its source); lab 2 turn 55 C151: rebuilt with valtools/c428/build_xct_helper.sh for native OnlyTestIdentifiers selection; 2026-12-29: the same source built with the simulator SDK of iOS 27.3 (ours.lock.json), the same machine code",
- "what": "hosted: archives a genuine XCTestCore XCTestConfiguration and sets XCTestConfigurationFilePath (no testmanagerd: exit 78 without it); +[XCTestConfiguration setActiveTestConfiguration:] adds FROSTLINE_XCT_SKIP_FILE to testsToSkip and the optional FROSTLINE_XCT_TIMEOUT; FROSTLINE_XCT_ONLY_FILE applies testsToRun and refuses an unfiltered run if selection is unavailable; FROSTLINE_XCT_SCREENS keeps the screen and the elements at the first failure of each UI test"
+ "what": "hosted: archives a genuine XCTestCore XCTestConfiguration and sets XCTestConfigurationFilePath (no testmanagerd: exit 78 without it); +[XCTestConfiguration setActiveTestConfiguration:] adds FROSTLINE_XCT_SKIP_FILE to testsToSkip and the optional FROSTLINE_XCT_TIMEOUT; FROSTLINE_XCT_ONLY_FILE applies testsToRun and refuses an unfiltered run if selection is unavailable; FROSTLINE_XCT_SCREENS keeps the screen and the elements at the first failure of each UI test; XCTest's Swift Testing extension gets a reporting session that writes each Swift test by its full name to stderr (FROSTLINE_XCT_SWIFT_NAMES=0: off; FROSTLINE_XCT_SWIFT_PART=K/N: a share of them; FROSTLINE_XCT_SWIFT_SERIAL=1: one after the other)"
 }

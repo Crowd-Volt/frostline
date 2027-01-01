@@ -13,12 +13,18 @@
 //     XCTestCore's class first appears, so the xctest agent's own configuration is covered too.
 //  3. A failed UI test's screen (FROSTLINE_XCT_SCREENS, a folder of the run): at the first failure of each test, before its tearDown,
 //     N.png is the picture and N.txt the list of the elements, and "frostline-xctconfig screen N of -[Class test]" says whose they are.
+//  4. Swift Testing by full name (off with FROSTLINE_XCT_SWIFT_NAMES=0): XCTest tells an IDE of each test, and here is none. So its Swift Testing
+//     extension gets a reporting session of ours, and what it is told is one line of JSON each on stderr: "frostline-swift {...}".
+//     FROSTLINE_XCT_SWIFT_PART=K/N runs the K-th (from 0) of N shares of the bundle's Swift tests; FROSTLINE_XCT_SWIFT_SERIAL=1 one after the other.
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <mach-o/dyld.h>
+#include <stdatomic.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 /* l3-285-r1: init methods sent through a cast objc_msgSend made ARC over-release the alloc result; declared here so ARC
@@ -110,6 +116,12 @@ static NSArray *frostline_identifiers(NSString *text, BOOL aliases) {
                 id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1]];
                 if (b) [ids addObject:b];
             }
+            continue;
+        }
+        if (p.count > 2) {   /* a suite in a suite: only Swift Testing has these */
+            NSRange dot = [p[0] rangeOfString:@"."];
+            frostline_add_swift_testing(ids, ident, line);
+            if (dot.location != NSNotFound) frostline_add_swift_testing(ids, ident, [line substringFromIndex:dot.location + 1]);
             continue;
         }
         if (p.count != 2 || ![p[0] length] || ![p[1] length]) continue;
@@ -212,6 +224,204 @@ static void frostline_watch_failures(void) {
     fprintf(stderr, "frostline-xctconfig screens on\n");
 }
 
+/* Swift Testing by full name. The declarations are those of XCTestCore's reporters, which are asked by name as everything here. */
+@interface NSObject (FrostlineXCTReport)
+- (NSString *)compactDescription;
+- (NSString *)detailedDescription;
+- (id)sourceCodeContext;
+- (id)location;
+- (NSURL *)fileURL;
+- (NSInteger)lineNumber;
+- (BOOL)isFailure;
+- (id)issue;
+- (NSString *)failureReason;
+- (NSString *)productModuleName;
+- (void)setProductModuleName:(NSString *)name;
+- (id)initWithIncludeAllTestIdentifiers:(BOOL)all includeParallelizableTestIdentifierGroups:(BOOL)groups;
+- (id)allTestIdentifiers;
+- (BOOL)isContainer;
+- (NSString *)identifierString;
+- (BOOL)containsTestIdentifier:(id)identifier includingParents:(BOOL)parents;
+- (void)enumerateTestsWithOptions:(id)options completion:(void (^)(id result, NSError *error))completion;
+@end
+
+/* One line, one write: the tests of a bundle run side by side. */
+static void frostline_swift_say(NSDictionary *record) {
+    NSMutableData *line = [NSMutableData dataWithBytes:"frostline-swift " length:16];
+    NSData *json = [NSJSONSerialization isValidJSONObject:record] ? [NSJSONSerialization dataWithJSONObject:record options:0 error:nil] : nil;
+    if (!json && record[@"text"]) {   /* half a character: the event counts more than its words */
+        NSMutableDictionary *bare = [record mutableCopy];
+        bare[@"text"] = @"(its text cannot be written as JSON)";
+        json = [NSJSONSerialization dataWithJSONObject:bare options:0 error:nil];
+    }
+    [line appendData:json ?: [@"{\"e\":\"lost\"}" dataUsingEncoding:NSUTF8StringEncoding]];
+    [line appendBytes:"\n" length:1];
+    for (const char *at = line.bytes, *end = at + line.length; at < end;) {
+        ssize_t n = write(STDERR_FILENO, at, end - at);
+        if (n > 0) at += n;
+        else if (errno != EINTR) return;
+    }
+}
+static NSString *frostline_swift_text(NSString *text) { return text.length > 2000 ? [[text substringToIndex:2000] stringByAppendingString:@"..."] : text ?: @""; }
+
+/* A session, a suite or a test, as XCTest's Swift library sees it: what a suite is asked a session is asked too. */
+@interface FrostlineSwiftReporter : NSObject
+@end
+@implementation FrostlineSwiftReporter {
+    NSArray<NSString *> *_path;   /* the suites, outermost first */
+    Class _real;                  /* the class of XCTestCore that this one stands for */
+    NSUInteger _number;           /* of a test: its lines have it. 0 = no test */
+    NSDate *_began;
+}
++ (instancetype)path:(NSArray *)path as:(const char *)real number:(NSUInteger)number began:(NSDate *)began {
+    FrostlineSwiftReporter *r = [self new];
+    r->_path = path; r->_real = objc_getClass(real); r->_number = number; r->_began = began;
+    return r;
+}
+- (id)reportSuiteStartedWithName:(NSString *)name atDate:(NSDate *)date traits:(id)traits {
+    (void)traits;
+    return [FrostlineSwiftReporter path:[_path arrayByAddingObject:name ?: @"?"] as:"XCTReportingSessionSuiteReporter" number:0 began:date];
+}
+- (id)reportTestStartedWithName:(NSString *)name isParameterized:(BOOL)many argumentIDs:(NSArray *)arguments testCaseSnapshotData:(NSData *)data
+                         atDate:(NSDate *)date iteration:(NSInteger)iteration traits:(id)traits {
+    (void)data; (void)iteration; (void)traits;
+    static _Atomic NSUInteger last;
+    NSUInteger number = atomic_fetch_add(&last, 1) + 1;
+    frostline_swift_say(@{@"e": @"test", @"n": @(number), @"in": _path, @"name": name ?: @"?", @"case": @(many && arguments != nil)});
+    return [FrostlineSwiftReporter path:_path as:"XCTReportingSessionTestReporter" number:number began:date];
+}
+- (id)issueReporter { return self; }
+- (void)issue:(id)issue as:(NSString *)event because:(NSString *)reason {
+    id at = [[issue sourceCodeContext] location];
+    NSString *file = [at fileURL].path, *text = [issue compactDescription], *more = [issue detailedDescription];
+    if (more.length && ![more isEqualToString:text ?: @""]) text = [text length] ? [NSString stringWithFormat:@"%@: %@", text, more] : more;
+    NSMutableDictionary *record = [@{@"e": event, @"n": @(_number), @"text": frostline_swift_text(text)} mutableCopy];
+    if (file) { record[@"file"] = file; record[@"line"] = @([at lineNumber]); }
+    if (reason) record[@"why"] = frostline_swift_text(reason);
+    frostline_swift_say(record);
+}
+- (void)reportIssue:(id)issue atDate:(NSDate *)date {
+    (void)date;
+    BOOL counts = ![issue respondsToSelector:@selector(isFailure)] || [issue isFailure];   /* a warning does not */
+    [self issue:issue as:counts ? @"issue" : @"warning" because:nil];
+}
+- (void)reportExpectedFailure:(id)failure { [self issue:[failure issue] as:@"known" because:[failure failureReason]]; }
+- (void)reportSkipWithDescription:(NSString *)why sourceCodeContext:(id)context {
+    (void)context;
+    frostline_swift_say(@{@"e": @"skip", @"n": @(_number), @"in": _path, @"text": frostline_swift_text(why)});
+}
+- (void)finishAtDate:(NSDate *)date {
+    if (_number) frostline_swift_say(@{@"e": @"end", @"n": @(_number), @"s": @(MAX(0, _began ? [date timeIntervalSinceDate:_began] : 0))});
+}
+/* What else it is asked (activities, attachments) has no answer and does no harm. */
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
+    return [super methodSignatureForSelector:selector] ?: [_real instanceMethodSignatureForSelector:selector];
+}
+- (void)forwardInvocation:(NSInvocation *)call {
+    NSUInteger size = call.methodSignature.methodReturnLength;
+    if (!size) return;
+    NSMutableData *nothing = [NSMutableData dataWithLength:size];
+    [call setReturnValue:nothing.mutableBytes];
+}
+@end
+
+static IMP orig_swift_provider, orig_swift_execute;
+typedef void (^FrostlineRan)(BOOL ok, NSError *error);
+
+static void frostline_swift_execute(id self, SEL _cmd, id run, id skip, FrostlineRan done) {
+    void (*go)(id, SEL, id, id, FrostlineRan) = (void *)orig_swift_execute;
+    frostline_swift_say(@{@"e": @"run"});
+    FrostlineRan told = ^(BOOL ok, NSError *error) {
+        frostline_swift_say(@{@"e": @"ran", @"ok": @(ok && !error), @"text": frostline_swift_text(error.localizedDescription)});
+        done(ok, error);
+    };
+    const char *part = getenv("FROSTLINE_XCT_SWIFT_PART");
+    unsigned mine = 0, parts = 0;
+    if (!part || !*part) { go(self, _cmd, run, skip, told); return; }
+    Class options = objc_getClass("XCTTestEnumerationOptions"), set = objc_getClass("XCTTestIdentifierSet");
+    /* RUN names the XCTest classes of this part, and says nothing of Swift tests */
+    void (^refuse)(NSString *) = ^(NSString *why) {   /* a share that cannot be told would run tests twice or not at all */
+        frostline_swift_say(@{@"e": @"ran", @"ok": @NO, @"text": why});
+        done(NO, [NSError errorWithDomain:@"frostline" code:78 userInfo:@{NSLocalizedDescriptionKey: why}]);
+    };
+    if (sscanf(part, "%u/%u", &mine, &parts) != 2 || mine >= parts || !options || !set || ![self respondsToSelector:@selector(enumerateTestsWithOptions:completion:)]) {
+        refuse(@"this XCTest cannot share out its Swift tests");
+        return;
+    }
+    [self enumerateTestsWithOptions:[[options alloc] initWithIncludeAllTestIdentifiers:YES includeParallelizableTestIdentifierGroups:NO] completion:^(id result, NSError *error) {
+        id<NSFastEnumeration> every = [result allTestIdentifiers];
+        if (error || !every) { refuse([NSString stringWithFormat:@"the Swift tests could not be listed: %@", error.localizedDescription ?: @"no list"]); return; }
+        NSMutableDictionary<NSString *, id> *tests = [NSMutableDictionary dictionary];
+        for (id one in every)
+            if (![one isContainer] && [one identifierString]) tests[[one identifierString]] = one;
+        NSArray *names = [tests.allKeys sortedArrayUsingSelector:@selector(compare:)];   /* the same order on every device */
+        NSMutableArray *chosen = [NSMutableArray array];
+        for (NSUInteger i = mine; i < names.count; i += parts)
+            if (![skip containsTestIdentifier:tests[names[i]] includingParents:YES]) [chosen addObject:tests[names[i]]];
+        frostline_swift_say(@{@"e": @"part", @"of": @(names.count), @"mine": @(chosen.count)});
+        if (!chosen.count) { told(YES, nil); return; }   /* an empty choice would be every test */
+        go(self, _cmd, [[set alloc] initWithArray:chosen], skip, told);
+    }];
+}
+
+static void frostline_swift_provider(id self, SEL _cmd, id cfg, id session, void (^done)(id extension, NSError *error)) {
+    NSString *module = [cfg respondsToSelector:@selector(productModuleName)] ? [cfg productModuleName] : nil;
+    const char *told = getenv("FROSTLINE_XCT_MODULE");
+    if (!module.length && told && *told) {   /* the configuration of a run without an app names none, and XCTest then finds none of the tests that it listed itself */
+        module = @(told);
+        if ([cfg respondsToSelector:@selector(setProductModuleName:)]) [cfg setProductModuleName:module];
+    }
+    if (!session) {
+        session = [FrostlineSwiftReporter path:@[] as:"XCTReportingSession" number:0 began:nil];
+        frostline_swift_say(@{@"e": @"names", @"module": module ?: @""});
+    }
+    SEL together = sel_registerName("setInProcessParallelizationEnabled:");
+    const char *serial = getenv("FROSTLINE_XCT_SWIFT_SERIAL");
+    if (serial && *serial == '1' && [cfg respondsToSelector:together]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, together, NO);
+    ((void (*)(id, SEL, id, id, id))orig_swift_provider)(self, _cmd, cfg, session, done);
+}
+
+/* HAS, a method's type as a Swift class writes it, v40@0:8@"XCTReportingSession"16@?<v@?@"NSError">24, without the names and the blocks' own types */
+static BOOL frostline_same_types(const char *has, const char *plain) {
+    for (int inner = 0; *has; has++) {
+        if (*has == '"') { has = strchr(has + 1, '"'); if (!has) return NO; continue; }
+        if (*has == '<') { inner++; continue; }
+        if (*has == '>') { inner--; continue; }
+        if (inner) continue;
+        if (*has != *plain++) return NO;
+    }
+    return *plain == 0;
+}
+static IMP frostline_swap(Class cls, const char *name, const char *types, IMP ours) {   /* of another type it is another XCTest: left alone */
+    Method m = cls ? class_getInstanceMethod(cls, sel_registerName(name)) : NULL;
+    const char *has = m ? method_getTypeEncoding(m) : NULL;
+    if (!has || !frostline_same_types(has, types)) return NULL;
+    IMP was = method_getImplementation(m);
+    class_replaceMethod(cls, sel_registerName(name), ours, has);   /* in this class: the method may be its parent's */
+    return was;
+}
+
+static void frostline_swift_names(void) {
+    static int looked;
+    const char *off = getenv("FROSTLINE_XCT_SWIFT_NAMES");
+    Class provider = objc_getClass("SwiftTestingExecutionExtensionProvider"), extension = objc_getClass("_TtC6XCTest30SwiftTestingExecutionExtension");
+    if (looked || !provider || !extension) return;   /* no Swift library of XCTest: the bundle has no Swift tests */
+    looked = 1;
+    Class test = objc_getClass("XCTReportingSessionTestReporter"), suite = objc_getClass("XCTReportingSessionSuiteReporter");
+    SEL starts = @selector(reportTestStartedWithName:isParameterized:argumentIDs:testCaseSnapshotData:atDate:iteration:traits:);
+    if (!(off && *off == '0') && [suite instancesRespondToSelector:starts] && [suite instancesRespondToSelector:@selector(reportSuiteStartedWithName:atDate:traits:)] &&
+        [test instancesRespondToSelector:@selector(finishAtDate:)] && [test instancesRespondToSelector:@selector(reportIssue:atDate:)])
+        orig_swift_execute = frostline_swap(extension, "executeTestsWithIdentifiers:skippingTestsWithIdentifiers:completion:", "v40@0:8@16@24@?32", (IMP)frostline_swift_execute);
+    if (orig_swift_execute)
+        orig_swift_provider = frostline_swap(provider, "executionExtensionWithTestConfiguration:reportingSession:completion:", "v40@0:8@16@24@?32", (IMP)frostline_swift_provider);
+    fprintf(stderr, "frostline-xctconfig swift-names=%d\n", orig_swift_provider != NULL);
+    const char *part = getenv("FROSTLINE_XCT_SWIFT_PART");
+    if (part && *part && !orig_swift_provider) {   /* every device would run all of them */
+        fprintf(stderr, "frostline-xctconfig this XCTest cannot share out Swift tests; refusing to run them all\n");
+        _exit(78);
+    }
+}
+
 static IMP orig_set_active;
 static void frostline_set_active(id self, SEL _cmd, id cfg) {
     /* l3-283: XCTest does not read testsToSkip through its getter; the configuration being installed is changed with its
@@ -244,6 +454,15 @@ static void frostline_set_active(id self, SEL _cmd, id cfg) {
     if (cfg) frostline_watch_failures();
 }
 
+/* XCTestDriver sends itself this message when the bundle of the tests is loaded, and XCTest's Swift library with it, and asks for the
+ * extensions next. Earlier the library's classes are not there: dyld tells of an image before Objective-C has read it. */
+static IMP orig_before_tests;
+static BOOL frostline_before_tests(id self, SEL _cmd) {
+    BOOL ok = ((BOOL (*)(id, SEL))orig_before_tests)(self, _cmd);
+    frostline_swift_names();
+    return ok;
+}
+
 static void frostline_install(void) {
     if (installed) return;
     Class cfg = objc_getClass("XCTestConfiguration");
@@ -256,6 +475,7 @@ static void frostline_install(void) {
         Method m = class_getClassMethod(cfg, sel_registerName("setActiveTestConfiguration:"));
         if (m) orig_set_active = method_setImplementation(m, (IMP)frostline_set_active);
     }
+    orig_before_tests = frostline_swap(objc_getClass("XCTestDriver"), "_preTestingInitialization", "B16@0:8", (IMP)frostline_before_tests);
     fprintf(stderr, "frostline-xctconfig hooked=%d skipfile=%s timeout=%.0f\n", orig_set_active != NULL, sf ? sf : "-", frostline_timeout);
 }
 
