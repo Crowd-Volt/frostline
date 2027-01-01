@@ -9,6 +9,7 @@ from pathlib import Path
 from listen import Fail
 
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9]*')
+TURNS = 'Portrait', 'PortraitUpsideDown', 'LandscapeLeft', 'LandscapeRight'                              # Apple takes no app for an iPad that lacks one
 APP = '''import SwiftUI
 
 @main
@@ -54,7 +55,8 @@ def run(options):
     about, catalog = {'author': 'xcode', 'version': 1}, folder / 'Assets.xcassets'
     icon = {'images': [{'filename': 'icon.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'}], 'info': about}
     files = {folder / (name + 'App.swift'): (APP % name).encode(), folder / 'ContentView.swift': (VIEW % name).encode(),
-             folder / 'Info.plist': plistlib.dumps({'CFBundleIdentifier': 'dev.example.' + name, 'CFBundleDisplayName': name}),
+             folder / 'Info.plist': plistlib.dumps({'CFBundleIdentifier': 'dev.example.' + name, 'CFBundleDisplayName': name, 'ITSAppUsesNonExemptEncryption': False,
+                                                    'UISupportedInterfaceOrientations~ipad': ['UIInterfaceOrientation' + one for one in TURNS]}),
              catalog / 'Contents.json': json.dumps({'info': about}).encode(), catalog / 'AppIcon.appiconset/Contents.json': json.dumps(icon, indent=1).encode(),
              catalog / 'AppIcon.appiconset/icon.png': square(1024, (52, 120, 246))}
     for path, data in files.items():
