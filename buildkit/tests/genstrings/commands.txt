@@ -1,0 +1,26 @@
+calls.m
+calls.swift
+calls.m calls.swift
+-u -q calls.m
+odd.m
+odd.swift
+formats.m
+-noPositionalParameters formats.m
+arguments.m
+arguments.swift
+order.m
+tables.m
+-table A tables.m
+-table A -table B tables.m
+-skipTable A tables.m
+-s Text tables.m
+-s Text -s Other tables.m
+-bigEndian tables.m
+-littleEndian tables.m
+none.m
+latin.m
+sign.m
+broken.swift
+gone.m calls.m
+tables.m gone.m
+-o gone tables.m

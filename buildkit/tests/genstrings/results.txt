@@ -1,0 +1,1263 @@
+### calls.m
+genstrings: error: bad entry in file calls.m (line = 19): Argument is not a literal string.
+genstrings: error: bad entry in file calls.m (line = 25): Argument is not a literal string.
+genstrings: warning: Key "Hello" used with multiple comments "A greeting" & "Another comment"
+exit 0
+== Localizable.strings fffe
+/* with places */
+"%1$@ of %2$d" = "%1$@ of %2$d";
+
+/* only */
+"%@" = "%@";
+
+/* format */
+"%@ of %d" = "%1$@ of %2$d";
+
+/* types */
+"%lu files %ld %f %.2f %s" = "%1$lu files %2$ld %3$f %4$.2f %5$s";
+
+/* No comment provided by engineer. */
+"10" = "10";
+
+/* percent */
+"100%% of %@ and %@" = "100%% of %1$@ and %2$@";
+
+/* No comment provided by engineer. */
+"9" = "9";
+
+/* order _ */
+"_x" = "_x";
+
+/* order a */
+"a" = "a";
+
+/* lone */
+"abc %" = "abc %";
+
+/* x */
+"after variable" = "after variable";
+
+/* order b */
+"b" = "b";
+
+/* cf comment */
+"CF key" = "CF key";
+
+/* default */
+"D key" = "Default value %1$@ %2$@";
+
+/* No comment provided by engineer. */
+"Empty comment" = "Empty comment";
+
+/* escape u */
+"é u" = "é u";
+
+/* not ascii */
+"é ü 日本" = "é ü 日本";
+
+/* A greeting
+   Another comment */
+"Hello" = "Hello";
+
+/* c */
+"In a block comment" = "In a block comment";
+
+/* c */
+"In a comment" = "In a comment";
+
+/* two parts */
+"Joined text" = "Joined text";
+
+/* z */
+"lines" = "lines";
+
+/* escapes */
+"New\nline\ttab" = "New\nline\ttab";
+
+/* No comment provided by engineer. */
+"No comment" = "No comment";
+
+/* one only */
+"One %@" = "One %@";
+
+/* with \"quotes\" */
+"Quote \"x\" \\ back" = "Quote \"x\" \\ back";
+
+/* y */
+"spaces" = "spaces";
+
+== Other.strings fffe
+/* bundle */
+"B key" = "B key";
+
+/* default 2 */
+"D2 key" = "Default";
+
+/* table */
+"T key" = "T key";
+
+### calls.swift
+invalid unicode sequence: \u{e9}
+invalid unicode sequence: \u{e9}
+genstrings: error: bad entry in file calls.swift (line = 15): Argument is not a literal string.
+exit 0
+== Localizable.strings fffe
+/* No comment provided by engineer. */
+"emoji 😀 \u{e9}" = "emoji 😀 \u{e9}";
+
+/* f */
+"fmt %@ and %@" = "fmt %1$@ and %2$@";
+
+/* swift greeting */
+"Hello" = "Hello";
+
+/* i */
+"Interp \(a) x" = "Interp \(a) x";
+
+/* ml */
+"Multi\nline" = "Multi\nline";
+
+/* No comment provided by engineer. */
+"no comment label" = "no comment label";
+
+/* swift comment */
+"Swift key" = "Swift key";
+
+/* v */
+"Swift value" = "the value";
+
+/* v2 */
+"Swift value 2" = "the value 2";
+
+== Other.strings fffe
+/* in table */
+"Swift table" = "Swift table";
+
+### calls.m calls.swift
+genstrings: error: bad entry in file calls.m (line = 19): Argument is not a literal string.
+genstrings: error: bad entry in file calls.m (line = 25): Argument is not a literal string.
+invalid unicode sequence: \u{e9}
+invalid unicode sequence: \u{e9}
+genstrings: error: bad entry in file calls.swift (line = 15): Argument is not a literal string.
+genstrings: warning: Key "Hello" used with multiple comments "A greeting" & "Another comment" & "swift greeting"
+exit 0
+== Localizable.strings fffe
+/* with places */
+"%1$@ of %2$d" = "%1$@ of %2$d";
+
+/* only */
+"%@" = "%@";
+
+/* format */
+"%@ of %d" = "%1$@ of %2$d";
+
+/* types */
+"%lu files %ld %f %.2f %s" = "%1$lu files %2$ld %3$f %4$.2f %5$s";
+
+/* No comment provided by engineer. */
+"10" = "10";
+
+/* percent */
+"100%% of %@ and %@" = "100%% of %1$@ and %2$@";
+
+/* No comment provided by engineer. */
+"9" = "9";
+
+/* order _ */
+"_x" = "_x";
+
+/* order a */
+"a" = "a";
+
+/* lone */
+"abc %" = "abc %";
+
+/* x */
+"after variable" = "after variable";
+
+/* order b */
+"b" = "b";
+
+/* cf comment */
+"CF key" = "CF key";
+
+/* default */
+"D key" = "Default value %1$@ %2$@";
+
+/* No comment provided by engineer. */
+"emoji 😀 \u{e9}" = "emoji 😀 \u{e9}";
+
+/* No comment provided by engineer. */
+"Empty comment" = "Empty comment";
+
+/* escape u */
+"é u" = "é u";
+
+/* not ascii */
+"é ü 日本" = "é ü 日本";
+
+/* f */
+"fmt %@ and %@" = "fmt %1$@ and %2$@";
+
+/* A greeting
+   Another comment
+   swift greeting */
+"Hello" = "Hello";
+
+/* c */
+"In a block comment" = "In a block comment";
+
+/* c */
+"In a comment" = "In a comment";
+
+/* i */
+"Interp \(a) x" = "Interp \(a) x";
+
+/* two parts */
+"Joined text" = "Joined text";
+
+/* z */
+"lines" = "lines";
+
+/* ml */
+"Multi\nline" = "Multi\nline";
+
+/* escapes */
+"New\nline\ttab" = "New\nline\ttab";
+
+/* No comment provided by engineer. */
+"No comment" = "No comment";
+
+/* No comment provided by engineer. */
+"no comment label" = "no comment label";
+
+/* one only */
+"One %@" = "One %@";
+
+/* with \"quotes\" */
+"Quote \"x\" \\ back" = "Quote \"x\" \\ back";
+
+/* y */
+"spaces" = "spaces";
+
+/* swift comment */
+"Swift key" = "Swift key";
+
+/* v */
+"Swift value" = "the value";
+
+/* v2 */
+"Swift value 2" = "the value 2";
+
+== Other.strings fffe
+/* bundle */
+"B key" = "B key";
+
+/* default 2 */
+"D2 key" = "Default";
+
+/* in table */
+"Swift table" = "Swift table";
+
+/* table */
+"T key" = "T key";
+
+### -u -q calls.m
+genstrings: error: bad entry in file calls.m (line = 19): Argument is not a literal string.
+genstrings: error: bad entry in file calls.m (line = 25): Argument is not a literal string.
+exit 0
+== Localizable.strings fffe
+/* with places */
+"%1$@ of %2$d" = "%1$@ of %2$d";
+
+/* only */
+"%@" = "%@";
+
+/* format */
+"%@ of %d" = "%1$@ of %2$d";
+
+/* types */
+"%lu files %ld %f %.2f %s" = "%1$lu files %2$ld %3$f %4$.2f %5$s";
+
+/* No comment provided by engineer. */
+"10" = "10";
+
+/* percent */
+"100%% of %@ and %@" = "100%% of %1$@ and %2$@";
+
+/* No comment provided by engineer. */
+"9" = "9";
+
+/* order _ */
+"_x" = "_x";
+
+/* order a */
+"a" = "a";
+
+/* lone */
+"abc %" = "abc %";
+
+/* x */
+"after variable" = "after variable";
+
+/* order b */
+"b" = "b";
+
+/* cf comment */
+"CF key" = "CF key";
+
+/* default */
+"D key" = "Default value %1$@ %2$@";
+
+/* No comment provided by engineer. */
+"Empty comment" = "Empty comment";
+
+/* escape u */
+"é u" = "é u";
+
+/* not ascii */
+"é ü 日本" = "é ü 日本";
+
+/* A greeting
+   Another comment */
+"Hello" = "Hello";
+
+/* c */
+"In a block comment" = "In a block comment";
+
+/* c */
+"In a comment" = "In a comment";
+
+/* two parts */
+"Joined text" = "Joined text";
+
+/* z */
+"lines" = "lines";
+
+/* escapes */
+"New\nline\ttab" = "New\nline\ttab";
+
+/* No comment provided by engineer. */
+"No comment" = "No comment";
+
+/* one only */
+"One %@" = "One %@";
+
+/* with \"quotes\" */
+"Quote \"x\" \\ back" = "Quote \"x\" \\ back";
+
+/* y */
+"spaces" = "spaces";
+
+== Other.strings fffe
+/* bundle */
+"B key" = "B key";
+
+/* default 2 */
+"D2 key" = "Default";
+
+/* table */
+"T key" = "T key";
+
+### odd.m
+genstrings: error: bad entry in file odd.m (line = 11): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 12): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 13): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 14): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 15): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 16): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 17): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 23): Argument is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 25): Table is not a literal string.
+genstrings: error: bad entry in file odd.m (line = 41): Argument is not a literal string.
+Key "dv1" used with multiple values. Value "v" kept. Value "dv1" ignored.
+Key "dv2" used with multiple values. Value "dv2" kept. Value "v" ignored.
+genstrings: warning: Key "z then a" used with multiple comments "a" & "z"
+exit 0
+== Localizable.strings fffe
+/* esc */
+"\x41 \101 😀 \a \v \f \r \' \? \/ \%" = "\x41 \101 😀 \a \v \f \r \' \? \/ \%";
+
+/* a */
+"a then none" = "a then none";
+
+/* No comment provided by engineer. */
+"after apostrophe" = "after apostrophe";
+
+/* No comment provided by engineer. */
+"after block quote" = "after block quote";
+
+/* No comment provided by engineer. */
+"after char" = "after char";
+
+/* No comment provided by engineer. */
+"after char 2" = "after char 2";
+
+/* No comment provided by engineer. */
+"after close" = "after close";
+
+/* No comment provided by engineer. */
+"after quote" = "after quote";
+
+/* No comment provided by engineer. */
+"after string" = "after string";
+
+/* x */
+"bundle call" = "bundle call";
+
+/* x */
+"c string" = "c string";
+
+/* x */
+"dv" = "one %1$d %2$@";
+
+/* No comment provided by engineer. */
+"dv1" = "v";
+
+/* No comment provided by engineer. */
+"dv2" = "dv2";
+
+/* x */
+"empty table" = "empty table";
+
+/* c */ d */
+"end /* in */ // string" = "end /* in */ // string";
+
+/* x */
+"if 0" = "if 0";
+
+/* No comment provided by engineer. */
+"inner" = "inner";
+
+/* x */
+"last" = "last";
+
+/* x */
+"macro" = "macro";
+
+/* x */
+"macro2" = "macro2";
+
+/* xy */
+"multiline" = "multiline";
+
+/* a\nb\tc */
+"new line comment" = "new line comment";
+
+/* x */
+"newline before" = "newline before";
+
+/* x */
+"nil table" = "nil table";
+
+/* a */
+"none then a" = "none then a";
+
+/* No comment provided by engineer. */
+"nullcomment" = "nullcomment";
+
+/* x */
+"paren" = "paren";
+
+/* x */
+"plusobjcb" = "plusobjcb";
+
+/*  x  */
+"trailing space " = "trailing space ";
+
+/* x */
+"var default" = "var default";
+
+/* No comment provided by engineer. */
+"varcomment" = "varcomment";
+
+/* a
+   z */
+"z then a" = "z then a";
+
+== Second.strings fffe
+/* x */
+"bundle call2" = "bundle call2";
+
+== Tab.strings fffe
+/* x */
+"cfdv" = "v";
+
+/* x */
+"cft" = "cft";
+
+/* x */
+"cft2" = "cft2";
+
+/* x */
+"cftb" = "cftb";
+
+### odd.swift
+genstrings: error: bad entry in file odd.swift (line = 23): Argument is not a literal string.
+genstrings: error: bad entry in file odd.swift (line = 24): Table is not a literal string.
+exit 0
+== Localizable.strings fffe
+/* No comment provided by engineer. */
+"%d x" = "%d x";
+
+/* No comment provided by engineer. */
+"\(x) %@ %@" = "\(x) %1$@ %2$@";
+
+/* No comment provided by engineer. */
+"after apostrophe" = "after apostrophe";
+
+/* No comment provided by engineer. */
+"after close" = "after close";
+
+/* No comment provided by engineer. */
+"after multi" = "after multi";
+
+/* No comment provided by engineer. */
+"after quote" = "after quote";
+
+/* No comment provided by engineer. */
+"after raw" = "after raw";
+
+/* x */
+"cf" = "cf";
+
+/* No comment provided by engineer. */
+"esc \n \t \r \0 \' \\" = "esc \n \t \r \0 \' \\";
+
+/* No comment provided by engineer. */
+"in multi" = "in multi";
+
+/* No comment provided by engineer. */
+"in raw" = "in raw";
+
+/* a
+  b */
+"indented" = "indented";
+
+/* i */
+"inside" = "inside";
+
+/* x */
+"key1\n  key2 key3" = "key1\n  key2 key3";
+
+/* x */
+"last" = "last";
+
+/* x */
+"nn" = "nn";
+
+/* x */
+"no label" = "no label";
+
+/* it's \"x\" */
+"q\"q" = "q\"q";
+
+/* x */
+"space" = "space";
+
+/* bc */
+"tern" = "tern";
+
+/* No comment provided by engineer. */
+"vc" = "vc";
+
+/* x */
+"vv" = "vv";
+
+== Tab.strings fffe
+/* x */
+"v2" = "a %1$@ b %2$@";
+
+### formats.m
+exit 0
+== Localizable.strings fffe
+/* No comment provided by engineer. */
+"% d % d" = "%1$ d %2$ d";
+
+/* No comment provided by engineer. */
+"%#@files@ %d" = "%1$#@files@ %2$d";
+
+/* No comment provided by engineer. */
+"%%%d %d" = "%%%1$d %2$d";
+
+/* No comment provided by engineer. */
+"%*d %d" = "%1$*d %2$d";
+
+/* No comment provided by engineer. */
+"%-10.3f %d" = "%1$-10.3f %2$d";
+
+/* No comment provided by engineer. */
+"%.*f %d" = "%1$.*f %2$d";
+
+/* No comment provided by engineer. */
+"%0.2f %3.1f" = "%1$.2f %2$.1f";
+
+/* No comment provided by engineer. */
+"%1 %2" = "%1$ %2$";
+
+/* No comment provided by engineer. */
+"%1$@ %@" = "%1$@ %@";
+
+/* No comment provided by engineer. */
+"%2$@ %d %5d" = "%@ %1$d %2$d";
+
+/* No comment provided by engineer. */
+"%5d %-5d %05d %+d %#x %'d" = "%1$d %2$-5d %3$d %4$+d %5$#x %6$'d";
+
+/* No comment provided by engineer. */
+"%@ %" = "%1$@ %2$";
+
+/* No comment provided by engineer. */
+"%@ % %@" = "%1$@ %2$ %3$@";
+
+/* No comment provided by engineer. */
+"%@ %1$@" = "%@ %1$@";
+
+/* No comment provided by engineer. */
+"%@ %k %@" = "%1$@ %2$k %3$@";
+
+/* No comment provided by engineer. */
+"%@ %ld%" = "%1$@ %2$ld%3$";
+
+/* No comment provided by engineer. */
+"%@%@" = "%1$@%2$@";
+
+/* No comment provided by engineer. */
+"%@\n%@" = "%1$@\n%2$@";
+
+/* No comment provided by engineer. */
+"%d %%" = "%d %%";
+
+/* No comment provided by engineer. */
+"%d %% %d" = "%1$d %% %2$d";
+
+/* No comment provided by engineer. */
+"%d %%%d" = "%1$d %%%2$d";
+
+/* No comment provided by engineer. */
+"%d%%" = "%d%%";
+
+/* %@ %@ */
+"%d. %@" = "%1$d. %2$@";
+
+/* No comment provided by engineer. */
+"%i %o %x %X %e %E %g %G %a %A %c %C %s %S %p %u %U %D %O %n" = "%1$i %2$o %3$x %4$X %5$e %6$E %7$g %8$G %9$a %10$A %11$c %12$C %13$s %14$S %15$p %16$u %17$U %18$D %19$O %20$n";
+
+/* No comment provided by engineer. */
+"%lld %llu %hd %hhd %zu %td %jd %qd %Lf" = "%1$lld %2$llu %3$hd %4$hhd %5$zu %6$td %7$jd %8$qd %9$Lf";
+
+/* No comment provided by engineer. */
+"%m %@ %@" = "%1$m %2$@ %3$@";
+
+/* No comment provided by engineer. */
+"%z %y" = "%1$z %2$y";
+
+/* No comment provided by engineer. */
+"%{x}@ %@" = "%1${x}@ %2$@";
+
+/* No comment provided by engineer. */
+"100% done %d" = "100%1$ done %2$d";
+
+/* No comment provided by engineer. */
+"50% off %@ and %@" = "50%1$ off %2$@ and %3$@";
+
+### -noPositionalParameters formats.m
+exit 0
+== Localizable.strings fffe
+/* No comment provided by engineer. */
+"% d % d" = "% d % d";
+
+/* No comment provided by engineer. */
+"%#@files@ %d" = "%#@files@ %d";
+
+/* No comment provided by engineer. */
+"%%%d %d" = "%%%d %d";
+
+/* No comment provided by engineer. */
+"%*d %d" = "%*d %d";
+
+/* No comment provided by engineer. */
+"%-10.3f %d" = "%-10.3f %d";
+
+/* No comment provided by engineer. */
+"%.*f %d" = "%.*f %d";
+
+/* No comment provided by engineer. */
+"%0.2f %3.1f" = "%0.2f %3.1f";
+
+/* No comment provided by engineer. */
+"%1 %2" = "%1 %2";
+
+/* No comment provided by engineer. */
+"%1$@ %@" = "%1$@ %@";
+
+/* No comment provided by engineer. */
+"%2$@ %d %5d" = "%2$@ %d %5d";
+
+/* No comment provided by engineer. */
+"%5d %-5d %05d %+d %#x %'d" = "%5d %-5d %05d %+d %#x %'d";
+
+/* No comment provided by engineer. */
+"%@ %" = "%@ %";
+
+/* No comment provided by engineer. */
+"%@ % %@" = "%@ % %@";
+
+/* No comment provided by engineer. */
+"%@ %1$@" = "%@ %1$@";
+
+/* No comment provided by engineer. */
+"%@ %k %@" = "%@ %k %@";
+
+/* No comment provided by engineer. */
+"%@ %ld%" = "%@ %ld%";
+
+/* No comment provided by engineer. */
+"%@%@" = "%@%@";
+
+/* No comment provided by engineer. */
+"%@\n%@" = "%@\n%@";
+
+/* No comment provided by engineer. */
+"%d %%" = "%d %%";
+
+/* No comment provided by engineer. */
+"%d %% %d" = "%d %% %d";
+
+/* No comment provided by engineer. */
+"%d %%%d" = "%d %%%d";
+
+/* No comment provided by engineer. */
+"%d%%" = "%d%%";
+
+/* %@ %@ */
+"%d. %@" = "%d. %@";
+
+/* No comment provided by engineer. */
+"%i %o %x %X %e %E %g %G %a %A %c %C %s %S %p %u %U %D %O %n" = "%i %o %x %X %e %E %g %G %a %A %c %C %s %S %p %u %U %D %O %n";
+
+/* No comment provided by engineer. */
+"%lld %llu %hd %hhd %zu %td %jd %qd %Lf" = "%lld %llu %hd %hhd %zu %td %jd %qd %Lf";
+
+/* No comment provided by engineer. */
+"%m %@ %@" = "%m %@ %@";
+
+/* No comment provided by engineer. */
+"%z %y" = "%z %y";
+
+/* No comment provided by engineer. */
+"%{x}@ %@" = "%{x}@ %@";
+
+/* No comment provided by engineer. */
+"100% done %d" = "100% done %d";
+
+/* No comment provided by engineer. */
+"50% off %@ and %@" = "50% off %@ and %@";
+
+### arguments.m
+genstrings: error: bad entry in file arguments.m (line = 1): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 5): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 7): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 9): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 11): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 12): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 20): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 21): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 23): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 24): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 28): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 30): Table is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 38): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 39): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 40): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.m (line = 47): Argument is not a literal string.
+exit 0
+== A.strings fffe
+/* x */
+"k33" = "k33";
+
+== AB.strings fffe
+/* x */
+"k32" = "k32";
+
+== Localizable.strings fffe
+/* x */
+"k10" = "k10";
+
+/* x */
+"k13" = "k13";
+
+/* No comment provided by engineer. */
+"k14" = "k14";
+
+/* No comment provided by engineer. */
+"k15" = "k15";
+
+/* b */
+"k16" = "k16";
+
+/* x */
+"k17" = "k17";
+
+/* No comment provided by engineer. */
+"k18" = "k18";
+
+/* x */
+"k22" = "k22";
+
+/* x */
+"k23" = "k23";
+
+/* x */
+"k24" = "k24";
+
+/* No comment provided by engineer. */
+"k25" = "k25";
+
+/* x */
+"k27" = "k27";
+
+/* xy */
+"k29" = "vw";
+
+/* x */
+"k2ab" = "k2ab";
+
+/* x */
+"k3" = "k3";
+
+/* x */
+"k30" = "k30";
+
+/* x */
+"k31" = "k31";
+
+/* x */
+"k34" = "k34";
+
+/* x */
+"k35" = "k35";
+
+/* x */
+"k39" = "k39";
+
+/* x */
+"k4" = "k4";
+
+/* x */
+"k40" = "k40";
+
+/* x */
+"k41" = "k41";
+
+/* x */
+"k44" = "k44";
+
+/* x */
+"k46" = "k46";
+
+/* x */
+"k6b" = "k6b";
+
+/* No comment provided by engineer. */
+"k8" = "k8";
+
+### arguments.swift
+genstrings: error: bad entry in file arguments.swift (line = 1): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.swift (line = 2): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.swift (line = 28): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.swift (line = 31): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.swift (line = 34): Argument is not a literal string.
+genstrings: error: bad entry in file arguments.swift (line = 37): Table is not a literal string.
+invalid unicode sequence: \u{1F6
+invalid unicode sequence: \u{1F6
+exit 0
+== Localizable.strings fffe
+/* x */
+"s10" = "ab";
+
+/* x */
+"s11" = "a";
+
+/* x */
+"s14" = "s14";
+
+/* x \(foo("y")) z */
+"s15" = "s15";
+
+/* a "quoted" b
+cd
+
+e */
+"s17" = "s17";
+
+/* x */
+"s18" = "s18";
+
+/* x */
+"s19" = "s19";
+
+/* a  c */
+"s20" = "s20";
+
+/* x */
+"s21  \n \#n c" = "s21  \n \#n c";
+
+/* x */
+"s23" = "s23";
+
+/* b */
+"s24" = "s24";
+
+/* x */
+"s25" = "s25";
+
+/* x */
+"s26" = "s26";
+
+/* x */
+"s27" = "s27";
+
+/* a */
+"s3" = "s3";
+
+/* x */
+"s30\u{1F600}é" = "s30\u{1F600}é";
+
+/* a */
+"s4" = "s4";
+
+/* bc */
+"s5" = "s5";
+
+/* x */
+"s6" = "s6";
+
+/* x */
+"s7" = "s7";
+
+/* x */
+"s8" = "s8";
+
+/* x */
+"s9" = "s9";
+
+== T.strings fffe
+/* x */
+"s13" = "s13";
+
+== TU.strings fffe
+/* x */
+"s12" = "s12";
+
+### order.m
+genstrings: warning: Key "comments" used with multiple comments "a" & "B" & "C" & "é" & "f"
+exit 0
+== Localizable.strings fffe
+/* No comment provided by engineer. */
+" lead" = " lead";
+
+/* No comment provided by engineer. */
+"-" = "-";
+
+/* No comment provided by engineer. */
+"0" = "0";
+
+/* No comment provided by engineer. */
+"[" = "[";
+
+/* No comment provided by engineer. */
+"\n" = "\n";
+
+/* No comment provided by engineer. */
+"^" = "^";
+
+/* No comment provided by engineer. */
+"_" = "_";
+
+/* No comment provided by engineer. */
+"a b" = "a b";
+
+/* No comment provided by engineer. */
+"a-b" = "a-b";
+
+/* No comment provided by engineer. */
+"a0" = "a0";
+
+/* No comment provided by engineer. */
+"A1" = "A1";
+
+/* No comment provided by engineer. */
+"a\nb" = "a\nb";
+
+/* No comment provided by engineer. */
+"aB" = "aB";
+
+/* No comment provided by engineer. */
+"ab c" = "ab c";
+
+/* No comment provided by engineer. */
+"b" = "b";
+
+/* a
+   B
+   C
+   é
+   f */
+"comments" = "comments";
+
+/* No comment provided by engineer. */
+"e" = "e";
+
+/* No comment provided by engineer. */
+"ez" = "ez";
+
+/* No comment provided by engineer. */
+"é" = "é";
+
+/* No comment provided by engineer. */
+"ﬁ" = "ﬁ";
+
+/* No comment provided by engineer. */
+"i" = "i";
+
+/* No comment provided by engineer. */
+"İ" = "İ";
+
+/* No comment provided by engineer. */
+"K" = "K";
+
+/* No comment provided by engineer. */
+"o" = "o";
+
+/* No comment provided by engineer. */
+"oz" = "oz";
+
+/* No comment provided by engineer. */
+"ö" = "ö";
+
+/* No comment provided by engineer. */
+"ß" = "ß";
+
+/* No comment provided by engineer. */
+"Straße" = "Straße";
+
+/* No comment provided by engineer. */
+"strassen" = "strassen";
+
+/* No comment provided by engineer. */
+"z" = "z";
+
+/* No comment provided by engineer. */
+"~" = "~";
+
+/* No comment provided by engineer. */
+"~a" = "~a";
+
+/* No comment provided by engineer. */
+"æ" = "æ";
+
+/* No comment provided by engineer. */
+"Ø" = "Ø";
+
+/* No comment provided by engineer. */
+"ı" = "ı";
+
+/* No comment provided by engineer. */
+"か" = "か";
+
+/* No comment provided by engineer. */
+"がa" = "がa";
+
+/* No comment provided by engineer. */
+"日" = "日";
+
+/* No comment provided by engineer. */
+"😀" = "😀";
+
+### tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings fffe
+/* b */
+"t" = "t";
+
+== B.strings fffe
+/* b
+   c */
+"t" = "t";
+
+== Localizable.strings fffe
+/* 2 */
+"t" = "t";
+
+### -table A tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings fffe
+/* b */
+"t" = "t";
+
+### -table A -table B tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings fffe
+/* b */
+"t" = "t";
+
+== B.strings fffe
+/* b
+   c */
+"t" = "t";
+
+### -skipTable A tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== B.strings fffe
+/* b
+   c */
+"t" = "t";
+
+== Localizable.strings fffe
+/* 2 */
+"t" = "t";
+
+### -s Text tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings fffe
+/* %@ and %@ */
+"mine" = "mine";
+
+/* b */
+"t" = "t";
+
+== B.strings fffe
+/* b
+   c */
+"t" = "t";
+
+== Localizable.strings fffe
+/* 1 */
+"mine" = "mine";
+
+/* 2 */
+"t" = "t";
+
+/* 1 */
+"value" = "%1$@ and %2$@";
+
+### -s Text -s Other tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings fffe
+/* %@ and %@ */
+"mine" = "mine";
+
+/* b */
+"t" = "t";
+
+== B.strings fffe
+/* b
+   c */
+"t" = "t";
+
+== Localizable.strings fffe
+/* 1 */
+"mine" = "mine";
+
+/* 2 */
+"t" = "t";
+
+/* 1 */
+"value" = "%1$@ and %2$@";
+
+### -bigEndian tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings feff
+/* b */
+"t" = "t";
+
+== B.strings feff
+/* b
+   c */
+"t" = "t";
+
+== Localizable.strings feff
+/* 2 */
+"t" = "t";
+
+### -littleEndian tables.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: warning: Key "t" used with multiple comments "b" & "c"
+exit 0
+== A.strings fffe
+/* b */
+"t" = "t";
+
+== B.strings fffe
+/* b
+   c */
+"t" = "t";
+
+== Localizable.strings fffe
+/* 2 */
+"t" = "t";
+
+### none.m
+exit 0
+### latin.m
+genstrings: error: failed to read input file latin.m
+exit 66
+### sign.m
+exit 0
+== Localizable.strings fffe
+/* sign �� */
+"price in €" = "price in €";
+
+### broken.swift
+genstrings: error: bad entry in file broken.swift (line = 3): Argument is not a literal string.
+genstrings: error: bad entry in file broken.swift (line = 6): Argument is not a literal string.
+genstrings: error: bad entry in file broken.swift (line = 7): Argument is not a literal string.
+genstrings: error: bad entry in file broken.swift (line = 8): Argument is not a literal string.
+exit 0
+== Localizable.strings fffe
+/* a space */
+" " = " ";
+
+/* still here */
+"after" = "after";
+
+/* text */
+"one line" = "one line";
+
+/* a space */
+"value" = " ";
+
+### gone.m calls.m
+genstrings: error: failed to read input file gone.m
+exit 66
+### tables.m gone.m
+Key "t" used with multiple values. Value "t" kept. Value "1" ignored.
+Key "t" used with multiple values. Value "t" kept. Value "%1$d %2$d" ignored.
+genstrings: error: failed to read input file gone.m
+exit 66
+### -o gone tables.m
+genstrings: error: couldn't connect to output directory gone
+exit 66
