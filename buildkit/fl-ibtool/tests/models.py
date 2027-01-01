@@ -1,7 +1,7 @@
 """models.py FL-IBTOOL [--write XCODE]: the Core Data models of models/ against what momc of Xcode 27 made of them, by value.
 
-models/NAME.xcdatamodeld are the sources, models/values/NAME.txt what Xcode wrote, in words: each value with its place, and the hashes by which Core Data finds the model
-that a store was written with. --write makes the lists out of the folders XCODE/NAME.momd. Not compared: the numbers of the two compilers, and the order of sets and dictionaries."""
+models/NAME.xcdatamodeld and .xcmappingmodel are the sources, models/values/NAME.txt what Xcode wrote, in words: each value with its place, and the hashes by which Core Data finds the model
+that a store was written with. --write makes the lists out of XCODE/NAME.momd and .cdm. Not compared: the numbers of the two compilers, and the order of sets and dictionaries."""
 import pathlib
 import plistlib
 import re
@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 MODELS = pathlib.Path(__file__).resolve().parent / 'models'
-OWN = {'NSEntityDescription': r'\.NSEntities/\w+', 'NSRelationshipDescription': r'\.NSEntities/\w+\.NSProperties/\w+'}         # where each is told whole
+OWN = {'NSEntityDescription': r'\.NSEntities/\w+', 'NSRelationshipDescription': r'\.NSEntities/\w+\.NSProperties/\w+', 'NSEntityMapping': r'\.NSEntityMappings\[\d+\]'}         # where each is told whole
 TOOL = ('CDMCompilerToolVersion', 'CDMCompilerXcodeVersion')
 
 
@@ -28,7 +28,7 @@ def words(data):
         return at(one['$class'])['$classname'] if isinstance(one, dict) else ''
 
     def name(one):
-        return next((at(one[key]) for key in ('NSEntityName', 'NSPropertyName', 'NSIndexName') if key in one), '')
+        return next((at(one[key]) for key in ('NSEntityName', 'NSPropertyName', 'NSIndexName', 'NSMappingName') if key in one), '')
 
     def walk(value, place, above):
         one, number = at(value), value.data if isinstance(value, plistlib.UID) else -1
@@ -67,18 +67,19 @@ def leaves(value, place=()):
 
 
 def told(folder):
-    return ''.join('== %s\n%s' % (file.name, ''.join(line + '\n' for line in words(file.read_bytes()))) for file in sorted(folder.iterdir()))
+    files = sorted(folder.iterdir()) if folder.is_dir() else [folder]
+    return ''.join('== %s\n%s' % (file.name, ''.join(line + '\n' for line in words(file.read_bytes()))) for file in files)
 
 
 def main(program, *more):
     bad = 0
-    for source in sorted(MODELS.glob('*.xcdatamodeld')):
-        wanted = MODELS / 'values' / (source.stem + '.txt')
+    for source in sorted([*MODELS.glob('*.xcdatamodeld'), *MODELS.glob('*.xcmappingmodel')]):
+        wanted, mapping = MODELS / 'values' / (source.stem + '.txt'), source.suffix == '.xcmappingmodel'
         if more:
-            wanted.write_text(told(pathlib.Path(more[1]) / (source.stem + '.momd')))
+            wanted.write_text(told(next(pathlib.Path(more[1]).rglob(source.stem + ('.cdm' if mapping else '.momd')))))
         with tempfile.TemporaryDirectory() as work:
-            done = subprocess.run([program, 'momc', '--module', 'App', '--iphonesimulator-deployment-target', '17.0', str(source), work + '/'], capture_output=True, text=True, timeout=60)
-            made = told(next(pathlib.Path(work).glob('*.momd'))).splitlines() if not done.returncode else ['it is refused: ' + done.stderr.replace(str(MODELS), '')[-300:]]
+            done = subprocess.run([program, 'mapc' if mapping else 'momc', '--module', 'App', '--iphonesimulator-deployment-target', '17.0', str(source), work + ('/made.cdm' if mapping else '/')], capture_output=True, text=True, timeout=60)
+            made = told(next(pathlib.Path(work).iterdir())).replace('== made.cdm', '== %s.cdm' % source.stem).splitlines() if not done.returncode else ['it is refused: ' + done.stderr.replace(str(MODELS), '')[-300:]]
         theirs = wanted.read_text().splitlines()
         apart = ['lacks ' + line for line in theirs if line not in set(made)] + ['more  ' + line for line in made if line not in set(theirs)]
         bad += bool(apart)

@@ -273,6 +273,13 @@ fl-ibtool/patches/0041-fl-ibtool-models-as-Xcode-hashes-them.patch
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/patches/0042-fl-ibtool-mapping-models.patch
+    after crates/paron/src/core_data/mapping.rs, crates/paron/src/core_data/embedded.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: what becomes of each entity and property in a migration, and how the editor keeps models and expressions in a mapping model.
+    The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 fl-ibtool/tests/pages
     the storyboards and xibs are from fixtures/StoryboardSample of Paron, https://github.com/matinzd/paron, commit
     defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there but for ids that began with sec- and now begin with prt-; SafeLayoutGuides and Versions-old are LayoutGuides and Versions with the change that
@@ -282,9 +289,9 @@ fl-ibtool/tests/pages
     MIT
 
 fl-ibtool/tests/models
-    the models are from fixtures/CoreData and fixtures/HelloCoreData of Paron, https://github.com/matinzd/paron, commit
-    defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there. The files in values are ours: the classes, keys and values that are in the files momc of
-    Xcode 27.2 made of these models, written down as text. None of momc's own files is here
+    the models and the mapping model are from fixtures/CoreData and fixtures/HelloCoreData of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0, as they are there. The files in values are ours: the classes, keys and values that are in the files momc and mapc
+    of Xcode 27.2 made of them, written down as text. None of their own files is here
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
