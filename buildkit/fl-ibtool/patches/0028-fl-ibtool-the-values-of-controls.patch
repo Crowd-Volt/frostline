@@ -1,0 +1,255 @@
+SweetPad: the values of controls. A password is never corrected. A spinner whose document names no style is a large one; one that stays when it stops is never hidden. Progress stays between nothing and all, and a page or a segment that is not there is not the current one. Wheels have one size, and their shortest time is one step. A spinner, and a switch with constraints, hold their size as tightly as the document says, and 250 when it says nothing. A table guesses no row lower than 2, and has no layout guides when it is the page. A document that names no plug-in has buttons of 17 points.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 99d71d6..8276ef7 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -992,9 +992,19 @@ impl<'a> Encoder<'a> {
+         let height =
+             if element.name == "progressView" && element.attr("progressViewStyle") == Some("bar") {
+                 (height - 1.0).max(3.0)
++            } else if element.name == "progressView" {
++                // Frostline: one that older versions of Xcode saved is 2.5 high.
++                height.max(4.0)
+             } else {
+                 height
+             };
++        // Frostline: wheels have one size.
++        let (width, height) =
++            if element.name == "datePicker" && element.attr("style") == Some("wheels") {
++                (320.0, 216.0)
++            } else {
++                (width, height)
++            };
+         if width != 0.0 || height != 0.0 {
+             self.graph
+                 .set(object, "UIBounds", doubles(&[0.0, 0.0, width, height]));
+@@ -1172,8 +1182,15 @@ impl<'a> Encoder<'a> {
+                         .attr("id")
+                         .is_some_and(|id| self.constrained.contains(id)));
+             if constrained_switch || element.name == "activityIndicatorView" {
+-                let h = number(element, horizontal)?.unwrap_or(750.0);
+-                let v = number(element, vertical)?.unwrap_or(750.0);
++                // Frostline: 250 when the document does not say how tightly it
++                // holds its size; the editor writes its 750.
++                let default = if key == "UIViewContentHuggingPriority" {
++                    250.0
++                } else {
++                    750.0
++                };
++                let h = number(element, horizontal)?.unwrap_or(default);
++                let v = number(element, vertical)?.unwrap_or(default);
+                 if h != 750.0 || v != 750.0 {
+                     let text = self.graph.string(&format!("{{{h}, {v}}}"));
+                     self.graph.set(object, key, text);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index e75d67b..6c0dbc4 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -272,12 +272,20 @@ impl Encoder<'_> {
+                 .set(object, "UIButtonConfiguration", configuration);
+         } else {
+             // Frostline: 15 points for a system button and 18 for one with a
+-            // look of its own, in a storyboard as in a XIB.
++            // look of its own, in a storyboard as in a XIB. A document that
++            // names no plug-in, as one written by hand, is read as a very old
++            // one: 17 for both.
++            let by_hand = !self
++                .document
++                .children_named("dependencies")
++                .any(|list| list.child("plugIn").is_some());
+             if !matches!(kind, 2..=5 | 7) {
+-                let font = self.font_with_default(
+-                    fonts::description(element),
+-                    if kind == 1 { 15.0 } else { 18.0 },
+-                )?;
++                let size = match kind {
++                    _ if by_hand => 17.0,
++                    1 => 15.0,
++                    _ => 18.0,
++                };
++                let font = self.font_with_default(fonts::description(element), size)?;
+                 self.graph.set(object, "UIFont", font);
+             }
+             self.graph.set(object, "UIButtonConfiguration", Value::Nil);
+@@ -497,9 +505,10 @@ impl Encoder<'_> {
+                 &[("default", 0), ("no", 1), ("yes", 2)],
+                 0,
+             )?;
+-            if value != 0 || (attribute == "autocorrectionType" && yes(traits, "secureTextEntry")) {
+-                self.graph
+-                    .set(object, key, if value == 0 { 1 } else { value });
++            // Frostline: a password is never corrected, whatever the document says.
++            let secret = attribute == "autocorrectionType" && yes(traits, "secureTextEntry");
++            if value != 0 || secret {
++                self.graph.set(object, key, if secret { 1 } else { value });
+             }
+         }
+         for (attribute, key) in [
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs b/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
+index e763d95..1620014 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
+@@ -28,7 +28,10 @@ impl Encoder<'_> {
+         if !(1..=30).contains(&interval) || 60 % interval != 0 {
+             return Err("date picker minuteInterval must divide 60 and be between 1 and 30".into());
+         }
+-        if interval != 1 {
++        // The editor always writes it. Without the word there is none.
++        if element.attr("minuteInterval").is_none() {
++            self.graph.set(object, "UIMinuteInterval", 0_i64);
++        } else if interval != 1 {
+             self.graph.set(object, "UIMinuteInterval", interval);
+         }
+         let style = enumeration(
+@@ -50,7 +53,8 @@ impl Encoder<'_> {
+                 .replace(object, "UIContentHorizontalAlignment", 5_i64);
+         }
+         if mode == COUNT_DOWN {
+-            let duration = number(element, "countDownDuration")?.unwrap_or(60.0);
++            // One step of the wheels is the shortest time.
++            let duration = number(element, "countDownDuration")?.unwrap_or(60.0 * interval as f64);
+             if !(0.0..86400.0).contains(&duration) {
+                 return Err("invalid date picker countDownDuration".into());
+             }
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+index affa9c9..844c587 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+@@ -32,7 +32,7 @@ impl Encoder<'_> {
+                     ("maxValue", "UIMaxValue", 1.0),
+                 ] {
+                     let value = number(element, attribute)?.unwrap_or(default);
+-                    if value.to_bits() != default.to_bits() || attribute == "value" {
++                    if value.to_bits() != default.to_bits() {
+                         self.graph.set(object, key, single(value));
+                     }
+                 }
+@@ -121,11 +121,9 @@ impl Encoder<'_> {
+                 ("white", 1),
+                 ("gray", 2),
+             ],
+-            if element.attr("style").is_none() {
+-                100
+-            } else {
+-                0
+-            },
++            // Frostline: also for one without the word. The editor always
++            // writes it.
++            0,
+         );
+         let legacy = match modern {
+             100 => 1_i64,
+@@ -137,8 +135,10 @@ impl Encoder<'_> {
+         self.graph
+             .set(object, "UIActivityIndicatorViewStyle", legacy);
+         // Frostline: one that hides starts hidden, unless it turns already.
++        // The word hidden counts for none that stays when it stops.
+         if !yes(element, "hidesWhenStopped") {
+             self.graph.set(object, "UIHidesWhenStopped", false);
++            self.graph.remove(object, "UIHidden");
+         } else if !yes(element, "animating") {
+             self.graph.replace(object, "UIHidden", true);
+         }
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/layout_guides.rs b/sweetpad-cli/src/cli/ibtool/uikit/layout_guides.rs
+index 166d853..0e345f3 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/layout_guides.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/layout_guides.rs
+@@ -8,7 +8,8 @@ impl Encoder<'_> {
+             .flat_map(|l| l.children_named("viewControllerLayoutGuide"))
+             .filter_map(|g| Some((g.attr("id")?.to_string(), g.attr("type")? == "bottom")))
+             .collect();
+-        if guides.is_empty() {
++        // Frostline: a table that is the page has none, whatever the document says.
++        if guides.is_empty() || view.name == "tableView" {
+             return;
+         }
+         self.legacy_guide_definitions
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index 01f7348..a1712d0 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -69,11 +69,12 @@ impl Encoder<'_> {
+                 0.0,
+             ),
+         ] {
+-            self.graph.set(
+-                object,
+-                key,
+-                super::single(number(element, attribute)?.unwrap_or(default)),
+-            );
++            let mut value = number(element, attribute)?.unwrap_or(default);
++            // Frostline: UIKit's tables take no smaller guess than 2.
++            if attribute.starts_with("estimated") && value > 0.0 {
++                value = value.max(2.0);
++            }
++            self.graph.set(object, key, super::single(value));
+         }
+         self.graph.set(object, "UIFillerRowHeight", 0.0);
+         self.graph.set(object, "UISectionHeaderTopPadding", -1.0);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index a7ea3ae..8685f6a 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -8,10 +8,11 @@ impl Encoder<'_> {
+     pub(super) fn more_view(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         match element.name.as_str() {
+             "progressView" => {
++                // Frostline: as the view itself does, between nothing and all.
+                 if let Some(value) = number(element, "progress")?
+-                    && value != 0.0
++                    && value > 0.0
+                 {
+-                    self.graph.set(object, "UIProgress", single(value));
++                    self.graph.set(object, "UIProgress", single(value.min(1.0)));
+                 }
+                 let style = enumeration(
+                     element,
+@@ -26,16 +27,14 @@ impl Encoder<'_> {
+             "stepper" => self.stepper(element, object)?,
+             "pageControl" => {
+                 self.control(element, object)?;
+-                if let Some(pages) = integer(element, "numberOfPages")?
+-                    && pages != 0
+-                {
++                let pages = integer(element, "numberOfPages")?.unwrap_or(0);
++                if pages != 0 {
+                     self.graph.set(object, "UINumberOfPages", pages);
+                 }
+-                self.graph.set(
+-                    object,
+-                    "UICurrentPage",
+-                    integer(element, "currentPage")?.unwrap_or(0),
+-                );
++                // Frostline: no page after the last one.
++                let current = integer(element, "currentPage")?.unwrap_or(0);
++                self.graph
++                    .set(object, "UICurrentPage", current.min(pages - 1).max(0));
+                 for (attribute, key) in [
+                     ("hidesForSinglePage", "UIHideForSinglePage"),
+                     ("defersCurrentPageDisplay", "UIDefersCurrentPageDisplay"),
+@@ -264,7 +263,10 @@ impl Encoder<'_> {
+         }
+         // Frostline: UIKit puts the segments below one another, but for the
+         // selected first one, which it leaves on top.
+-        let selected = integer(element, "selectedSegmentIndex")?.unwrap_or(-1);
++        // None is selected when the document names one that is not there.
++        let selected = integer(element, "selectedSegmentIndex")?
++            .filter(|index| usize::try_from(*index).is_ok_and(|index| index < segments.len()))
++            .unwrap_or(-1);
+         let mut views = segments.clone();
+         if selected == 0 && !views.is_empty() {
+             views.rotate_left(1);
+@@ -273,11 +275,7 @@ impl Encoder<'_> {
+         self.graph.set(object, "UISubviews", views);
+         let segments = self.graph.array("NSMutableArray", &segments);
+         self.graph.set(object, "UISegments", segments);
+-        self.graph.set(
+-            object,
+-            "UISelectedSegmentIndex",
+-            integer(element, "selectedSegmentIndex")?.unwrap_or(-1),
+-        );
++        self.graph.set(object, "UISelectedSegmentIndex", selected);
+         // Interface Builder's selected segment tint (a <color key="selectedSegmentTintColor">).
+         self.control_colors(
+             element,
