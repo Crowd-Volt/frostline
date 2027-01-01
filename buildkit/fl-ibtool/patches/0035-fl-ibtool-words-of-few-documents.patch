@@ -1,0 +1,357 @@
+SweetPad: words that stand in few documents. A button's own background, the radius that goes with its size, and the wheel it shows; controls and search bars that are not enabled; tool tips; how a paste button looks; the words under a refresh wheel; how far a text in a text style may shrink and where its lines end. A table cell that names no selection style is blue when it is chosen.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 6e2c879..dba5b22 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -739,6 +739,7 @@ impl<'a> Encoder<'a> {
+                 | "items"
+                 | "wkWebViewConfiguration" => {}
+                 "menu" if element.name == "button" => {}
++                "lineBreakStrategy" if element.name == "label" => {}
+                 "listContentConfiguration" if list_content::configuration(element).is_some() => {}
+                 name if IGNORED.contains(&name) => {}
+                 // Frostline: the app runs without it, so it is said and left
+@@ -1118,7 +1119,7 @@ impl<'a> Encoder<'a> {
+         if mask != 0 {
+             self.graph.set(object, "UIAutoresizingMask", mask);
+         }
+-        let mode = content_mode(element);
++        let mode = content_mode(element, "contentMode");
+         if mode != 0 {
+             self.graph.set(object, "UIContentMode", mode);
+         }
+@@ -1523,6 +1524,9 @@ impl<'a> Encoder<'a> {
+         if line_break != 4 {
+             self.graph.set(object, "UILineBreakMode", line_break);
+         }
++        let size = fonts::description(element)
++            .and_then(fonts::of_style)
++            .unwrap_or(size);
+         let scale = match (number(element, "minimumScaleFactor")?, minimum_size) {
+             (Some(factor), _) => Some(factor),
+             (None, Some(minimum)) => Some(minimum / size),
+@@ -1532,6 +1536,18 @@ impl<'a> Encoder<'a> {
+             #[allow(clippy::cast_possible_truncation)]
+             self.graph.set(object, "UIMinimumScaleFactor", scale as f32);
+         }
++        // Frostline: where a line may end.
++        if let Some(given) = keyed(element, "lineBreakStrategy", "lineBreakStrategy") {
++            let mut strategy = 0_i64;
++            for (word, bit) in [("pushOut", 1), ("hangulWordPriority", 2)] {
++                if yes(given, word) {
++                    strategy |= bit;
++                }
++            }
++            if strategy != 0 {
++                self.graph.set(object, "UILineBreakStrategy", strategy);
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -2039,10 +2055,10 @@ fn autoresizing_mask(element: &Element) -> i64 {
+     .sum()
+ }
+ 
+-fn content_mode(element: &Element) -> i64 {
++fn content_mode(element: &Element, key: &'static str) -> i64 {
+     words::word(
+         element,
+-        "contentMode",
++        key,
+         &[
+             ("scaleToFill", 0),
+             ("scaleAspectFit", 1),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+index 79d2c45..0ea5044 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+@@ -2,7 +2,7 @@
+ 
+ use super::{
+     Element, Encoder, Fallback, Id, Value, color_values_precision, keyed, number,
+-    single, words,
++    single, words, yes,
+ };
+ 
+ impl Encoder<'_> {
+@@ -32,6 +32,8 @@ impl Encoder<'_> {
+                 ("medium", 2),
+                 ("large", 3),
+                 ("capsule", 4),
++                // The radius of the background as it is.
++                ("fixed", -1),
+             ],
+             0,
+         );
+@@ -78,8 +80,19 @@ impl Encoder<'_> {
+             self.graph
+                 .set(object, "UIButtonConfigurationContentInset", insets);
+         }
++        let mac = words::word(
++            element,
++            "macIdiomStyle",
++            &[
++                ("automatic", 0),
++                ("bordered", 1),
++                ("borderless", 2),
++                ("borderlessTinted", 3),
++            ],
++            0,
++        );
+         self.graph
+-            .set(object, "UIButtonConfigurationMacIdiomStyle", 0_i64);
++            .set(object, "UIButtonConfigurationMacIdiomStyle", mac);
+         for (key, archive) in [
+             (
+                 "baseBackgroundColor",
+@@ -116,8 +129,11 @@ impl Encoder<'_> {
+             "UIButtonConfigurationSymbolContentTransition",
+             Value::Nil,
+         );
+-        self.graph
+-            .set(object, "UIButtonConfigurationShowsActivityIndicator", false);
++        self.graph.set(
++            object,
++            "UIButtonConfigurationShowsActivityIndicator",
++            yes(element, "showsActivityIndicator"),
++        );
+         for (key, font, archive) in [
+             ("title", "titleFontDescription", "UIButtonConfigurationTitle"),
+             (
+@@ -199,15 +215,56 @@ impl Encoder<'_> {
+                     .object_with_values("UIColor", color_values_precision(tint, false))
+             }
+         };
+-        Ok(self.background_configuration(
+-            background,
+-            if matches!(configuration.attr("cornerStyle"), None | Some("dynamic")) {
+-                17.0
+-            } else {
+-                5.949_999_999_999_999
+-            },
+-            true,
+-        ))
++        // Half the height of the smallest button of a size, or 35 in 100 of it.
++        let half = match configuration.attr("buttonSize") {
++            Some("small" | "mini") => 14.0,
++            Some("large") => 25.0,
++            _ => 17.0,
++        };
++        let corner = match configuration.attr("cornerStyle") {
++            None | Some("dynamic" | "capsule" | "small") => half,
++            _ => 0.35 * half,
++        };
++        let object = self.background_configuration(background, corner, true);
++        if let Some(own) = keyed(configuration, "backgroundConfiguration", "background") {
++            self.own_background(own, object)?;
++        }
++        Ok(object)
++    }
++
++    /// Frostline: what a document changes of a button's background.
++    fn own_background(&mut self, element: &Element, object: Id) -> Result<(), String> {
++        for (attribute, customized) in [
++            ("cornerRadius", "hasCustomized-cornerRadius"),
++            ("strokeWidth", "hasCustomized-strokeWidth"),
++            ("strokeOutset", "hasCustomized-strokeOutset"),
++        ] {
++            if let Some(value) = number(element, attribute)? {
++                self.graph.replace(object, attribute, value);
++                self.graph.replace(object, customized, true);
++            }
++        }
++        for (key, customized) in [
++            ("backgroundColor", "hasCustomized-backgroundColor"),
++            ("strokeColor", "hasCustomized-strokeColor"),
++        ] {
++            if let Some(color) = keyed(element, "color", key) {
++                let color = self.color(color)?;
++                self.graph.replace(object, key, color);
++                self.graph.replace(object, customized, true);
++            }
++        }
++        if let Some(image) = self.picture(element, "image")? {
++            self.graph.replace(object, "image", image);
++            self.graph.replace(object, "hasCustomized-image", true);
++        }
++        if let Some(word) = element.attr("imageContentMode") {
++            let mode = super::content_mode(element, "imageContentMode");
++            self.graph.replace(object, "imageContentMode", mode);
++            self.graph
++                .replace(object, "hasCustomized-imageContentMode", mode != 0 || word == "scaleToFill");
++        }
++        Ok(())
+     }
+ 
+     pub(super) fn background_configuration(
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 796b95b..1f35336 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -96,7 +96,8 @@ impl Encoder<'_> {
+             element,
+             "selectionStyle",
+             &[("none", 0), ("blue", 1), ("gray", 2), ("default", 3)],
+-            3,
++            // A cell that does not say it is from before iOS 7.
++            1,
+         )?;
+         if selection != 3 {
+             self.graph.set(object, "UISelectionStyle", selection);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+index 844c587..ac3e170 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+@@ -61,6 +61,11 @@ impl Encoder<'_> {
+                     self.graph.set(object, "UIDisabled", true);
+                 }
+                 self.graph.set(object, "UIRefreshControlStyle", 2_i64);
++                // Frostline: the words under the wheel.
++                if let Some(title) = keyed(element, "attributedString", "attributedTitle") {
++                    let title = self.attributed_text(title, None)?.archive;
++                    self.graph.set(object, "UIAttributedTitle", title);
++                }
+             }
+             "visualEffectView" => {
+                 // Frostline: every style, and vibrancy over a blur.
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+index a6b714f..eb87aa4 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+@@ -83,6 +83,22 @@ pub(super) fn size(element: &Element) -> Result<f64, String> {
+         .unwrap_or(PLAIN))
+ }
+ 
++/// The size on a phone of the text style that `element` may name.
++pub(super) fn of_style(element: &Element) -> Option<f64> {
++    Some(match element.attr("style")? {
++        "UICTFontTextStyleTitle0" => 34.0,
++        "UICTFontTextStyleTitle1" => 28.0,
++        "UICTFontTextStyleTitle2" => 22.0,
++        "UICTFontTextStyleTitle3" => 20.0,
++        "UICTFontTextStyleCallout" => 16.0,
++        "UICTFontTextStyleSubhead" => 15.0,
++        "UICTFontTextStyleFootnote" => 13.0,
++        "UICTFontTextStyleCaption1" => 12.0,
++        "UICTFontTextStyleCaption2" => 11.0,
++        _ => 17.0,
++    })
++}
++
+ fn meta(element: &Element) -> Result<Option<(f64, Meta)>, String> {
+     let Some(name) = element.attr("metaFont") else {
+         return Ok(None);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
+index 54c60f7..0d48857 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
+@@ -1,5 +1,5 @@
+ use super::controls::enumeration;
+-use super::{Element, Encoder, Fallback, Id, Value, doubles, integer, keyed, no, number, yes};
++use super::{Element, Encoder, Fallback, Id, Value, doubles, integer, keyed, no, number, words, yes};
+ 
+ /// Frostline: MTLPixelFormat, as far as a view on a page can have it.
+ const PIXELS: super::words::Words = &[
+@@ -44,9 +44,28 @@ impl Encoder<'_> {
+             }
+             "pasteControl" => {
+                 let look = self.graph.object("_UIImmutablePasteControlConfiguration");
++                let shown = words::word(
++                    element,
++                    "displayMode",
++                    &[("iconAndLabel", 0), ("iconOnly", 1), ("labelOnly", 2)],
++                    0,
++                );
++                let corner = words::word(
++                    element,
++                    "cornerStyle",
++                    &[
++                        ("fixed", -1),
++                        ("dynamic", 0),
++                        ("small", 1),
++                        ("medium", 2),
++                        ("large", 3),
++                        ("capsule", 4),
++                    ],
++                    -2,
++                );
+                 for (key, value) in [
+-                    ("DisplayMode", Value::Int(0)),
+-                    ("CornerStyle", Value::Int(-2)),
++                    ("DisplayMode", Value::Int(shown)),
++                    ("CornerStyle", Value::Int(corner)),
+                     ("BaseBackgroundColor", Value::Nil),
+                     ("BaseForegroundColor", Value::Nil),
+                     ("ImagePlacement", Value::Int(2)),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/images.rs b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+index efda022..532f7f8 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/images.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+@@ -93,6 +93,7 @@ impl Encoder<'_> {
+         }
+         // Frostline: a symbol as large as a text style.
+         let style = fonts::description(element).and_then(|font| font.attr("style"));
++        let given = style;
+         if let Some(style) = style {
+             let style = self.graph.string(style);
+             self.graph.set(object, "UITextStyle", style);
+@@ -112,7 +113,11 @@ impl Encoder<'_> {
+                 ("heavy", 8),
+                 ("black", 9),
+             ],
+-            if style.is_some() { 4 } else { 0 },
++            match given {
++                Some("UICTFontTextStyleHeadline") => 6,
++                Some(_) => 4,
++                None => 0,
++            },
+         );
+         if weight != 0 {
+             self.graph.set(object, "UISymbolWeight", weight);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/words.rs b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+index 14cd725..69a5012 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/words.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+@@ -106,6 +106,9 @@ type Row = (
+ 
+ #[rustfmt::skip]
+ const ROWS: &[Row] = &[
++    (&["label"], "enablesMarqueeWhenAncestorFocused", "UIEnablesMarqueeWhenAncestorFocused", Kind::Says(true)),
++    (&["label"], "sizingRule", "UILetterformAwareSizingRule", Kind::Word(&[("typographic", 0), ("oversize", 1)])),
++    (&["imageView"], "adjustsImageWhenAncestorFocused", "UIAdjustsImageWhenAncestorFocused", Kind::Says(true)),
+     (SCROLLS, "directionalLockEnabled", "UIDirectionalLockEnabled", Kind::Says(true)),
+     (SCROLLS, "delaysContentTouches", "UIDelaysContentTouches", Kind::Says(false)),
+     (SCROLLS, "canCancelContentTouches", "UICanCancelContentTouches", Kind::Says(false)),
+@@ -127,7 +130,7 @@ const ROWS: &[Row] = &[
+     (&["button"], "showsMenuAsPrimaryAction", "UIContextMenuIsPrimary", Kind::Says(true)),
+     (&["button"], "changesSelectionAsPrimaryAction", "UIButtonChangesSelectionAsPrimaryAction", Kind::Says(true)),
+     (&["button", "slider"], "preferredBehavioralStyle", "UIBehavioralStyle", Kind::Word(IDIOMS)),
+-    (&["button"], "toolTip", "UIToolTip", Kind::Text),
++    (&["button", "segmentedControl", "datePicker"], "toolTip", "UIToolTip", Kind::Text),
+     (&["button", "imageView"], "adjustsImageSizeForAccessibilityContentSizeCategory", "UIAdjustsImageSizeForAccessibilityContentSizeCategory", Kind::Says(true)),
+     (&["button"], "titleShadowOffset", "UITitleShadowOffset", Kind::Size),
+     (&["textField"], "clearsOnBeginEditing", "UIClearsOnBeginEditing", Kind::Says(true)),
+@@ -144,7 +147,8 @@ const ROWS: &[Row] = &[
+     (&["progressView"], "trackTintColor", "UIProgressTrackTintColor", Kind::Color),
+     (&["slider"], "minimumValueImage", "UIMinimumValueImage", Kind::Image),
+     (&["slider"], "maximumValueImage", "UIMaximumValueImage", Kind::Image),
+-    (&["slider"], "enabled", "UIDisabled", Kind::Says(false)),
++    (&["slider", "colorWell", "pasteControl"], "enabled", "UIDisabled", Kind::Says(false)),
++    (&["searchBar"], "enabled", "UISearchBarDisabled", Kind::Says(false)),
+     (&["slider"], "selected", "UISelected", Kind::Says(true)),
+     (&["slider"], "highlighted", "UIHighlighted", Kind::Says(true)),
+     (&["switch"], "title", "UISwitchTitle", Kind::Text),
+@@ -194,9 +198,9 @@ impl Encoder<'_> {
+                 Kind::Says(true) if yes(element, attribute) => {
+                     self.graph.replace(object, key, true);
+                 }
+-                // UIDisabled is the one key that says the opposite.
++                // A key of something disabled says the opposite.
+                 Kind::Says(false) if no(element, attribute) => {
+-                    self.graph.replace(object, key, key == "UIDisabled");
++                    self.graph.replace(object, key, key.ends_with("Disabled"));
+                 }
+                 Kind::Says(_) => {}
+                 Kind::Word(values) => {

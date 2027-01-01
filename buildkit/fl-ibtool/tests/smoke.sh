@@ -274,3 +274,13 @@ for one in "OldHues 0.604 0.0902 0.235|0.527 0.0163 0.18|0.425 0.425 0.425|0.35 
   for text in "${texts[@]}"; do LC_ALL=C grep -aqF -- "$text" "$out/${one%% *}.nib" || fail "${one%% *}.xib has no color $text (patch 0034)"; done
   ! grep -aq UIDynamicCatalogName "$out/${one%% *}.nib" || fail "${one%% *}.xib looks for a color by its name (patch 0034)"
 done
+# Words that stand in few documents: a button's own background, controls that are not enabled, a tool tip, a text that may shrink, and a cell that does not say how it looks when it is chosen.
+said=$("${ib[@]}" --warnings --compile "$out/OddWords.storyboardc" "$files/OddWords.storyboard" 2>&1) || fail "OddWords.storyboard does not compile: $said"
+[ -z "$said" ] || fail "OddWords.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/OddWords.storyboardc")
+for text in 'UIBackgroundConfiguration: .*cornerRadius=3.000, .*hasCustomized-cornerRadius=True, .*strokeOutset=1.500, .*strokeWidth=2.000' 'UIBackgroundConfiguration: .*cornerRadius=25.000, ' 'UIButtonConfiguration: .*UIButtonConfigurationShowsActivityIndicator=True' \
+  'UIColorWell: .*UIDisabled=True' 'UISearchBar: .*UISearchBarDisabled=True' 'UIPasteControlConfigurationCornerStyle=4, .*UIPasteControlConfigurationDisplayMode=2' "UISegmentedControl: .*UIToolTip='Pick'" 'UILabel: .*UILineBreakStrategy=2, .*UIMinimumScaleFactor=0.500'; do
+  grep -q "$text" <<< "$said" || fail "a word of OddWords.storyboard is not in the app: $text (patch 0035)"
+done
+"${ib[@]}" --compile "$out/PlainCell.nib" "$files/PlainCell.xib" >&2 || fail "PlainCell.xib does not compile (patch 0035)"
+said=$(python3 -I "$here/nib.py" "$out/PlainCell.nib"); grep -q 'UITableViewCell: .*UISelectionStyle=1' <<< "$said" || fail "a cell that names no selection style is not blue when it is chosen, as it is in Xcode's page (patch 0035)"
