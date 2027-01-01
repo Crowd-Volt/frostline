@@ -67,6 +67,31 @@ class KitPyc(unittest.TestCase):
         )  # nor does the date hide it
         self.assertEqual(self.load(), (f"two {self.source}\n", False))
 
+    def test_the_launcher_starts_from_it(self) -> None:
+        for name in ("launch.py", "launch_main.py"):
+            self.put("stack/runner/" + name, (STACK / "runner" / name).read_text())
+        (self.kit / "stack/tools").symlink_to(STACK / "tools")
+        launcher = self.kit / "stack/runner/launch_main.py"
+        for compiled in (False, True):
+            if compiled:
+                self.assertIn(P.compiled("stack/runner/launch.py"), P.write(self.kit))
+            p = subprocess.run(
+                [sys.executable, "-B", "-v", launcher, "--check-variant", "nokbd"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            by_path = subprocess.run(
+                [sys.executable, "-B", launcher.with_name("launch.py")]
+                + ["--check-variant", "nokbd"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(p.stdout, by_path.stdout)
+            pyc = launcher.parent / "__pycache__" / Path(P.compiled("launch.py")).name
+            self.assertEqual(f"code object from '{pyc}'" in p.stderr, compiled)
+
     def test_the_bytes_do_not_depend_on_who_makes_them(self) -> None:
         for name in ("frostline_unit.py", "frostline_pyc.py", "frostline_tree.py"):
             self.put("stack/tools/" + name, (STACK / "tools" / name).read_text())

@@ -49,9 +49,9 @@ KIT = {
         """,
     # the monitor's first row comes only after the launch has begun
     "stack/tools/monitor.py": """
-        say("monitor saw the launch: %s" % until("launch.py begins", 20))
+        say("monitor saw the launch: %s" % until("launch_main.py begins", 20))
         """,
-    "stack/runner/launch.py": 'say("cpus " + os.environ.get("FROSTLINE_APP_CPUS", "-"))',
+    "stack/runner/launch_main.py": 'say("cpus " + os.environ.get("FROSTLINE_APP_CPUS", "-"))',
     "stack/tools/nsprune.py": "pass",
     "stack/tools/frostline_unit.py": "pass",
 }
@@ -98,10 +98,10 @@ class Start(unittest.TestCase):
         self.assertIn("mount saw the build: True", log, said)
         self.assertIn("monitor saw the launch: True", log)
         self.assertLess(
-            log.index("dnssd_reuse.py ends"), log.index("launch.py begins")
+            log.index("dnssd_reuse.py ends"), log.index("launch_main.py begins")
         )  # its record is an argument of the launch
         self.assertLess(
-            log.index("frostline_mount.py ends"), log.index("launch.py begins")
+            log.index("frostline_mount.py ends"), log.index("launch_main.py begins")
         )
         self.assertIn("cpus 4,5", log)
         self.assertNotIn(
