@@ -1,0 +1,270 @@
+SweetPad: what belongs to bars. Groups of buttons in the middle of a navigation bar; the look of a toolbar; the tab that is open at first; the offset of a title and a back button's look; the room around an item's other pictures, which say themselves where they are from. A system font of size 0 has 12 points.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 0dfd8c9..142a358 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -695,6 +695,7 @@ impl<'a> Encoder<'a> {
+                 "offsetWrapper" | "scopeButtonTitles" => {}
+                 "navigationBarAppearance" if element.name == "navigationBar" => {}
+                 "tabBarAppearance" if element.name == "tabBar" => {}
++                "toolbarAppearance" if element.name == "toolbar" => {}
+                 "textAttributes" if element.name == "navigationBar" => {}
+                 "refreshControl" if child.attr("key") == Some("refreshControl") => {}
+                 "locale" | "date" if element.name == "datePicker" => {}
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+index abbcbc2..a6b714f 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+@@ -76,6 +76,8 @@ pub(super) fn size(element: &Element) -> Result<f64, String> {
+         Some("button") => Some(18.0),
+         _ => element.attr("pointSize").and_then(|size| size.parse().ok()),
+     };
++    // UIKit's system font of size 0 is the one of a usual size.
++    let own = own.filter(|&size| size != 0.0 || element.attr("type") != Some("system"));
+     Ok(own
+         .or(meta.flatten().map(|(size, _)| size))
+         .unwrap_or(PLAIN))
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index 74efda1..964aa7a 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -73,8 +73,32 @@ impl Encoder<'_> {
+                 }
+                 let items = self.graph.array("NSArray", &items);
+                 self.graph.set(object, "UIItems", items);
++                // Frostline: the tab that is open at first.
++                if element.name == "tabBar"
++                    && let Some(chosen) = element.attr("selectedItem")
++                    && let Some(chosen) = self.lookup(chosen)
++                {
++                    self.graph.set(object, "UISelectedItem", chosen);
++                }
+                 if element.name == "toolbar" {
+                     self.graph.set(object, "UIBarPosition", 1_i64);
++                    for (key, archive) in [
++                        ("standardAppearance", "UIToolbarStandardAppearance"),
++                        ("compactAppearance", "UIToolbarCompactAppearance"),
++                        ("scrollEdgeAppearance", "UIToolbarScrollEdgeAppearance"),
++                    ] {
++                        if let Some(look) = keyed(element, "toolbarAppearance", key) {
++                            let look = self.bar_appearance(
++                                look,
++                                "UIToolbarAppearance",
++                                &[
++                                    ("PlainButtons", "UIBarButtonItemAppearance", 0),
++                                    ("DoneButtons", "UIBarButtonItemAppearance", 2),
++                                ],
++                            )?;
++                            self.graph.set(object, archive, look);
++                        }
++                    }
+                 }
+                 self.bar(element, object);
+                 if element.name == "tabBar" {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+index 0ff0c84..1826164 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+@@ -71,6 +71,8 @@ impl Encoder<'_> {
+             ("compactAppearance", "UINavigationBarCompactAppearance"),
+         ] {
+             if let Some(look) = keyed(element, "navigationBarAppearance", key) {
++                let own_back =
++                    keyed(look, "barButtonItemAppearance", "backButtonAppearance").is_some();
+                 let look = self.bar_appearance(
+                     look,
+                     "UINavigationBarAppearance",
+@@ -80,11 +82,15 @@ impl Encoder<'_> {
+                     ],
+                 )?;
+                 let back = self.graph.object("UIBarButtonItemAppearance");
+-                self.graph.set(back, "IsBackButton", true);
+-                self.graph.set(back, "CustomizedStyle", 0_i64);
+-                self.graph.set(back, "BackIndicator", Value::Nil);
+-                self.graph
+-                    .set(back, "BackIndicatorTransitionMask", Value::Nil);
++                if own_back {
++                    self.graph.set(back, "DefaultStyle", 0_i64);
++                } else {
++                    self.graph.set(back, "IsBackButton", true);
++                    self.graph.set(back, "CustomizedStyle", 0_i64);
++                    self.graph.set(back, "BackIndicator", Value::Nil);
++                    self.graph
++                        .set(back, "BackIndicatorTransitionMask", Value::Nil);
++                }
+                 self.graph.set(look, "BackButtons", back);
+                 self.graph.set(object, archive, look);
+             }
+@@ -110,8 +116,30 @@ impl Encoder<'_> {
+         buttons: &[(&str, &'static str, i64)],
+     ) -> Result<Id, String> {
+         let look = self.graph.object(class);
++        let mut plain = Vec::new();
+         for child in &element.children {
+             let key = match (child.name.as_str(), child.attr("key")) {
++                // A look of the buttons that changes nothing of them.
++                ("barButtonItemAppearance", Some("buttonAppearance" | "backButtonAppearance"))
++                    if child.children.is_empty() =>
++                {
++                    continue;
++                }
++                ("tabBarItemAppearance", Some(key)) if child.children.is_empty() => {
++                    plain.push(match key {
++                        "stackedLayoutAppearance" => "Stacked",
++                        "inlineLayoutAppearance" => "Inline",
++                        _ => "CompactInline",
++                    });
++                    continue;
++                }
++                ("offsetWrapper", Some("titlePositionAdjustment")) => {
++                    let side = |name| number(child, name).map(Option::unwrap_or_default);
++                    let text = format!("{{{}, {}}}", side("horizontal")?, side("vertical")?);
++                    let text = self.graph.string(&text);
++                    self.graph.set(look, "Title.InlineOffset", text);
++                    continue;
++                }
+                 ("textAttributes", Some("titleTextAttributes")) => "Title.InlineAttributes",
+                 ("textAttributes", Some("largeTitleTextAttributes")) => "Title.LargeAttributes",
+                 _ => {
+@@ -130,6 +158,8 @@ impl Encoder<'_> {
+         self.graph.set(look, "Background.Style", 1_i64);
+         for &(key, class, style) in buttons {
+             let button = self.graph.object(class);
++            // One that the document names itself has the first style.
++            let style = if plain.contains(&key) { 0 } else { style };
+             self.graph.set(button, "DefaultStyle", style);
+             self.graph.set(look, key, button);
+         }
+@@ -259,8 +289,15 @@ impl Encoder<'_> {
+                 self.graph.set(object, multiple, array);
+             }
+         }
+-        let empty = self.graph.array("NSArray", &[]);
+-        self.graph.set(object, "UICenterItemGroups", empty);
++        let mut groups = Vec::new();
++        for group in element
++            .children_named("centerItemGroups")
++            .flat_map(|list| list.children_named("barButtonItemGroup"))
++        {
++            groups.push(self.bar_button_group(group)?);
++        }
++        let groups = self.graph.array("NSArray", &groups);
++        self.graph.set(object, "UICenterItemGroups", groups);
+         if let Some(prompt) = element.attr("prompt") {
+             let prompt = self.text(element, "prompt", prompt);
+             self.graph.set(object, "UIPrompt", prompt);
+@@ -305,6 +342,64 @@ impl Encoder<'_> {
+         Ok(object)
+     }
+ 
++    /// Frostline: buttons that a person can move together.
++    fn bar_button_group(&mut self, element: &Element) -> Result<Id, String> {
++        let object = self.graph.object("UIBarButtonItemGroup");
++        self.bind(id_of(element)?, object);
++        self.objects.push(object);
++        let mut buttons = Vec::new();
++        for button in element
++            .children_named("barButtonItems")
++            .flat_map(|list| list.children_named("barButtonItem"))
++        {
++            buttons.push(self.bar_button(button)?);
++        }
++        if !buttons.is_empty() {
++            let buttons = self.graph.array("NSArray", &buttons);
++            self.graph.set(object, "UIBarButtonItems", buttons);
++        }
++        if let Some(button) = keyed(element, "barButtonItem", "representativeItem") {
++            let button = self.bar_button(button)?;
++            self.graph.set(object, "UIRepresentativeItem", button);
++        }
++        if let Some(name) = element.attr("customizationIdentifier") {
++            let name = self.graph.string(name);
++            self.graph.set(object, "UICustomizationIdentifier", name);
++        }
++        let disposition = words::word(
++            element,
++            "customizationDisposition",
++            &[("fixed", 0), ("movable", 1), ("optional", 3)],
++            2,
++        );
++        if disposition != 0 {
++            self.graph
++                .set(object, "UICustomizationDisposition", disposition);
++        }
++        Ok(object)
++    }
++
++    /// The room around the pictures of an item that stand for its own one.
++    fn picture_insets(&mut self, element: &Element, object: Id) -> Result<(), String> {
++        for (key, archive) in [
++            ("landscapeImageInsets", "UILandscapeImagePhoneInsets"),
++            (
++                "largeContentSizeImageInsets",
++                "_UIBarItemLargeContentSizeImageInsetsCodingKey",
++            ),
++        ] {
++            if let Some(inset) = keyed(element, "inset", key) {
++                // Frostline: left before top here, as Interface Builder has it.
++                let mut values = Vec::new();
++                for key in ["minX", "minY", "maxX", "maxY"] {
++                    values.push(number(inset, key)?.unwrap_or(0.0));
++                }
++                self.graph.set(object, archive, super::doubles(&values));
++            }
++        }
++        Ok(())
++    }
++
+     pub fn tab_item(&mut self, element: &Element) -> Result<Id, String> {
+         let object = self.swapped(element, "UITabBarItem");
+         self.bind(id_of(element)?, object);
+@@ -351,6 +446,7 @@ impl Encoder<'_> {
+                 self.graph.set(object, key, image);
+             }
+         }
++        self.picture_insets(element, object)?;
+         self.words(element, object)?;
+         self.own_class(element, object, "UITabBarItem");
+         self.runtime_attributes(element, object)?;
+@@ -418,18 +514,7 @@ impl Encoder<'_> {
+         if let Some(width) = number(element, "width")? {
+             self.graph.set(object, "UIWidth", super::single(width));
+         }
+-        if let Some(inset) = keyed(element, "inset", "landscapeImageInsets") {
+-            // Frostline: left before top here, as Interface Builder has it.
+-            let mut values = Vec::new();
+-            for key in ["minX", "minY", "maxX", "maxY"] {
+-                values.push(number(inset, key)?.unwrap_or(0.0));
+-            }
+-            self.graph.set(
+-                object,
+-                "UILandscapeImagePhoneInsets",
+-                super::doubles(&values),
+-            );
+-        }
++        self.picture_insets(element, object)?;
+         if let Some(menu) = self.menu_of(element)? {
+             self.graph.set(object, "UIBarButtonMenu", menu);
+         }
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/words.rs b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+index 3552e3e..14cd725 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/words.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/words.rs
+@@ -268,9 +268,15 @@ impl Encoder<'_> {
+                 .image(name, reference.attr("catalog"), Some(reference))
+                 .map(Some);
+         }
++        // Each of the pictures of an item says where it is from.
++        let catalog = match key {
++            "landscapeImage" => element.attr("landscapeImageCatalog"),
++            "largeContentSizeImage" => element.attr("largeContentSizeImageCatalog"),
++            _ => element.attr("catalog"),
++        };
+         element
+             .attr(key)
+-            .map(|name| self.image(name, element.attr("catalog"), None))
++            .map(|name| self.image(name, catalog, None))
+             .transpose()
+     }
+ }

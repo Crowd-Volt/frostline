@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="brs-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="brs-sc-001">
+            <objects>
+                <viewController id="brs-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="brs-vw-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <toolbar opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" fixedFrame="YES" id="brs-to-001">
+                                <rect key="frame" x="0.0" y="200" width="393" height="44"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items>
+                                    <barButtonItem title="Do" image="pen" landscapeImage="star" landscapeImageCatalog="system" id="brs-b1-001">
+                                        <inset key="largeContentSizeImageInsets" minX="9" minY="10" maxX="11" maxY="12"/>
+                                    </barButtonItem>
+                                </items>
+                                <toolbarAppearance key="standardAppearance"/>
+                                <toolbarAppearance key="scrollEdgeAppearance"/>
+                            </toolbar>
+                            <tabBar contentMode="scaleToFill" fixedFrame="YES" selectedItem="brs-t2-001" id="brs-ta-001">
+                                <rect key="frame" x="0.0" y="320" width="393" height="49"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <items>
+                                    <tabBarItem title="One" id="brs-t1-001"/>
+                                    <tabBarItem title="Two" id="brs-t2-001"/>
+                                </items>
+                            </tabBar>
+                        </subviews>
+                    </view>
+                    <navigationItem key="navigationItem" id="brs-ni-001">
+                        <centerItemGroups>
+                            <barButtonItemGroup customizationDisposition="optional" customizationIdentifier="group" id="brs-g1-001">
+                                <barButtonItems>
+                                    <barButtonItem title="Left" id="brs-c1-001"/>
+                                    <barButtonItem title="Right" id="brs-c2-001"/>
+                                </barButtonItems>
+                                <barButtonItem key="representativeItem" title="Both" id="brs-c3-001"/>
+                            </barButtonItemGroup>
+                        </centerItemGroups>
+                    </navigationItem>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="brs-fr-001" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="pen" width="20" height="20"/>
+        <image name="star" catalog="system" width="128" height="116"/>
+    </resources>
+</document>
