@@ -90,6 +90,7 @@ func (b *xcbox) call(_ context.Context, device string, args []string, _ io.Write
 		row := map[string]any{"class": "Mod." + class, "name": name, "result": result, "seconds": 1.5, "iteration": "it"}
 		if result == "failed" {
 			row["failures"] = []string{"F.swift:3: no <good>"}
+			row["picture"], row["elements"] = "failed-"+name+".png", "../"+name+".txt"
 		}
 		tests = append(tests, row)
 	}
@@ -173,6 +174,11 @@ func TestASplitRunIsOneReport(t *testing.T) {
 		if s.OK || s.Exit != 1 || s.Failed != 1 || s.Skipped != 1 || s.Passed != len(l.Selected)-2 || s.FailedTest != "C003Tests/test0" ||
 			s.FailureText != "F.swift:3: no <good>" || s.Error != "test-failed" || len(s.NoResult)+len(s.Doubled)+len(s.Repeated) != 0 {
 			t.Errorf("%d devices: %+v", devices, s)
+		}
+		for i := range s.Tests { // the picture of a failed UI test, as the results folder names it
+			if row := &s.Tests[i]; row.Result == "failed" && row.Picture != fmt.Sprintf("parts/%d/failed-test0.png", row.Part) || row.Elements != "" {
+				t.Errorf("%d devices: picture %q, elements %q", devices, row.Picture, row.Elements)
+			}
 		}
 	}
 	if s := splitRun(t.Context(), t, &xcbox{l: l}, &TestOptions{Devices: 4}); !s.OK || s.Exit != 0 || s.Error != "" || s.Rerun != "" {

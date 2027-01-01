@@ -22,7 +22,7 @@ class Shard(base.Action):
 
     def test_one_device_is_the_call_it_always_was(self):
         self.run_tests(FL_XCT_PRODUCTS=str(self.root), FAKE_JUNIT=base.PASS2, FL_RECORD_SECONDS='0', FL_DEVICES='1')
-        self.assertEqual(self.log()[0], f'test xctest {self.root} --junit {self.root}/results/xctest/junit.xml')
+        self.assertEqual(self.log()[0], f'test xctest {self.root} --evidence-dir {self.root}/results/xctest/run --junit {self.root}/results/xctest/junit.xml')
         self.assertFalse((self.root / 'results/shard.json').exists())
 
     def test_the_devices_of_the_flows_are_not_those_of_xctest(self):
@@ -30,7 +30,7 @@ class Shard(base.Action):
         flows, app = self.root / 'flows', self.app()
         flows.mkdir()
         (flows / 'a.yaml').write_text('appId: a\n---\n- launchApp\n')
-        for own, words in (({}, ''), ({'FL_XCT_DEVICES': '1'}, ''), ({'FL_XCT_DEVICES': '3'}, f'--devices 3 --output {self.root}/results/xctest ')):
+        for own, words in (({}, f'--evidence-dir {self.root}/results/xctest/run '), ({'FL_XCT_DEVICES': '1'}, f'--evidence-dir {self.root}/results/xctest/run '), ({'FL_XCT_DEVICES': '3'}, f'--devices 3 --output {self.root}/results/xctest ')):
             (self.root / 'log').unlink(missing_ok=True)
             self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_APP=app, FL_FLOWS=str(flows), FAKE_JUNIT=base.PASS2, FL_RECORD_SECONDS='0', FL_DEVICES='2', **own)
             calls = [line for line in self.log() if line.startswith('test ')]

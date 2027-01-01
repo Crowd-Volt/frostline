@@ -1209,6 +1209,18 @@ def _relaunch(
     )
 
 
+def _last_look(host: Host, ft: ModuleType, app_run: Path, looks: list) -> None:
+    """The screen of a UI test that hangs, or whose process is gone, before its phone is stopped: the test itself can no longer take it.
+    The last frame that the phone drew, from this side: `look` refuses a phone whose start is not done, as it is when a test ends its
+    process within seconds (MEASURED). The elements are not to be had: the test's own process would have to read them."""
+    case, session = ft.open_case(ft.logs(app_run)), host.read_session()
+    if not case or not session or not session.get("run"):
+        return
+    if picture := host._keep_last_picture(session, Path(session["run"])):
+        with contextlib.suppress(OSError):
+            looks.append((case, ".png", Path(picture).read_bytes()))
+
+
 class TestPixels:
     """active-density r7: XCTest UI tests take screenshots and compare pixels inside the device (testmanagerd reads
     /frames/display.rgba), so DisplayHost must draw every frame while this iteration's own device runs. The lease is taken by
@@ -1566,6 +1578,7 @@ def _cmd_test(
             plan.update(tests=part_tests, limit=len(part_tests))
     chunk = None
     run_dirs = []
+    looks = []  # what was on the screen of a UI test that never ended
     for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
         iname = name if i == 0 else f"{name!s}-r{int(i):d}"
         if plan:
@@ -1698,6 +1711,9 @@ def _cmd_test(
                     launch_failed=functools.partial(launch_failed, iname, app_run),
                     expect=chunk or expected,
                     session=host.read_session(),
+                    last_look=functools.partial(_last_look, host, ft, app_run, looks)
+                    if cfg.get("ui_target")
+                    else None,
                 )
         finally:
             pixels.close()
@@ -1886,6 +1902,8 @@ def _cmd_test(
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
     )
+    if cfg.get("ui_target"):
+        ft.keep_screens(summary, iterations, out, looks)
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
     ft.publish_test_evidence(host.CFG, out, evidence_out)

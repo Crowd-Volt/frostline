@@ -296,7 +296,8 @@ func TestAFailedRunNamesTheFirstFailureAndExitsOne(t *testing.T) {
 	doc := passing()
 	doc["passed"], doc["failed"] = 2, 1
 	doc["tests"] = []map[string]any{{"class": "DemoUITests", "name": "testLogin", "result": "failed", "stop": "suite",
-		"failed_step": "Tap Login", "failures": []string{"/src/DemoUITests.swift:42: XCTAssertTrue failed"}}}
+		"failed_step": "Tap Login", "failures": []string{"/src/DemoUITests.swift:42: XCTAssertTrue failed"},
+		"picture": "failed-DemoUITests.testLogin.png", "elements": "../out.txt"}}
 	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, doc)
 		return ports.StopAnswer{}, nil
@@ -308,8 +309,17 @@ func TestAFailedRunNamesTheFirstFailureAndExitsOne(t *testing.T) {
 	}
 	obj := answerOf(t, out)
 	if obj["ok"] != false || obj["error"] != "test-failed" || obj["failed"] != 1.0 || obj["failed_test"] != "DemoUITests/testLogin" ||
-		obj["message"] != "Tap Login: /src/DemoUITests.swift:42: XCTAssertTrue failed" || obj["evidence"] != "/ev/summary.json" {
+		obj["message"] != "Tap Login: /src/DemoUITests.swift:42: XCTAssertTrue failed" || obj["evidence"] != "/ev/summary.json" ||
+		obj["picture"] != "/ev/failed-DemoUITests.testLogin.png" || obj["elements"] != nil {
 		t.Fatalf("answer %v", obj)
+	}
+	c, out, errOut := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	c.Output = wire.OutputHuman
+	if _, err = s.handle.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if shown := out.String() + errOut.String(); !strings.Contains(shown, "  Screen:    /ev/failed-DemoUITests.testLogin.png\n") {
+		t.Errorf("a person reads %q", shown)
 	}
 }
 
@@ -868,6 +878,8 @@ func crashedTest() testSummary {
 		Result     string   `json:"result"`
 		Stop       string   `json:"stop"`
 		FailedStep string   `json:"failed_step"`
+		Picture    string   `json:"picture"`
+		Elements   string   `json:"elements"`
 		Failures   []string `json:"failures"`
 	}{Class: "C", Name: "t", Result: "crashed", Stop: "test-hang"})
 	return sum

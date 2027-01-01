@@ -13,7 +13,7 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
                                  started with no result line = crashed)
   junit(summary)              -> JUnit XML text
 """
-import errno, hashlib, json, mmap, os, plistlib, re, shutil, stat, subprocess, time
+import errno, hashlib, itertools, json, mmap, os, plistlib, re, shutil, stat, subprocess, time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -1099,6 +1099,8 @@ def configure(cfg, skip_file):
         e.setdefault('FROSTLINE_XCT_MODULE', cfg.get('module') or '')
     e['NSUnbufferedIO'] = 'YES'
     e['FROSTLINE_XCT_SKIP_FILE'] = DARWIN + str(skip_file)
+    if cfg.get('ui_target'):
+        e['FROSTLINE_XCT_SCREENS'] = '@RUN@/' + SCREENS   # xctconfig2.m, 3.
     if cfg.get('only_identifiers'):
         identifiers = cfg['only_identifiers']
         if not isinstance(identifiers, list) or not all(isinstance(x, str) and x and not any(c in x for c in '\r\n\0') for x in identifiers):
@@ -1109,6 +1111,59 @@ def configure(cfg, skip_file):
 
     cfg['overrides'] = {'xctconfig_helper': {'path': str(path), 'sha256': helper['sha256']}, 'skip_file': str(skip_file)}
     return cfg
+
+
+SCREENS = 'xct-screens'     # in the run's folder: N.png and N.txt, what was on the screen when a UI test failed
+SCREEN = re.compile(r'^frostline-xctconfig screen (\d{1,3}) of -\[.+\]$', re.M)   # the test's own name for itself has no module: whose it is, its place among the tests' lines says
+SCREEN_MAX = {'.png': 16 << 20, '.txt': 1 << 20}   # of one file
+SCREENS_MAX = 64 << 20                             # of all of a run's
+
+
+def screens(iterations: Iterable[Mapping[str, Any]]) -> Iterator[tuple[tuple[str, str], str, bytes]]:
+    """((class, test), '.png' or '.txt', bytes) for each file that a failed UI test left (xctconfig2.m). The app may write in that folder too: files are read as its logs are, and called by a number, never by a name of its own."""
+    import frostline_runs as FRU
+    left = SCREENS_MAX
+    for it in iterations:
+        txt = logs(it['app_run']) if it.get('app_run') else ''
+        case, read = None, 0
+        for said in SCREEN.finditer(txt):
+            if cases := CASE.findall(txt, read, said.start()):
+                case = (cases[-1][0], cases[-1][1]) if cases[-1][2] == 'started' else None
+            read = said.end()
+            if case is None:
+                continue
+            for kind, most in SCREEN_MAX.items():
+                data = FRU.read_guest_file(Path(it['app_run']) / SCREENS / (said[1] + kind), min(most, left) + 1)
+                if data and len(data) <= min(most, left) and (kind != '.png' or data.startswith(b'\x89PNG\r\n')):
+                    left -= len(data)
+                    yield case, kind, data
+
+
+def open_case(txt: str) -> tuple[str, str] | None:
+    """the XCTest test that started last and has no result: it hangs, or its process is gone"""
+    cases = CASE.findall(txt)
+    return (cases[-1][0], cases[-1][1]) if cases and cases[-1][2] == 'started' else None
+
+
+def keep_screens(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any]], out: Path, looks: Iterable[tuple[tuple[str, str], str, bytes]] = ()) -> None:
+    """The pictures and lists of elements of the tests that did not pass, as files of OUT, and their names in the tests' rows: `picture`, `elements`.
+    LOOKS: those that the host took of a test that never ended. A test that has no picture all the same is counted in the summary's note."""
+    rows = {(t['class'], t['name']): t for t in summary['tests'] if t['result'] in ('failed', 'crashed')}
+    for case, kind, data in itertools.chain(screens(iterations), looks):
+        row, key = rows.get(case), 'picture' if kind == '.png' else 'elements'
+        if row is None or key in row:   # it passed after all, or there is one of its first failure
+            continue
+        stem = 'failed-' + re.sub(r'[^0-9A-Za-z_.-]', '_', f"{case[0].rsplit('.', 1)[-1]}.{case[1]}")[:120]
+        name, n = stem + kind, 1
+        while (out / name).exists():   # one name in two modules
+            n += 1
+            name = f'{stem}-{n}{kind}'
+        with open(out / name, 'xb') as f:
+            f.write(data)
+        row[key] = name
+    if bare := sum('picture' not in t for t in rows.values()):
+        said = f'{bare} of the {len(rows)} tests that did not pass have no picture (the most that is kept: 50 tests a launch, {SCREENS_MAX >> 20} MB a run)'
+        summary['note'] = '. '.join(filter(None, (summary.get('note'), said[0].upper() + said[1:] if summary.get('note') else said)))
 
 
 TEST_LOG_MAX = 32 << 20   # each of the app's stdout.log and stderr.log, from its end (gc keeps 16 MiB of a finished one)
@@ -1163,10 +1218,16 @@ def cases_done(txt: str, wanted: set[tuple[str, str]] | None) -> bool:
 
 
 def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_failed=None, expect: list[str] | None = None,
-          session: dict | None = None):
+          session: dict | None = None, last_look: Callable[[], None] | None = None):
     """Watch until the suite ends or its launch, process, or deadline stops it. expect: the explicit selection (Class/method)
     when there is one; once every one of those has its result and CASES_DONE_GRACE_S has passed with no other test line, the
-    suite is over even when XCTest never printed its closing line. session: the device's record, which says whose numbers its log has."""
+    suite is over even when XCTest never printed its closing line. session: the device's record, which says whose numbers its log has. last_look: called before a
+    device is stopped whose test never ended."""
+    def stopped(why: str) -> str:
+        if last_look:
+            last_look()
+        _xct_stop(app_run)
+        return why
     import frostline_runs as FRU
     here = lambda number: FRU.numbered_here(session, number) if session else number   # noqa: E731
     app_run = Path(app_run); last, last_t, launched = None, time.time(), None
@@ -1214,7 +1275,7 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
                 gone = gone or time.time()
                 if time.time() - gone >= 3:
                     if log: log('test process %d exited before its suite ended' % child)
-                    _xct_stop(app_run); return 'exit'
+                    return stopped('exit')
         lines = [l for l in txt.splitlines() if l.startswith(("Test Case '", "Test Suite '"))]
         acts = ACTIVITY.findall(txt)
         cur = (len(acts), lines[-1] if lines else None)   # lab 3 v46: Swift Testing lines move the clock too
@@ -1226,9 +1287,8 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None, *, launch_f
             hung = cur[1] if cur[1] and "' started." in cur[1] and not SUITE_DONE.search(txt) else None
             open_st = st_open(txt) if st_incomplete(txt) else None   # a started Swift Testing run that went quiet
             if hung or open_st is not None:
-                _xct_stop(app_run)
                 if log: log('test-hang-stop after %ds: %s' % (test_hang, hung or 'Swift Testing run, open: ' + (', '.join(open_st[:4]) or '-')))
-                return 'test-hang'
+                return stopped('test-hang')
         if launched and time.time() - launched > stall and not lines and not acts:
             _xct_stop(app_run); return 'stall'
         time.sleep(2)
@@ -1352,6 +1412,7 @@ def test_session_after(
     return 'drop', retries
 
 
+TEST_EVIDENCE_PICTURES = re.compile(r'failed-[0-9A-Za-z_.-]{1,130}\.(?:png|txt)')   # keep_screens
 TEST_EVIDENCE_FILES = {'summary.json': 8 << 20, 'junit.xml': 8 << 20, 'test.log': 1 << 20}
 
 
@@ -1374,7 +1435,8 @@ def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
     if dest == source:
         return
     secrets = gather_secrets(cfg, None)
-    for name, cap in TEST_EVIDENCE_FILES.items():
+    kept = {p.name: SCREEN_MAX[p.suffix] for p in sorted(source.iterdir()) if TEST_EVIDENCE_PICTURES.fullmatch(p.name)}
+    for name, cap in (TEST_EVIDENCE_FILES | kept).items():
         try:
             fd = os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -1389,7 +1451,7 @@ def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
                     continue
                 handle.seek(info.st_size - cap)
                 head = f'[{info.st_size - cap} earlier bytes omitted]\n'.encode()
-            body = scrub_bytes(head + handle.read(cap), secrets, redact_ip_email=False)
+            body = handle.read(cap) if name.endswith('.png') else scrub_bytes(head + handle.read(cap), secrets, redact_ip_email=False)
         fd = os.open(dest / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as handle:
             handle.write(body)

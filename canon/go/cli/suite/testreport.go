@@ -103,6 +103,7 @@ func (r *testRun) report(l *Listing, interrupted bool) *TestSummary {
 			for n := range row.sum.Tests {
 				t := row.sum.Tests[n]
 				t.Part, t.Device = row.Part, row.Device
+				t.Picture, t.Elements = beside(o.Output, row.Dir, t.Picture), beside(o.Output, row.Dir, t.Elements)
 				at, had := place[t.ID()]
 				switch {
 				case !had:
@@ -153,6 +154,15 @@ func (r *testRun) report(l *Listing, interrupted bool) *TestSummary {
 	s.Rerun, s.Unnamed = s.rerun(o.Command)
 	s.Seconds = seconds(r.env.Now().Sub(r.start))
 	return s
+}
+
+// beside is FILE of a part's folder DIR as OUTPUT names it: parts/3/failed-A.testB.png.
+func beside(output, dir, file string) string {
+	rel, err := filepath.Rel(output, filepath.Join(dir, file))
+	if file == "" || file != filepath.Base(file) || err != nil {
+		return ""
+	}
+	return rel
 }
 
 func (s *TestSummary) count() {
