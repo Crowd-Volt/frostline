@@ -120,6 +120,46 @@ class NativeShot(GuestFrames):
         self.assertTrue(done)
         self.assertEqual(result[:3], (b"\x03\x02\x01\xff" * (W * H), W, H))
 
+    def shots_answered(self, *errors: str) -> tuple[Any, int]:
+        """the screenshot from a phone that answers the first requests with ERRORS and then with a picture; how often it was asked"""
+        asked, real = [], F.OA.write_beneath
+
+        def answer(root: Path, path: Path, data: bytes) -> None:
+            real(root, path, data)
+            seq = int(data.split()[0])
+            asked.append(seq)
+            said = self.ANSWER
+            if len(asked) <= len(errors):
+                said = json.dumps(
+                    {"ok": False, "error": errors[len(asked) - 1]}
+                ).encode()
+            else:
+                (self.frames / f"frostline-native-shot-{seq}.bgra").write_bytes(
+                    b"\x01\x02\x03\xff" * (W * H)
+                )
+            (self.frames / f"frostline-native-shot-{seq}.json").write_bytes(said)
+
+        with mock.patch.object(F.OA, "write_beneath", answer):
+            done, result = finishes(lambda: F.native_frame(self.s, timeout=5.0), 10)
+        self.assertTrue(done)
+        self.assertEqual(len(set(asked)), len(asked))
+        return result, len(asked)
+
+    def test_a_render_that_failed_once_is_asked_for_again(self) -> None:
+        result, asked = self.shots_answered("render failed")
+        self.assertEqual((result[1:3], asked), ((W, H), 2))
+
+    def test_a_render_that_keeps_failing_is_the_failure(self) -> None:
+        result, asked = self.shots_answered(*["render failed"] * 9)
+        self.assertIsInstance(result, F.Fail)
+        self.assertIn("render failed", str(result))
+        self.assertEqual(asked, F.NATIVE_TRIES)
+
+    def test_another_failure_is_not_asked_for_again(self) -> None:
+        result, asked = self.shots_answered("write failed")
+        self.assertIsInstance(result, F.Fail)
+        self.assertEqual(asked, 1)
+
     def test_link_to_a_host_file_is_refused(self) -> None:
         self.js.write_bytes(self.ANSWER)
         os.symlink(self.canary("pixels", CANARY * 4), self.bgra)

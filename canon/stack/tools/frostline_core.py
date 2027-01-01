@@ -7916,10 +7916,24 @@ STATUS_RENDER_MS = {'presented': 5, 'native_2x': 27, 'native_3x': 43}
 
 # ------------------------------------------------------------------------------------------------ agent commands
 
+NATIVE_TRIES = 3   # a render that QuartzCore refuses once (a layer tree that is just changing) goes well a moment later
+
+
 def native_frame(s, scale=0, timeout=30.0):
     """lab 3 v126: one render of the current screen at N (1..3; 0 = the scale the app sees) by DisplayHost's render lane:
     (rgba, w, h, info). It writes /frames/frostline-native-shot.req and waits for frostline-native-shot-<seq>.json/.bgra
-    (genuine_ca_output.m renderNativeShot). The presented frame, recordings and the 1x screenshot are untouched."""
+    (genuine_ca_output.m renderNativeShot). The presented frame, recordings and the 1x screenshot are untouched.
+    A render that failed is asked for again, NATIVE_TRIES times in all and within TIMEOUT."""
+    deadline = time.time() + timeout
+    for tries_left in range(NATIVE_TRIES - 1, -1, -1):
+        got = _native_frame_once(s, scale, max(0.1, deadline - time.time()), again=tries_left > 0 and time.time() + 1 < deadline)
+        if got is not None:
+            return got
+        time.sleep(0.1)
+
+
+def _native_frame_once(s: dict[str, Any], scale: int, timeout: float, again: bool) -> tuple[bytes, int, int, dict[str, Any]] | None:
+    """one request of native_frame; None: the render failed and the caller may ask AGAIN"""
     with Flock(STATE / 'native.lock', time.monotonic() + timeout):   # the control server's lock (CTRL-SPEC): DisplayHost polls one request name
         fr = frames(s)
         seq = time.time_ns() // 1000 % 2000000000
@@ -7936,6 +7950,8 @@ def native_frame(s, scale=0, timeout=30.0):
         import frostline_runs as FRU  # frames/ is the guest's: no link (nor a swapped frames/), no FIFO, bounded
         info = FRU.read_guest_json(js, 64 << 10) or {'error': 'an answer that is not a readable JSON file'}
         try:
+            if again and info.get('error') == 'render failed':
+                return None
             if not info.get('ok'):
                 raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next=ERR.Step('status', hint='is the app still up? Then take the picture again without --native', ways=[ERR.see_screen()]))
             w, h = int(info['w']), int(info['h'])
