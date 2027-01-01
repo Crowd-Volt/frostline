@@ -23,7 +23,8 @@ class Unsupported(ValueError):
 
 
 def identifier(value):
-    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', value):
+    """VALUE, which becomes a name in source code and of a file: letters of any language, digits and `_`, and nothing else"""
+    if not isinstance(value, str) or not value.isidentifier():
         raise Unsupported(f'not made on Linux yet: identifier {value!r}')
     return value
 
@@ -32,11 +33,39 @@ def cap(s):
     return s[:1].upper() + s[1:]
 
 
+def plain(data):
+    """A copy of a definition in the form that the rest reads: parameters in the order of the editor, Apple's own types under the names of their kinds, and an enum without a file of its
+    own (INEnumGeneratesHeader) once for each intent that uses it, with the intent's name in front, as Xcode writes it"""
+    data, own = copy.deepcopy(data), {}
+    enums = {one['INEnumName']: one for one in data.get('INEnums', [])}
+    lists = [(one, one.get('INTypeProperties', []), 'INTypeProperty') for one in data.get('INTypes', [])]
+    for intent in data.get('INIntents', []):
+        lists += [(intent, intent.get('INIntentParameters', []), 'INIntentParameter'), (intent, intent.get('INIntentResponse', {}).get('INIntentResponseParameters', []), 'INIntentResponseParameter')]
+    for owner, values, key in lists:
+        values.sort(key=lambda one: one.get(key + 'DisplayPriority', 0))
+        for one in values:
+            if one.get(key + 'Type') == 'Object' and one.get(key + 'ObjectTypeNamespace') == 'System' and one.get(key + 'ObjectType') in KINDS:
+                one[key + 'Type'] = one.pop(key + 'ObjectType')
+                del one[key + 'ObjectTypeNamespace']
+            enum = enums.get(one.get(key + 'EnumType'))
+            if enum and not enum.get('INEnumGeneratesHeader', True):
+                if 'INIntentName' not in owner:
+                    raise Unsupported('not made on Linux yet: %s, a property of a type whose enum has no file of its own' % one.get(key + 'Name'))
+                if one.get(key + 'SupportsResolution') or one.get(key + 'SupportsDynamicEnumeration'):
+                    raise Unsupported('not made on Linux yet: %s, a parameter to be asked for whose enum has no file of its own' % one.get(key + 'Name'))
+                name = owner['INIntentName'] + enum['INEnumName']
+                own[name] = {**{k: v for k, v in enum.items() if k != 'INEnumClassName'}, 'INEnumName': name, 'of': owner['INIntentName'], 'instead': enum['INEnumName']}
+                one[key + 'EnumType'] = name
+    if own:
+        data['INEnums'] = [*data['INEnums'], *own.values()]
+    return data
+
+
 class Model:
     def __init__(self, data, prefix=''):
         if not isinstance(data, dict):
             raise Unsupported('not made on Linux yet: intent definition root (expected dictionary)')
-        self.data = data
+        self.data = data = plain(data)
         self.prefix = prefix
         self.swift_access = "public "
         identifier(prefix or '_')
@@ -54,8 +83,6 @@ class Model:
         self.intents = [i for i in intents if i['INIntentType'] == 'Custom']
         for e in self.enums:
             identifier(e['INEnumName'])
-            if not e.get('INEnumGeneratesHeader', True):
-                raise Unsupported('not made on Linux yet: manual enum: INEnumGeneratesHeader=false')
             if not e.get('INEnumValues'):
                 raise Unsupported('not made on Linux yet: empty enum: ' + e['INEnumName'])
             seen_values = set()
@@ -88,10 +115,8 @@ class Model:
             self.intent_name(i)
             for p in i.get('INIntentParameters', []):
                 identifier(p['INIntentParameterName'])
-                if (p.get('INIntentParameterSupportsDynamicEnumeration') or p.get('INIntentParameterType') == 'PaymentMethod') and p.get('INIntentParameterType') not in DYNAMIC_OPTION_TYPES:
-                    raise Unsupported('not made on Linux yet: dynamic enumeration for non-object parameter: ' + p['INIntentParameterName'])
                 for key, value in p.items():
-                    if value and 'Search' in key:
+                    if value and 'Search' in key and key != 'INIntentParameterSupportsSearch':
                         raise Unsupported('not made on Linux yet: parameter search feature: ' + key)
                 self.type(p, 'INIntentParameter')
             for p in i.get('INIntentResponse', {}).get('INIntentResponseParameters', []):
@@ -142,8 +167,11 @@ class Model:
             namespace = p.get(key + suffix)
             if namespace and namespace != self.data.get('INIntentDefinitionNamespace'):
                 raise Unsupported('not made on Linux yet: external type namespace: ' + namespace)
-        if p.get(key + 'SupportsMultipleValues') and key + 'EnumType' in p:
-            raise Unsupported('not made on Linux yet: multiple enum values: ' + p.get(key + 'Name', '?'))
+        many, objc = p.get(key + 'SupportsMultipleValues'), getattr(self, 'language', 'Swift') == 'Objective-C'
+        if objc and any(one['INEnumName'] == p.get(key + 'EnumType') and 'of' in one for one in self.enums):
+            raise Unsupported('not made on Linux yet in Objective-C: %s, whose enum has no file of its own' % p.get(key + 'Name', '?'))
+        if objc and (many and key + 'EnumType' in p or p.get(key + 'Type') in SWIFT_ONLY):
+            raise Unsupported('not made on Linux yet in Objective-C: %s, which is %s' % (p.get(key + 'Name', '?'), 'a list of an enum' if key + 'EnumType' in p else p[key + 'Type']))
         if key + 'EnumType' in p:
             ref = p[key + 'EnumType']
             if ref not in [e['INEnumName'] for e in self.enums]:
@@ -156,34 +184,40 @@ class Model:
             t = self.name(ref)
         else:
             typ = p.get(key + 'Type')
-            mapping = {'String': 'String', 'URL': 'URL', 'Integer': 'NSNumber', 'Decimal': 'NSNumber',
-                       'Boolean': 'NSNumber', 'SpeakableString': 'INSpeakableString',
-                       'DateComponents': 'DateComponents', 'File': 'INFile', 'TimeInterval': 'NSNumber',
-                       'Placemark': 'CLPlacemark', 'Person': 'INPerson', 'CurrencyAmount': 'INCurrencyAmount',
-                       'PaymentMethod': 'INPaymentMethod', 'Measurement': 'String'}
-            if typ not in mapping:
+            if typ not in KINDS:
                 raise Unsupported('not made on Linux yet: parameter/property type: ' + str(typ))
-            t = mapping[typ]
-        if p.get(key + 'SupportsMultipleValues'):
-            return '[' + t + ']?'
-        return t if key + 'EnumType' in p else t + '?'
+            t = KINDS[typ]
+        if many and not objc and (key + 'EnumType' in p or p[key + 'Type'] in LISTED):      # in a list a number is a number of Swift, and so is the value of an enum
+            t = 'Int' if key + 'EnumType' in p else LISTED[p[key + 'Type']]
+        plain = key + 'EnumType' in p or p[key + 'Type'] == 'Double'                         # these two are never nil
+        return ('[' + t + ']' if many else t) + ('' if plain else '?')
+
+
+# What the editor calls a measurement: its unit. Intents has a resolution result for each.
+UNITS = {'Distance': 'Length', 'Energy': 'Energy', 'Mass': 'Mass', 'Speed': 'Speed', 'Temperature': 'Temperature', 'Volume': 'Volume'}
+# Kinds whose Swift was compared with Xcode's. Nobody has looked at its Objective-C for them.
+SWIFT_ONLY = {'Double': 'Double', 'Date': 'Date', 'DateComponentsRange': 'INDateComponentsRange', 'Location': 'CLLocation', 'Image': 'INImage', 'Data': 'Data',
+              **{kind: 'Measurement<Unit%s>' % unit for kind, unit in UNITS.items()}}
+LISTED = {'Integer': 'Int', 'Decimal': 'Double'}
+KINDS = {'String': 'String', 'URL': 'URL', 'Integer': 'NSNumber', 'Decimal': 'NSNumber', 'Boolean': 'NSNumber', 'SpeakableString': 'INSpeakableString', 'DateComponents': 'DateComponents',
+         'File': 'INFile', 'TimeInterval': 'NSNumber', 'Placemark': 'CLPlacemark', 'Person': 'INPerson', 'CurrencyAmount': 'INCurrencyAmount', 'PaymentMethod': 'INPaymentMethod',
+         'Measurement': 'String', **SWIFT_ONLY}
 
 
 # As Xcode writes them: a collection of options keeps NSString for String and NSNumber for Boolean, but takes Int for Integer and Double for Decimal. The older callback with an
-# array has String.
-DYNAMIC_OPTION_TYPES = ('Object', 'PaymentMethod', 'String', 'Integer', 'Decimal', 'Boolean')
-OPTION_ELEMENT = {'String': 'NSString', 'URL': 'NSURL'}
+# array has the types of Swift.
+OPTION_ELEMENT = {'String': 'NSString', 'URL': 'NSURL', 'DateComponents': 'NSDateComponents'}
 
 
 def option_element(model, p, legacy=False):
     """Swift element type of an INObjectCollection or deprecated array callback."""
     kind = p.get('INIntentParameterType')
-    if kind == 'String' and legacy:
-        return 'String'
-    if kind in ('Integer', 'Decimal'):
-        return {'Integer': 'Int', 'Decimal': 'Double'}[kind]
+    if kind in LISTED:
+        return LISTED[kind]
+    if kind in UNITS and not legacy:
+        return 'NSMeasurement'
     t = model.type(p, 'INIntentParameter').rstrip('?').strip('[]')
-    return OPTION_ELEMENT.get(t, t)
+    return t if legacy else OPTION_ELEMENT.get(t, t)
 
 
 def validate_compilation(data):
@@ -294,23 +328,30 @@ def swift_header():
     return '#if canImport(Intents)\n\nimport Intents\n\n'
 
 
+def since(params, key):
+    """The systems that have the types of PARAMS, as Xcode writes them; nothing when each has been there since the first"""
+    kinds = {p.get(key + 'Type') for p in params}
+    if kinds & {'Boolean', 'DateComponents', 'File', 'TimeInterval', 'Energy', 'Mass', 'Speed', 'Volume'}:
+        return '@available(iOS 13.0, macOS 10.16, watchOS 6.0, *)'
+    return '@available(iOS 12.0, macOS 12.0, watchOS 5.0, *)' if 'CurrencyAmount' in kinds else ''
+
+
 def swift_properties(model, params, key, availability=''):
     lines = []
     for p in params:
-        typ = p.get(key + 'Type')
-        avail = availability
-        if typ in ('Boolean', 'DateComponents', 'File', 'TimeInterval'):
-            avail = '@available(iOS 13.0, macOS 10.16, watchOS 6.0, *)'
-        elif typ == 'CurrencyAmount':
-            avail = '@available(iOS 12.0, macOS 12.0, watchOS 5.0, *)'
+        avail = since([p], key) or availability
         lines.append((avail + '\n' if avail else '') + f"    @NSManaged {model.swift_access}var {p[key + 'Name']}: {model.type(p, key)}")
     return '\n'.join(lines)
 
 
 def swift_enum(model, enum):
     name = model.name(enum['INEnumName'])
+    there = AVAIL
+    if 'of' in enum:
+        there = '\n'.join(f'@available({system}, introduced: {version}, deprecated: {version}, message: "{name} is deprecated. Please use {model.name(enum["instead"])} instead. You can update this by tapping the '
+                          f'warning icon next to this enum in the Intent Definition file", renamed: "{model.name(enum["instead"])}")' for system, version in (('iOS', '12.0'), ('watchOS', '5.0')))
     cases = [f"    case `{v['INEnumValueName']}` = {v.get('INEnumValueIndex', 0)}" for v in enum['INEnumValues']]
-    return AVAIL + f'\n@objc {model.swift_access}enum {name}: Int {{\n' + '\n'.join(cases) + '\n}\n'
+    return there + f'\n@objc {model.swift_access}enum {name}: Int {{\n' + '\n'.join(cases) + '\n}\n'
 
 
 def swift_object(model, obj):
@@ -322,25 +363,37 @@ def swift_object(model, obj):
     return source
 
 
-def resolution_type(model, p):
+NUMBER_REASONS = ['negativeNumbersNotSupported', 'greaterThanMaximumValue', 'lessThanMinimumValue']
+
+
+def reasons(p):
+    """For what a value of parameter P is refused: what each number has, and the app's own"""
+    given = [] if 'INIntentParameterEnumType' in p else NUMBER_REASONS if p['INIntentParameterType'] in ('Integer', 'Decimal', 'CurrencyAmount') else NUMBER_REASONS[:1] if p['INIntentParameterType'] in UNITS else []
+    return given + [identifier(one['INIntentParameterUnsupportedReasonCode']) for one in p.get('INIntentParameterUnsupportedReasons', []) if not one.get('INIntentParameterUnsupportedReasonDefault')]
+
+
+def resolution_base(model, p):
+    """The class of Intents, or of a type or enum of the definition, that says what became of a parameter's value"""
     key = 'INIntentParameter'
-    if key + 'EnumType' in p:
-        return model.name(p[key + 'EnumType']) + 'ResolutionResult'
-    if p[key + 'Type'] == 'Object':
-        return model.name(p[key + 'ObjectType']) + 'ResolutionResult'
-    mapping = {'String': 'INStringResolutionResult', 'Integer': 'INIntegerResolutionResult',
-               'Decimal': 'INDoubleResolutionResult', 'Boolean': 'INBooleanResolutionResult',
-               'SpeakableString': 'INSpeakableStringResolutionResult',
-               'DateComponents': 'INDateComponentsResolutionResult', 'File': 'INFileResolutionResult',
-               'Measurement': 'INStringResolutionResult', 'TimeInterval': 'INTimeIntervalResolutionResult', 'URL': 'INURLResolutionResult',
-               'Placemark': 'INPlacemarkResolutionResult', 'Person': 'INPersonResolutionResult',
-               'PaymentMethod': 'INPaymentMethodResolutionResult', 'CurrencyAmount': 'INCurrencyAmountResolutionResult'}
-    if p[key + 'Type'] in ('Integer', 'Decimal', 'CurrencyAmount'):
-        intent = next(i for i in model.intents if p in i.get('INIntentParameters', []))
-        return model.intent_name(intent).removesuffix('Intent') + cap(p[key + 'Name']) + 'ResolutionResult'
-    if p[key + 'Type'] not in mapping:
+    if key + 'EnumType' in p or p[key + 'Type'] == 'Object':
+        return model.name(p.get(key + 'EnumType') or p[key + 'ObjectType']) + 'ResolutionResult'
+    kinds = {'Decimal': 'Double', 'Measurement': 'String', **UNITS}
+    if p[key + 'Type'] in ('Date', 'Location', 'Image', 'Data'):
         raise Unsupported('not made on Linux yet: resolution type: ' + p[key + 'Type'])
-    return mapping[p[key + 'Type']]
+    return 'IN%sResolutionResult' % kinds.get(p[key + 'Type'], p[key + 'Type'])
+
+
+def resolution_type(model, p):
+    """That class, or with reasons the intent's own one"""
+    if not reasons(p):
+        return resolution_base(model, p)
+    intent = next(i for i in model.intents if p in i.get('INIntentParameters', []))
+    return identifier(model.prefix + cap(intent['INIntentName'])) + cap(p['INIntentParameterName']) + 'ResolutionResult'
+
+
+def offered(p):
+    """Whether the app offers values for parameter P: in the settings of a widget, or where it is asked for"""
+    return (p.get('INIntentParameterSupportsDynamicEnumeration') or p.get('INIntentParameterType') == 'PaymentMethod') and (p.get('INIntentParameterConfigurable') or p.get('INIntentParameterSupportsResolution'))
 
 
 def swift_intent(model, intent):
@@ -352,7 +405,7 @@ def swift_intent(model, intent):
     source += swift_properties(model, params, 'INIntentParameter')
     source += '\n    override ' + model.swift_access + 'class var supportsSecureCoding: Bool { true }\n}\n\n'
     source += AVAIL + f'\n@objc({name}Handling)\n{model.swift_access}protocol {name}Handling: NSObjectProtocol {{\n'
-    dynamic = [p for p in params if (p.get('INIntentParameterSupportsDynamicEnumeration') or p.get('INIntentParameterType') == 'PaymentMethod')]
+    dynamic = [p for p in params if offered(p)]
     handling = not (intent.get('INIntentEligibleForWidgets') and intent.get('INIntentIneligibleForSuggestions'))
     if handling:
         source += f'    @available(*, renamed: "handle(intent:)")\n    @objc(handle{selector}:completion:)\n    func handle(intent: {name}, completion: @escaping ({name}Response) -> Swift.Void)\n'
@@ -365,11 +418,12 @@ def swift_intent(model, intent):
                 res = '[' + res + ']'
             source += AVAIL13 + f'\n    @available(*, renamed: "resolve{cap(pn)}(for:)")\n    @objc(resolve{cap(pn)}For{selector}:withCompletion:)\n    func resolve{cap(pn)}(for intent: {name}, with completion: @escaping ({res}) -> Swift.Void)\n'
             source += AVAIL13 + f'\n    @objc(resolve{cap(pn)}For{selector}:withCompletion:)\n    func resolve{cap(pn)}(for intent: {name}) async -> {res}\n'
-    for p in dynamic:
+    for p in sorted(dynamic, key=lambda one: not one.get('INIntentParameterSupportsSearch')):
         pn = cap(p['INIntentParameterName'])
         typ = option_element(model, p)
-        source += AVAIL14 + f'\n    @available(*, renamed: "provide{pn}OptionsCollection(for:)")\n    @objc(provide{pn}OptionsCollectionFor{selector}:withCompletion:)\n    func provide{pn}OptionsCollection(for intent: {name}, with completion: @escaping (INObjectCollection<{typ}>?, Error?) -> Swift.Void)\n'
-        source += AVAIL14 + f'\n    @objc(provide{pn}OptionsCollectionFor{selector}:withCompletion:)\n    func provide{pn}OptionsCollection(for intent: {name}) async throws -> INObjectCollection<{typ}>\n'
+        label, word, argument = ('searchTerm:', ':searchTerm', ', searchTerm: String?') if p.get('INIntentParameterSupportsSearch') else ('', '', '')
+        source += AVAIL14 + f'\n    @available(*, renamed: "provide{pn}OptionsCollection(for:{label})")\n    @objc(provide{pn}OptionsCollectionFor{selector}{word}:withCompletion:)\n    func provide{pn}OptionsCollection(for intent: {name}{argument}, with completion: @escaping (INObjectCollection<{typ}>?, Error?) -> Swift.Void)\n'
+        source += AVAIL14 + f'\n    @objc(provide{pn}OptionsCollectionFor{selector}{word}:withCompletion:)\n    func provide{pn}OptionsCollection(for intent: {name}{argument}) async throws -> INObjectCollection<{typ}>\n'
     source += f'    @available(*, renamed: "confirm(intent:)")\n    @objc(confirm{selector}:completion:)\n    optional func confirm(intent: {name}, completion: @escaping ({name}Response) -> Swift.Void)\n'
     source += AVAIL13 + f'\n    @objc(confirm{selector}:completion:)\n    optional func confirm(intent: {name}) async -> {name}Response\n'
     if not handling:
@@ -377,7 +431,7 @@ def swift_intent(model, intent):
         source += AVAIL13 + f'\n    @objc(handle{selector}:completion:)\n    optional func handle(intent: {name}) async -> {name}Response\n'
     for p in dynamic:
         pn = cap(p['INIntentParameterName'])
-        source += AVAIL14 + f'\n    @objc(default{pn}For{selector}:)\n    optional func default{pn}(for intent: {name}) -> {model.type(p, "INIntentParameter")}\n'
+        source += AVAIL14 + f'\n    @objc(default{pn}For{selector}:)\n    optional func default{pn}(for intent: {name}) -> {model.type(p, "INIntentParameter").rstrip("?")}?\n'
     for p in dynamic:
         pn = cap(p['INIntentParameterName'])
         typ = option_element(model, p, legacy=True)
@@ -385,27 +439,38 @@ def swift_intent(model, intent):
     return source + '}\n'
 
 
+EVERY_CODE = ('unspecified', 'ready', 'continueInApp', 'inProgress', 'success', 'failure', 'failureRequiringAppLaunch')
+
+
 def response_codes(intent):
-    codes = ['unspecified', 'ready', 'continueInApp', 'inProgress']
-    for code in intent.get('INIntentResponse', {}).get('INIntentResponseCodes', []):
-        name = identifier(code['INIntentResponseCodeName'])
-        if name in codes or name == 'failureRequiringAppLaunch':
+    """{code: its number}: the seven that each answer has, and the intent's own from 100"""
+    own = [identifier(code['INIntentResponseCodeName']) for code in intent.get('INIntentResponse', {}).get('INIntentResponseCodes', [])]
+    for name in own:
+        if own.count(name) > 1 or name in EVERY_CODE and name not in ('success', 'failure'):
             raise Unsupported('not made on Linux yet: duplicate/reserved response code: ' + name)
-        codes.append(name)
-    return codes + ['failureRequiringAppLaunch']
+    return {**{name: number for number, name in enumerate(EVERY_CODE)}, **{name: 100 + number for number, name in enumerate(one for one in own if one not in EVERY_CODE)}}
 
 
-def template_parameters(response, code):
+def names_a_part(code):
+    """Whether the text of an answer names a part of a parameter, ${drink.name}"""
+    return any(re.search(r'\$\{[^}]*\.', code.get(text, '')) for text in ('INIntentResponseCodeFormatString', 'INIntentResponseCodeConciseFormatString'))
+
+
+def template_parameters(response, code, objc=True):
+    """The parameters that the text of an answer names, ${size} or a part of one, ${drink.name}"""
     fields = []
     for template_key in ['INIntentResponseCodeFormatString', 'INIntentResponseCodeConciseFormatString']:
         for field in re.findall(r'\$\{([^}]*)\}', code.get(template_key, '')):
-            if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', field):
+            if objc and not re.fullmatch(r'[^\W\d]\w*', field):
                 raise Unsupported('not made on Linux yet: response template substitution: ' + field)
+            field = field.partition('.')[0]
             if field not in fields:
                 fields.append(field)
     selected = []
     for field in fields:
         param = next((p for p in response.get('INIntentResponseParameters', []) if p['INIntentResponseParameterName'] == field), None)
+        if param is None and not objc:
+            continue  # words in the text and nothing else, as in Xcode
         if param is None:
             raise Unsupported('not made on Linux yet: response template reference: ' + field)
         selected.append(param)
@@ -415,28 +480,30 @@ def template_parameters(response, code):
 def swift_response(model, intent):
     name = model.intent_name(intent) + 'Response'
     objcname = model.intent_name(intent) + 'Response'
-    codes = response_codes(intent)
+    codes, response = response_codes(intent), intent.get('INIntentResponse', {})
     source = AVAIL + f'\n@objc {model.swift_access}enum {name}Code: Int {{\n'
-    source += '\n'.join(f'    case {c}' + (' = 0' if idx == 0 else '') for idx, c in enumerate(codes)) + '\n}\n\n'
+    parts = {one['INIntentResponseCodeName'] for one in response.get('INIntentResponseCodes', []) if names_a_part(one)}
+    source += '\n'.join((f'    {AVAIL13}\n' if c in parts else '') + f'    case {c}' + (f' = {number}' if number in (0, 100) else '') for c, number in codes.items()) + '\n}\n\n'
     source += AVAIL + f'\n@objc({objcname})\n{model.swift_access}class {name}: INIntentResponse {{\n'
-    response = intent.get('INIntentResponse', {})
     params = response.get('INIntentResponseParameters', [])
     source += swift_properties(model, params, 'INIntentResponseParameter') + '\n'
     source += f'    @objc {model.swift_access}fileprivate(set) var code: {name}Code = .unspecified\n'
     source += f'    @objc(initWithCode:userActivity:)\n    {model.swift_access}convenience init(code: {name}Code, userActivity: NSUserActivity?) {{\n        self.init()\n        self.code = code\n        self.userActivity = userActivity\n    }}\n'
-    for code in response.get('INIntentResponseCodes', []):
-        selected = template_parameters(response, code)
+    for code in sorted(response.get('INIntentResponseCodes', []), key=lambda one: codes[one['INIntentResponseCodeName']]):
+        selected = template_parameters(response, code, objc=False)
         fields = [p['INIntentResponseParameterName'] for p in selected]
         if not selected:
             continue
         fn = identifier(code['INIntentResponseCodeName'])
-        signature = ', '.join(f"{p['INIntentResponseParameterName']}: {model.type(p, 'INIntentResponseParameter').rstrip('?')}" for p in selected)
+        # withSize(_ size:), as Swift shortens the name of a function that ends with its first parameter
+        signature = ('_ ' if fn.endswith(cap(fields[0])) else '') + ', '.join(f"{p['INIntentResponseParameterName']}: {model.type(p, 'INIntentResponseParameter').rstrip('?')}" for p in selected)
+        avail = AVAIL13 if names_a_part(code) else since(selected, 'INIntentResponseParameter')
         selector = fn + 'IntentResponseWith' + cap(fields[0]) + ':' + ''.join(f + ':' for f in fields[1:])
-        source += f'\n    @objc({selector})\n    {model.swift_access}static func {fn}({signature}) -> {name} {{\n'
-        source += f'        let response = {name}(code: .{fn}, userActivity: nil)\n'
+        source += '\n' + (f'    {avail}\n' if avail else '') + f'    @objc({selector})\n    {model.swift_access}static func {fn}({signature}) -> {name} {{\n'
+        source += f'        let intentResponse = {name}(code: .{fn}, userActivity: nil)\n'
         for field in fields:
-            source += f'        response.{field} = {field}\n'
-        source += '        return response\n    }\n'
+            source += f'        intentResponse.{field} = {field}\n'
+        source += '        return intentResponse\n    }\n'
     return source + '}\n'
 
 
@@ -461,18 +528,16 @@ def swift_resolution(model, name, enum=False):
     return src + '}\n'
 
 
-def numeric_results(model, intent):
+def own_results(model, intent):
+    """(name, the class it is made from, the reasons) for each parameter whose value can be refused for a reason"""
     for p in intent.get('INIntentParameters', []):
-        typ = p['INIntentParameterType']
-        if p.get('INIntentParameterSupportsResolution') and typ in ('Integer', 'Decimal', 'CurrencyAmount') and 'INIntentParameterEnumType' not in p:
-            name = resolution_type(model, p).removesuffix('ResolutionResult')
-            reasons = ['negativeNumbersNotSupported', 'greaterThanMaximumValue', 'lessThanMinimumValue']
-            yield name, {'Integer': 'INIntegerResolutionResult', 'Decimal': 'INDoubleResolutionResult', 'CurrencyAmount': 'INCurrencyAmountResolutionResult'}[typ], reasons
+        if p.get('INIntentParameterSupportsResolution') and reasons(p):
+            yield resolution_type(model, p).removesuffix('ResolutionResult'), resolution_base(model, p), reasons(p)
 
 
-def swift_numeric_results(model, intent):
+def swift_own_results(model, intent):
     source = ''
-    for name, base, reasons in numeric_results(model, intent):
+    for name, base, reasons in own_results(model, intent):
         source += AVAIL13 + f'\n@objc {model.swift_access}enum {name}UnsupportedReason: Int {{\n'
         source += '\n'.join(f'    case {r}' + (' = 1' if j == 0 else '') for j, r in enumerate(reasons)) + '\n}\n'
         source += AVAIL13 + f'\n@objc({name}ResolutionResult)\n{model.swift_access}class {name}ResolutionResult: {base} {{\n'
@@ -484,7 +549,7 @@ def generate(model, args):
     if args.language == 'Objective-C':
         import objc
         return objc.generate(model, args)
-    model.swift_access = 'public ' if args.visibility == 'public' else ''
+    model.swift_access = 'public ' if args.visibility == 'public' else 'internal '
     out = {}
     for e in model.enums:
         if not e.get('INEnumGeneratesHeader', True):
@@ -496,9 +561,9 @@ def generate(model, args):
         out[n + '.swift'] = swift_header() + swift_object(model, t) + '\n' + swift_resolution(model, n) + '\n#endif\n'
     for i in model.intents:
         n = model.intent_name(i)
-        out[n + '.swift'] = swift_header() + swift_intent(model, i) + '\n' + swift_response(model, i) + '\n' + swift_numeric_results(model, i) + '\n#endif\n'
-    if any(p.get(k + 'Type') == 'Placemark' for item in model.intents for k, ps in [('INIntentParameter', item.get('INIntentParameters', [])), ('INIntentResponseParameter', item.get('INIntentResponse', {}).get('INIntentResponseParameters', []))] for p in ps) or any(p.get('INTypePropertyType') == 'Placemark' for t in model.types for p in t.get('INTypeProperties', [])):
-        out = {n: text.replace('import Intents\n', 'import Intents\nimport CoreLocation\n') for n, text in out.items()}
+        own = ''.join(swift_enum(model, e) + '\n' for e in model.enums if e.get('of') == i['INIntentName'])
+        out[n + '.swift'] = swift_header() + own + swift_intent(model, i) + '\n' + swift_response(model, i) + '\n' + swift_own_results(model, i) + '\n#endif\n'
+    out = {n: text.replace('import Intents\n', 'import Intents\nimport CoreLocation\n', 1) if re.search(r'\bCL(Placemark|Location)\b', text) else text for n, text in out.items()}
     return out
 
 
