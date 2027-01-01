@@ -19,7 +19,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 ## The smallest workflow
 
 You already have an arm64 simulator build of your app (`MyApp.app`) and Maestro flows in your repository. No build yet?
-[GitHub's Mac makes one](#no-build-yet-and-no-mac). To try this workflow before that, each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.5.1, `frostline-sample-paritylab-canon4.40.1.tar.gz`), a sample app with its flow.
+[GitHub's Mac makes one](#no-build-yet-and-no-mac). To try this workflow before that, each release has `frostline-sample-paritylab-canon<build>.tar.gz` (for 0.6.0, `frostline-sample-paritylab-canon4.41.0.tar.gz`), a sample app with its flow.
 
 ```yaml
 # .github/workflows/ios.yml
@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.5.1     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.6.0     # pin the commit SHA of the release you reviewed
         with:
           app: build/MyApp.app                # an arm64 simulator build
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
@@ -116,7 +116,7 @@ jobs:
     timeout-minutes: 60       # the first run compiles the tools; later ones take them from the cache
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline/buildkit@v0.5.1     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline/buildkit@v0.6.0     # pin the commit SHA of the release you reviewed
         id: build
         with:
           sdk-url: ${{ secrets.IOS_SDK_URL }}       # your own copy of Apple's SDK with the XCTest files, see below
@@ -151,7 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir bundle && openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in products.bin | tar -C bundle -xz
-      - uses: crowd-volt/frostline@v0.5.1     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.6.0     # pin the commit SHA of the release you reviewed
         with:
           xctest-products: ${{ github.workspace }}/bundle/Products
           xctest-platform: ${{ github.workspace }}/bundle/Developer
@@ -178,7 +178,7 @@ Mac job runs only when native code changes.
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
-      - uses: crowd-volt/frostline@v0.5.1     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.6.0     # pin the commit SHA of the release you reviewed
         with:
           rn-shell: shell/MyApp.app           # Release, arm64 simulator, from a macOS job
           rn-project: .
@@ -208,7 +208,7 @@ Several: each job of a matrix runs one shard, and a last job puts them together.
     steps:
       - uses: actions/checkout@v5
       # ... fetch the build-for-testing products, the same ones in every job
-      - uses: crowd-volt/frostline@v0.5.1
+      - uses: crowd-volt/frostline@v0.6.0
         with:
           xctest-products: Products
           xctest-platform: ${{ github.workspace }}/xctest/Developer
@@ -222,7 +222,7 @@ Several: each job of a matrix runs one shard, and a last job puts them together.
       contents: read
       pull-requests: write
     steps:
-      - uses: crowd-volt/frostline/report@v0.5.1
+      - uses: crowd-volt/frostline/report@v0.6.0
 ```
 
 No server shares the suite out: every job reads the same products and works out the same parts. So the report checks them. It is red, and says why, when
@@ -236,7 +236,7 @@ From 0.6.0. The [iPhone Duo](compatibility.md#iphone-duo) folds, and your app mo
 of the action test that. The phone runs an iOS 27.2 of its own, which is early:
 
 ```yaml
-      - uses: crowd-volt/frostline@v0.5.1     # pin the commit SHA of the release you reviewed
+      - uses: crowd-volt/frostline@v0.6.0     # pin the commit SHA of the release you reviewed
         with:
           device-type: iphone-duo-closed      # starts closed; iphone-duo starts opened
           runtime: 27.2-duo                   # the iOS made for this phone, set up beside the default one
@@ -329,7 +329,7 @@ runner for your repository, and set `install: false`:
     runs-on: [self-hosted, linux, ARM64]
     steps:
       - uses: actions/checkout@v5
-      - uses: crowd-volt/frostline@v0.5.1
+      - uses: crowd-volt/frostline@v0.6.0
         with:
           install: false
           app: build/MyApp.app
