@@ -12,14 +12,14 @@
 | Gestures               |       29 |       29 |             0 |              0 |                   0 |
 | Bars and their buttons |      148 |      143 |             0 |              0 |                   5 |
 | Tables and collections |      138 |      134 |             1 |              0 |                   3 |
-| Screens and segues     |       73 |       71 |             0 |              2 |                   0 |
+| Screens and segues     |       73 |       72 |             0 |              1 |                   0 |
 | Menus                  |       15 |       15 |             0 |              0 |                   0 |
-| Texts and fonts        |       60 |       52 |             4 |              1 |                   3 |
+| Texts and fonts        |       60 |       53 |             3 |              1 |                   3 |
 | Colours and pictures   |       50 |       43 |             5 |              2 |                   0 |
 | Places and constraints |       45 |       40 |             4 |              0 |                   1 |
-| Controls               |      348 |      325 |             5 |              9 |                   9 |
-| Other views and things |      239 |      222 |             4 |              3 |                  10 |
-| **All**                |     1181 |     1110 |            23 |             17 |                  31 |
+| Controls               |      348 |      334 |             5 |              3 |                   6 |
+| Other views and things |      239 |      224 |             3 |              2 |                  10 |
+| **All**                |     1181 |     1123 |            21 |              9 |                  28 |
 
 - **as Xcode**: the setting brings our file nearer to the one of Xcode.
 - **another value**: it is written, with a value that Xcode does not have.
@@ -32,9 +32,9 @@ Settings that are in none of these pages are not counted.
 
 |                                                  | outputs |
 |--------------------------------------------------|--------:|
-| every value as in Xcode                          |      31 |
-| everything there, a value or an order is another |      49 |
-| something of Xcode is missing                    |      65 |
+| every value as in Xcode                          |      36 |
+| everything there, a value or an order is another |      53 |
+| something of Xcode is missing                    |      56 |
 | refused                                          |       0 |
 
 The pages are a hard test, not a picture of usual apps. Nothing here says how a page looks on a phone.
@@ -52,14 +52,11 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `outlet`: `property`
 - `refreshControl`: `tintColor`
 - `state`: `titleColor`
-- `string`: `base64-UTF8`
 - `tableView`: `backgroundColor`
 - `userDefinedRuntimeAttribute`: `value`
-- `view`: `contentStretch`
 
 ## No effect, and not told
 
-- `activityIndicatorView`: `hidden`
 - `arscnView`: `autoresizingMask`
 - `arskView`: `autoresizingMask`
 - `attributes`: `NSLink`
@@ -69,7 +66,6 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `collectionReusableView`: `autoresizingMask`
 - `collectionView`: `translatesAutoresizingMaskIntoConstraints`
 - `collectionViewCell`: `autoresizingMask`
-- `control`: `toolTip`
 - `datePicker`: `contentHorizontalAlignment`
 - `glkView`: `autoresizingMask`
 - `mapView`: `autoresizingMask`
@@ -81,7 +77,6 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 - `sceneKitView`: `autoresizingMask`
 - `segmentedControl`: `alpha`, `segmentControlStyle`
 - `skView`: `autoresizingMask`
-- `switch`: `toolTip`
 - `tabBarAppearance`: `stackedLayoutAppearance`
 - `toolbarAppearance`: `buttonAppearance`
 - `url`: `string`
@@ -92,18 +87,14 @@ The pages are a hard test, not a picture of usual apps. Nothing here says how a 
 ## Left out, with a warning
 
 - `backgroundConfiguration`: `imageContentMode`
-- `blurEffect`: `style`
-- `control`: `enabled`, `selected`
 - `fontDescription`: `name`
 - `imageView`: `preferredSymbolConfiguration`
 - `label`: `backgroundColor`
 - `preferredSymbolConfiguration`: `pointSize`
 - `refreshControl`: `attributedTitle`
 - `segue`: `inheritsFrom`
-- `switch`: `on`, `showsMenuAsPrimaryAction`
-- `textView`: `textColor`, `layoutManager`, `text`
+- `textView`: `textColor`
 - `view`: `contentMode`
-- `viewController`: `interactionActivityTrackingBaseName`
 
 ## For contributors
 

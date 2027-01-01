@@ -14,7 +14,7 @@ activityIndicatorView	<heightClass=compact>	same	SizeClasses.storyboard
 activityIndicatorView	<tintColor>	same	Controls.storyboard
 activityIndicatorView	animating	same	Controls.storyboard SizeClasses.storyboard
 activityIndicatorView	contentMode	same	Controllers.storyboard Controls.storyboard Controls.xib Objects.storyboard
-activityIndicatorView	hidden	unsaid	Controls.storyboard
+activityIndicatorView	hidden	same	Controls.storyboard
 activityIndicatorView	hidesWhenStopped	same	Controls.storyboard
 activityIndicatorView	horizontalHuggingPriority	same	Objects.storyboard SizeClasses.storyboard
 activityIndicatorView	opaque	same	Controllers.storyboard Objects.storyboard SizeClasses.storyboard
@@ -82,7 +82,7 @@ barButtonItem	title	same	Bars.storyboard Bars.xib Controllers.storyboard Control
 barButtonItem	width	same	Bars.storyboard
 barButtonItemGroup	customizationDisposition	same	Bars.storyboard Bars.xib
 barButtonItemGroup	customizationIdentifier	same	Bars.storyboard Bars.xib
-blurEffect	style	told	Effects.storyboard
+blurEffect	style	same	Effects.storyboard Effects.xib
 bool	value	same	Settings.storyboard
 button	<accessibilityConfiguration>	same	Order.storyboard
 button	<autoresizingMask>	same	Cell.xib
@@ -155,7 +155,7 @@ collectionReusableView	opaque	same	Collections.storyboard NestedCells.storyboard
 collectionReusableView	reuseIdentifier	same	Collections.storyboard NestedCells.storyboard
 collectionView	<autoresizingMask>	same	Backgrounds.storyboard Collections.storyboard VariedCells.storyboard
 collectionView	<backgroundColor>	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard
-collectionView	<frame>	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
+collectionView	<frame>	same	NestedCells.storyboard Previews.storyboard
 collectionView	alwaysBounceHorizontal	same	Collections.storyboard
 collectionView	clipsSubviews	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
 collectionView	contentMode	same	Backgrounds.storyboard Collections.storyboard NestedCells.storyboard Previews.storyboard
@@ -251,11 +251,11 @@ control	<frame>	same	Controls.storyboard Controls.xib Previews.storyboard
 control	contentMode	same	Controls.storyboard Controls.xib Previews.storyboard
 control	customClass	same	Controls.storyboard
 control	customModule	same	Controls.storyboard
-control	enabled	told	Controls.storyboard
+control	enabled	same	Controls.storyboard
 control	opaque	same	Previews.storyboard
-control	selected	told	Controls.storyboard
+control	selected	same	Controls.storyboard
 control	tag	same	Previews.storyboard
-control	toolTip	unsaid	Controls.storyboard
+control	toolTip	same	Controls.storyboard
 control	translatesAutoresizingMaskIntoConstraints	same	Controls.xib
 customObject	customClass	same	Objects.storyboard Objects.xib
 dataDetectorType	address	same	Frameworks.storyboard TextInputs.storyboard
@@ -587,8 +587,8 @@ progressView	verticalHuggingPriority	same	SizeClasses.storyboard
 range	length	same	Settings.storyboard
 range	location	same	Settings.storyboard
 real	value	same	Settings.storyboard Text.storyboard Values.storyboard Values.xib
-rect	height	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
-rect	width	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
+rect	height	same	Bars.storyboard Bars.xib Buttons.storyboard
+rect	width	same	Bars.storyboard Bars.xib Buttons.storyboard
 rect	x	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
 rect	y	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
 rectEdge	bottom	same	Gestures.storyboard
@@ -618,7 +618,7 @@ sceneKitView	wantsMultisampling	same	Frameworks.storyboard
 screenEdgePanGestureRecognizer	<edges>	same	Gestures.storyboard
 screenEdgePanGestureRecognizer	minimumNumberOfTouches	same	Gestures.storyboard
 scrollView	<autoresizingMask>	same	Controls.xib LayoutGuides.storyboard Objects.storyboard
-scrollView	<frame>	same	Controls.xib LayoutGuides.storyboard Objects.storyboard Pickers.storyboard
+scrollView	<frame>	same	Controls.xib LayoutGuides.storyboard Pickers.storyboard
 scrollView	<scrollIndicatorInsets>	same	Scrolls.storyboard
 scrollView	alwaysBounceHorizontal	same	Scrolls.storyboard
 scrollView	alwaysBounceVertical	same	Scrolls.storyboard
@@ -640,12 +640,12 @@ scrollView	scrollEnabled	same	Scrolls.storyboard
 scrollView	showsHorizontalScrollIndicator	same	Scrolls.storyboard
 scrollView	showsVerticalScrollIndicator	same	Scrolls.storyboard
 scrollView	translatesAutoresizingMaskIntoConstraints	same	Controls.xib Scrolls.storyboard
-searchBar	<autoresizingMask>	same	TextInputs.storyboard TextInputs.xib
+searchBar	<autoresizingMask>	same	SpecialTexts.storyboard TextInputs.storyboard TextInputs.xib
 searchBar	<barTintColor>	same	TextInputs.storyboard
 searchBar	<frame>	same	SpecialTexts.storyboard TextInputs.storyboard TextInputs.xib
 searchBar	<searchFieldBackgroundPositionAdjustment>	same	TextInputs.storyboard
 searchBar	<searchTextPositionAdjustment>	same	TextInputs.storyboard
-searchBar	<textInputTraits>	same	TextInputs.storyboard
+searchBar	<textInputTraits>	same	SpecialTexts.storyboard TextInputs.storyboard
 searchBar	<tintColor>	same	TextInputs.storyboard
 searchBar	backgroundImage	same	TextInputs.storyboard
 searchBar	barStyle	same	TextInputs.storyboard
@@ -792,7 +792,7 @@ stepper	stepValue	same	Controls.storyboard
 stepper	translatesAutoresizingMaskIntoConstraints	same	Controls.xib
 stepper	value	same	Controls.storyboard
 stepper	wraps	same	Controls.storyboard
-string	base64-UTF8	other	SpecialTexts.storyboard
+string	base64-UTF8	same	Settings.storyboard SpecialTexts.storyboard
 swipeGestureRecognizer	customClass	same	Gestures.xib
 swipeGestureRecognizer	customModule	same	Gestures.xib
 swipeGestureRecognizer	direction	same	Gestures.storyboard Gestures.xib
@@ -811,13 +811,13 @@ switch	customModule	same	Controls.storyboard
 switch	enabled	same	Controls.storyboard
 switch	highlighted	same	Controls.storyboard
 switch	horizontalHuggingPriority	same	Controls.storyboard
-switch	on	told	Controls.storyboard
+switch	on	same	Controls.storyboard Controls.xib OtherScenes.storyboard
 switch	opaque	same	Controllers.storyboard Details.xib OtherScenes.storyboard SizeClasses.storyboard
 switch	preferredStyle	same	Controls.storyboard
 switch	selected	same	Controls.storyboard
-switch	showsMenuAsPrimaryAction	told	Controls.storyboard
+switch	showsMenuAsPrimaryAction	same	Controls.storyboard
 switch	title	same	Controls.storyboard
-switch	toolTip	unsaid	Controls.storyboard
+switch	toolTip	same	Controls.storyboard
 switch	translatesAutoresizingMaskIntoConstraints	same	Controls.xib
 switch	verticalHuggingPriority	same	Controls.storyboard
 tabBar	<autoresizingMask>	same	Bars.storyboard Bars.xib
@@ -867,7 +867,7 @@ tabBarItem	tag	same	Bars.storyboard Tabs.storyboard
 tabBarItem	title	same	Bars.storyboard Bars.xib Controllers.storyboard Tabs.storyboard
 tableView	<autoresizingMask>	same	Backgrounds.storyboard CellIdentifiers.storyboard Controllers.xib Details.xib
 tableView	<backgroundColor>	other	Details.xib
-tableView	<frame>	same	Backgrounds.storyboard CellIdentifiers.storyboard Controllers.xib Details.xib
+tableView	<frame>	same	CellIdentifiers.storyboard Controllers.xib Details.xib
 tableView	<heightClass=compact>	same	SizeClasses.storyboard
 tableView	<layoutMargins>	same	Rows.storyboard
 tableView	<sectionIndexColor>	same	Tables.storyboard
@@ -1014,13 +1014,13 @@ textView	editable	same	LayoutGuides.storyboard SafeLayoutGuides.storyboard TextI
 textView	findInteractionEnabled	same	TextInputs.storyboard
 textView	indicatorStyle	same	TextInputs.storyboard
 textView	keyboardDismissMode	same	TextInputs.storyboard
-textView	layoutManager	told	Details.xib
+textView	layoutManager	same	Details.xib
 textView	multipleTouchEnabled	same	Details.xib Fonts.storyboard LayoutGuides.storyboard SafeLayoutGuides.storyboard
 textView	pagingEnabled	same	TextInputs.storyboard
 textView	scrollEnabled	same	TextInputs.storyboard
 textView	selectable	same	TextInputs.storyboard
 textView	showsHorizontalScrollIndicator	same	TextInputs.storyboard
-textView	text	told	Details.xib
+textView	text	same	Details.xib Fonts.storyboard LayoutGuides.storyboard SafeLayoutGuides.storyboard
 textView	textAlignment	same	Fonts.storyboard SizeClasses.storyboard TextInputs.storyboard
 textView	translatesAutoresizingMaskIntoConstraints	same	LayoutGuides.storyboard SafeLayoutGuides.storyboard TextInputs.storyboard TextInputs.xib
 textView	usesAttributedText	same	TextInputs.storyboard
@@ -1089,10 +1089,10 @@ vibrancyEffect	style	same	Effects.storyboard Effects.xib
 view	<accessibilityConfiguration>	same	Order.storyboard Settings.storyboard SpecialTexts.storyboard
 view	<autoresizingMask>	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
 view	<backgroundColor>	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
-view	<contentStretch>	other	Details.xib
+view	<contentStretch>	same	Details.xib
 view	<default>	same	Details.xib Effects.storyboard Holders.storyboard SizeClasses.storyboard
 view	<directionalLayoutMargins>	same	Settings.storyboard Values.storyboard Values.xib
-view	<frame>	same	Backgrounds.storyboard Bars.storyboard Bars.xib Buttons.storyboard
+view	<frame>	same	Backgrounds.storyboard Bars.xib Buttons.storyboard
 view	<frameInset>	same	Collections.storyboard
 view	<heightClass=compact-widthClass=regular>	same	SizeClasses.storyboard
 view	<heightClass=compact>	same	SizeClasses.storyboard
@@ -1128,7 +1128,7 @@ viewController	autoresizesArchivedViewToFullSize	same	Controllers.xib Frameworks
 viewController	customClass	same	Controllers.xib Holders.storyboard OutletOrder.storyboard Scenes.storyboard
 viewController	customModule	same	OutletOrder.storyboard Scenes.storyboard Segues.storyboard
 viewController	hidesBottomBarWhenPushed	same	Controllers.xib
-viewController	interactionActivityTrackingBaseName	told	Settings.storyboard
+viewController	interactionActivityTrackingBaseName	same	Settings.storyboard
 viewController	modalPresentationStyle	same	Controllers.xib Scenes.storyboard
 viewController	modalTransitionStyle	same	Scenes.storyboard
 viewController	nibName	same	Controllers.xib
@@ -1141,7 +1141,7 @@ viewControllerPlaceholder	referencedIdentifier	same	Controllers.storyboard
 viewControllerPlaceholder	storyboardName	same	Controllers.storyboard
 viewLayoutGuide	followsUndockedKeyboard	unsaid	Objects.storyboard
 visualEffectView	<accessibilityConfiguration>	same	Effects.storyboard
-visualEffectView	<autoresizingMask>	same	Effects.xib
+visualEffectView	<autoresizingMask>	same	Effects.storyboard Effects.xib
 visualEffectView	<frame>	same	Effects.storyboard Effects.xib
 visualEffectView	<heightClass=compact>	same	Effects.storyboard
 visualEffectView	alpha	same	Effects.storyboard

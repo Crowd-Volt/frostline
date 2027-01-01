@@ -18,8 +18,8 @@ for text in '-0.512 1.02 -0.311' secondarySystemBackgroundColor '0.949 0.949 0.9
 done
 for key in NSFirstLineHeadIndent NSLineSpacing; do grep -aq "$key" "$out/Smoke.nib" || fail "Smoke.nib has no $key (patch 0008)"; done
 grep -aq UITableHeaderView "$out/Smoke.nib" || fail "Smoke.nib has a table without its search bar (patch 0010)"
-# The bar's centre is (160, 22), two doubles. A value is the number of its key with the high bit set, a 0 for "one byte", and the byte: 2 is "not translucent".
-LC_ALL=C grep -aqP '\x07\x00{6}d@\x00{6}6@' "$out/Smoke.nib" || fail "the search bar is not at its own place (patch 0010)"
+# The bar is as wide as its table, 393, so its centre is (196.5, 22), two doubles. A value is the number of its key with the high bit set, a 0 for "one byte", and the byte: 2 is "not translucent".
+LC_ALL=C grep -aqP '\x07\x00{5}\x90h@\x00{6}6@' "$out/Smoke.nib" || fail "the search bar is not at its own place (patch 0010)"
 python3 -I - "$out/Smoke.nib" <<'END' || fail "the search bar is translucent (patch 0010)"
 import struct, sys
 data, keys = open(sys.argv[1], 'rb').read(), []

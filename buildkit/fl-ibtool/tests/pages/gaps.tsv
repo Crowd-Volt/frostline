@@ -36,31 +36,16 @@
 16.4	Controllers.storyboard	value	NSString	NS.bytes	4
 16.4	Controllers.xib	class	UIClassSwapper		1
 16.4	Controllers.xib	order	NSObject	UINibConnectionsKey	1
-16.4	Controllers.xib	told			1
 16.4	Controls.xib	order	NSObject	UINibKeyValuePairsKey	1
-16.4	Controls.xib	value	NSString	NS.bytes	1
-16.4	Controls.xib	value	UISwitch	UIBounds	1
-16.4	Controls.xib	value	UISwitch	UICenter	1
-16.4	Details.xib	extra	UIView	UIContentStretch	1
 16.4	Details.xib	missing	UIColor	UISystemColorName	1
-16.4	Details.xib	missing	UITextView	UITextViewTextKitCodingFlavor	2
 16.4	Details.xib	order	NSObject	UINibKeyValuePairsKey	1
-16.4	Details.xib	order	UITableViewCellContentView	UISubviews	1
-16.4	Details.xib	told			1
 16.4	Details.xib	value	UIColor	UIBlue-Double	1
 16.4	Details.xib	value	UIColor	UIGreen-Double	1
 16.4	Details.xib	value	UIColor	UIRed-Double	1
 16.4	Details.xib	value	UIView	UIAutoresizingMask	1
 16.4	Details.xib	value	_UIAttributeTraitStorageRecord	UIValue	1
-16.4	Effects.storyboard	extra	UIColor	UISystemColorName	2
 16.4	Effects.storyboard	extra	_UIVisualEffectContentView	UIViewLayoutGuides	1
-16.4	Effects.storyboard	missing	UIColor	UIAlpha-Double	2
 16.4	Effects.storyboard	order	NSObject	UINibConnectionsKey	1
-16.4	Effects.storyboard	told			1
-16.4	Effects.storyboard	value	UIBlurEffect	UIBlurEffectStyle	2
-16.4	Effects.storyboard	value	UIColor	NSWhite	2
-16.4	Effects.storyboard	value	UIColor	UIAlpha	2
-16.4	Effects.storyboard	value	UIColor	UIWhite	1
 16.4	Fonts.storyboard	extra	NSMutableDictionary	NSNumber(NS.intval=0)	1
 16.4	Fonts.storyboard	extra	UIFont	UIFontMaximumPointSizeAfterScaling	5
 16.4	Fonts.storyboard	extra	UIFont	UIFontPointSizeForScaling	5
@@ -91,7 +76,6 @@
 16.4	Gestures.storyboard	shared	UITapRecognizer		4
 16.4	Gestures.xib	order	NSObject	UINibConnectionsKey	1
 16.4	Holders.storyboard	order	NSObject	UINibConnectionsKey	1
-16.4	LayoutGuides.storyboard	class	NSMutableString		2
 16.4	Missing.storyboard	extra	UIFont	UIIBTextStyle	3
 16.4	Missing.storyboard	missing	UIFont	UIFontDescriptor	3
 16.4	Missing.storyboard	told			4
@@ -214,9 +198,7 @@
 16.4	Pickers.storyboard	order	NSObject	UINibConnectionsKey	4
 16.4	Pickers.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 16.4	Pickers.storyboard	order	UISegmentedControl	UISubviews	2
-16.4	Pickers.storyboard	order	UITableView	UISubviews	2
 16.4	Pickers.storyboard	told			1
-16.4	Pickers.storyboard	value	UIView	UICenter	1
 16.4	Previews.storyboard	class	UIStoryboardPopoverPresentationSegueTemplate		2
 16.4	Previews.storyboard	class	UIStoryboardPresentationSegueTemplate		1
 16.4	Previews.storyboard	class	UIStoryboardShowSegueTemplate		1
@@ -263,31 +245,17 @@
 16.4	Previews.storyboard	order	NSObject	UINibConnectionsKey	11
 16.4	Previews.storyboard	shared	UIProxyObject		33
 16.4	Previews.storyboard	told			1
-16.4	Previews.storyboard	value	UIButton	UIBounds	1
-16.4	Previews.storyboard	value	UIButton	UICenter	1
 16.4	Rows.storyboard	order	NSObject	UINibConnectionsKey	1
 16.4	Scrolls.storyboard	missing	NSObject	UINibObjectsKey[]	1
 16.4	Scrolls.storyboard	order	NSObject	UINibConnectionsKey	1
 16.4	SizeClasses.xib	order	NSObject	UINibTopLevelObjectsKey	1
-16.4	Sizes.storyboard	extra	UIView	UICenter	1
-16.4	Sizes.storyboard	missing	UIClassSwapper	UINavigationItem	1
-16.4	Sizes.storyboard	missing	UINavigationBar	UIItems	1
 16.4	Sizes.storyboard	order	NSObject	UINibConnectionsKey	1
-16.4	Sizes.storyboard	order	UITableView	UISubviews	1
+16.4	Sizes.storyboard	told			1
 16.4	Sizes.storyboard	value	UIView	UIAutoresizingMask	1
-16.4	Sizes.storyboard	value	UIView	UIBounds	33
-16.4	Sizes.storyboard	value	UIView	UICenter	36
 16.4	SpecialTexts.storyboard	class	NSMutableString		2
-16.4	SpecialTexts.storyboard	value	NSString	NS.bytes	8
-16.4	SplitView.storyboard	extra	UIView	UICenter	1
-16.4	SplitView.storyboard	missing	UIClassSwapper	UINavigationItem	1
-16.4	SplitView.storyboard	missing	UINavigationBar	UIItems	1
+16.4	SpecialTexts.storyboard	value	NSString	NS.bytes	1
 16.4	SplitView.storyboard	order	NSObject	UINibConnectionsKey	1
-16.4	SplitView.storyboard	order	UITableView	UISubviews	1
 16.4	SplitView.storyboard	value	UIView	UIAutoresizingMask	1
-16.4	SplitView.storyboard	value	UIView	UIBounds	30
-16.4	SplitView.storyboard	value	UIView	UICenter	33
-16.4	TextInputs.storyboard	order	UITableView	UISubviews	1
 16.4	TextInputs.storyboard	told			2
 16.4	Values.storyboard	extra	NSNumber	NS.dblval	1
 16.4	Values.storyboard	extra	NSNumber	NS.intval	1
@@ -338,28 +306,14 @@
 17.0	Base.lproj/Controllers.storyboard	shared	UIViewController		4
 17.0	Base.lproj/Controllers.storyboard	value	NSLocalizableString	NS.bytes	4
 17.0	Base.lproj/Controllers.storyboard	value	NSString	NS.bytes	8
-17.0	Base.lproj/Controls.storyboard	class	NSString		1
-17.0	Base.lproj/Controls.storyboard	missing	UIActivityIndicatorView	UIHidden	1
+17.0	Base.lproj/Controls.storyboard	class	NSString		3
 17.0	Base.lproj/Controls.storyboard	missing	UIActivityIndicatorView	UITintColor again	1
-17.0	Base.lproj/Controls.storyboard	missing	UIControl	UIDisabled	1
-17.0	Base.lproj/Controls.storyboard	missing	UIControl	UISelected	1
-17.0	Base.lproj/Controls.storyboard	missing	UIControl	UIToolTip	1
-17.0	Base.lproj/Controls.storyboard	missing	UISwitch	UIContextMenuIsPrimary	1
-17.0	Base.lproj/Controls.storyboard	missing	UISwitch	UIToolTip	1
 17.0	Base.lproj/Controls.storyboard	order	NSObject	UINibConnectionsKey	6
 17.0	Base.lproj/Controls.storyboard	order	NSObject	UINibKeyValuePairsKey	1
-17.0	Base.lproj/Controls.storyboard	told			5
 17.0	Base.lproj/Controls.xib	order	NSObject	UINibKeyValuePairsKey	1
 17.0	Base.lproj/Effects.storyboard	class	NSString		2
-17.0	Base.lproj/Effects.storyboard	extra	UIColor	UISystemColorName	2
 17.0	Base.lproj/Effects.storyboard	extra	_UIVisualEffectContentView	UIViewLayoutGuides	1
-17.0	Base.lproj/Effects.storyboard	missing	UIColor	UIAlpha-Double	2
 17.0	Base.lproj/Effects.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	Base.lproj/Effects.storyboard	told			1
-17.0	Base.lproj/Effects.storyboard	value	UIBlurEffect	UIBlurEffectStyle	2
-17.0	Base.lproj/Effects.storyboard	value	UIColor	NSWhite	2
-17.0	Base.lproj/Effects.storyboard	value	UIColor	UIAlpha	2
-17.0	Base.lproj/Effects.storyboard	value	UIColor	UIWhite	1
 17.0	Base.lproj/Frameworks.storyboard	class	NSString		1
 17.0	Base.lproj/Frameworks.storyboard	order	NSObject	UINibConnectionsKey	2
 17.0	Base.lproj/Frameworks.storyboard	order	NSObject	UINibTopLevelObjectsKey	1
@@ -412,28 +366,22 @@
 17.0	Base.lproj/Pickers.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 17.0	Base.lproj/Pickers.storyboard	order	UISegmentedControl	UISegments	1
 17.0	Base.lproj/Pickers.storyboard	order	UISegmentedControl	UISubviews	1
-17.0	Base.lproj/Pickers.storyboard	order	UITableView	UISubviews	2
 17.0	Base.lproj/Pickers.storyboard	told			1
 17.0	Base.lproj/Pickers.storyboard	value	NSLocalizableString	NS.bytes	2
 17.0	Base.lproj/Pickers.storyboard	value	NSString	NS.bytes	4
-17.0	Base.lproj/Pickers.storyboard	value	UIView	UICenter	1
 17.0	Base.lproj/Rows.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Base.lproj/Scenes.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Base.lproj/Scenes.storyboard	told			1
 17.0	Base.lproj/Settings.storyboard	extra	UIFont	UIFontMaximumPointSizeAfterScaling	1
 17.0	Base.lproj/Settings.storyboard	extra	UIFont	UIFontPointSizeForScaling	1
 17.0	Base.lproj/Settings.storyboard	extra	UIFont	UIFontTextStyleForScaling	1
-17.0	Base.lproj/Settings.storyboard	missing	UIClassSwapper	UIViewControllerInteractionActivityTrackingBaseName	1
-17.0	Base.lproj/Settings.storyboard	told			1
 17.0	Base.lproj/Settings.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
 17.0	Base.lproj/Tables.storyboard	order	NSObject	UINibConnectionsKey	6
 17.0	Base.lproj/Tables.storyboard	order	UIClassSwapper	UIStoryboardSegueTemplates	1
-17.0	Base.lproj/Tables.storyboard	order	UITableView	UISubviews	2
 17.0	Base.lproj/Tables.storyboard	shared	UIButton		8
 17.0	Base.lproj/Tables.storyboard	shared	UIButtonContent		8
 17.0	Base.lproj/Tables.storyboard	value	NSLocalizableString	NS.bytes	4
 17.0	Base.lproj/Tables.storyboard	value	NSString	NS.bytes	8
-17.0	Base.lproj/Tables.storyboard	value	UIView	UICenter	1
 17.0	Base.lproj/Tabs.storyboard	class	UIClassSwapper		3
 17.0	Base.lproj/Tabs.storyboard	class	UINavigationController		1
 17.0	Base.lproj/Tabs.storyboard	class	UITabBarController		1
@@ -464,7 +412,6 @@
 17.0	Base.lproj/Tabs.storyboard	value	NSString	NS.bytes	6
 17.0	Base.lproj/Text.storyboard	extra	NSNumber	NS.intval	1
 17.0	Base.lproj/Text.storyboard	missing	NSNumber	NS.dblval	1
-17.0	Base.lproj/TextInputs.storyboard	order	UITableView	UISubviews	1
 17.0	Base.lproj/TextInputs.storyboard	told			2
 17.0	Buttons.storyboard	value	NSString	NS.bytes	1
 17.0	CellIdentifiers.storyboard	missing	NSDictionary	'UpstreamPlaceholder-1'	1
@@ -512,38 +459,19 @@
 17.0	Controllers.storyboard	value	NSString	NS.bytes	4
 17.0	Controllers.xib	class	UIClassSwapper		1
 17.0	Controllers.xib	order	NSObject	UINibConnectionsKey	1
-17.0	Controllers.xib	told			1
-17.0	Controls.storyboard	missing	UIActivityIndicatorView	UIHidden	1
 17.0	Controls.storyboard	missing	UIActivityIndicatorView	UITintColor again	1
-17.0	Controls.storyboard	missing	UIControl	UIDisabled	1
-17.0	Controls.storyboard	missing	UIControl	UISelected	1
-17.0	Controls.storyboard	missing	UIControl	UIToolTip	1
-17.0	Controls.storyboard	missing	UISwitch	UIContextMenuIsPrimary	1
-17.0	Controls.storyboard	missing	UISwitch	UIToolTip	1
 17.0	Controls.storyboard	order	NSObject	UINibConnectionsKey	6
 17.0	Controls.storyboard	order	NSObject	UINibKeyValuePairsKey	1
-17.0	Controls.storyboard	told			5
 17.0	Controls.xib	order	NSObject	UINibKeyValuePairsKey	1
 17.0	Details.xib	extra	UITableView	UIBackgroundColor	1
-17.0	Details.xib	extra	UIView	UIContentStretch	1
 17.0	Details.xib	missing	UIColor	UISystemColorName	1
-17.0	Details.xib	missing	UITextView	UITextViewTextKitCodingFlavor	2
 17.0	Details.xib	order	NSObject	UINibKeyValuePairsKey	1
-17.0	Details.xib	order	UITableViewCellContentView	UISubviews	1
-17.0	Details.xib	told			1
 17.0	Details.xib	value	UIColor	UIBlue-Double	1
 17.0	Details.xib	value	UIColor	UIGreen-Double	1
 17.0	Details.xib	value	UIColor	UIRed-Double	1
 17.0	Details.xib	value	_UIAttributeTraitStorageRecord	UIValue	1
-17.0	Effects.storyboard	extra	UIColor	UISystemColorName	2
 17.0	Effects.storyboard	extra	_UIVisualEffectContentView	UIViewLayoutGuides	1
-17.0	Effects.storyboard	missing	UIColor	UIAlpha-Double	2
 17.0	Effects.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	Effects.storyboard	told			1
-17.0	Effects.storyboard	value	UIBlurEffect	UIBlurEffectStyle	2
-17.0	Effects.storyboard	value	UIColor	NSWhite	2
-17.0	Effects.storyboard	value	UIColor	UIAlpha	2
-17.0	Effects.storyboard	value	UIColor	UIWhite	1
 17.0	Fonts.storyboard	extra	NSMutableDictionary	NSNumber(NS.intval=0)	1
 17.0	Fonts.storyboard	extra	UIFont	UIFontMaximumPointSizeAfterScaling	5
 17.0	Fonts.storyboard	extra	UIFont	UIFontPointSizeForScaling	5
@@ -574,7 +502,6 @@
 17.0	Gestures.storyboard	shared	UITapRecognizer		4
 17.0	Gestures.xib	order	NSObject	UINibConnectionsKey	1
 17.0	Holders.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	LayoutGuides.storyboard	class	NSMutableString		2
 17.0	Menu.xib	order	NSObject	UINibConnectionsKey	1
 17.0	Menus.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Missing.storyboard	extra	UIFont	UIIBTextStyle	3
@@ -706,9 +633,7 @@
 17.0	Pickers.storyboard	order	NSObject	UINibConnectionsKey	4
 17.0	Pickers.storyboard	order	UIRuntimeOutletCollectionConnection	UIDestination	1
 17.0	Pickers.storyboard	order	UISegmentedControl	UISubviews	2
-17.0	Pickers.storyboard	order	UITableView	UISubviews	2
 17.0	Pickers.storyboard	told			1
-17.0	Pickers.storyboard	value	UIView	UICenter	1
 17.0	Previews.storyboard	class	UIStoryboardPopoverPresentationSegueTemplate		2
 17.0	Previews.storyboard	class	UIStoryboardPresentationSegueTemplate		1
 17.0	Previews.storyboard	class	UIStoryboardShowSegueTemplate		1
@@ -755,10 +680,7 @@
 17.0	Previews.storyboard	order	NSObject	UINibConnectionsKey	11
 17.0	Previews.storyboard	shared	UIProxyObject		33
 17.0	Previews.storyboard	told			1
-17.0	Previews.storyboard	value	UIButton	UIBounds	1
-17.0	Previews.storyboard	value	UIButton	UICenter	1
 17.0	Rows.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	SafeLayoutGuides.storyboard	class	NSMutableString		2
 17.0	SafeLayoutGuides.storyboard	missing	NSObject	UINibObjectsKey[]	1
 17.0	Scenes.storyboard	order	NSObject	UINibConnectionsKey	1
 17.0	Scenes.storyboard	told			1
@@ -769,37 +691,21 @@
 17.0	Settings.storyboard	extra	UIFont	UIFontMaximumPointSizeAfterScaling	1
 17.0	Settings.storyboard	extra	UIFont	UIFontPointSizeForScaling	1
 17.0	Settings.storyboard	extra	UIFont	UIFontTextStyleForScaling	1
-17.0	Settings.storyboard	missing	UIClassSwapper	UIViewControllerInteractionActivityTrackingBaseName	1
-17.0	Settings.storyboard	told			1
 17.0	Settings.storyboard	value	UIFontDescriptor	UIFontDescriptorOptions	1
 17.0	SizeClasses.xib	order	NSObject	UINibTopLevelObjectsKey	1
-17.0	Sizes.storyboard	extra	UIView	UICenter	1
-17.0	Sizes.storyboard	missing	UIClassSwapper	UINavigationItem	1
-17.0	Sizes.storyboard	missing	UINavigationBar	UIItems	1
 17.0	Sizes.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	Sizes.storyboard	order	UITableView	UISubviews	1
+17.0	Sizes.storyboard	told			2
 17.0	Sizes.storyboard	value	UIView	UIAutoresizingMask	1
-17.0	Sizes.storyboard	value	UIView	UIBounds	6
-17.0	Sizes.storyboard	value	UIView	UICenter	6
 17.0	SpecialTexts.storyboard	class	NSMutableString		2
-17.0	SpecialTexts.storyboard	value	NSString	NS.bytes	8
-17.0	SplitView.storyboard	extra	UIView	UICenter	1
-17.0	SplitView.storyboard	missing	UIClassSwapper	UINavigationItem	1
-17.0	SplitView.storyboard	missing	UINavigationBar	UIItems	1
+17.0	SpecialTexts.storyboard	value	NSString	NS.bytes	1
 17.0	SplitView.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	SplitView.storyboard	order	UITableView	UISubviews	1
 17.0	SplitView.storyboard	value	UIView	UIAutoresizingMask	1
-17.0	SplitView.storyboard	value	UIView	UIBounds	30
-17.0	SplitView.storyboard	value	UIView	UICenter	33
 17.0	Stacks.storyboard	missing	NSObject	UINibObjectsKey[]	1
 17.0	Stacks.storyboard	order	NSObject	UINibConnectionsKey	1
-17.0	Stacks.storyboard	value	UIStackView	UIAutoresizingMask	1
 17.0	SymbolFonts.xib	shared	UIImageSymbolConfiguration		3
 17.0	SymbolFonts.xib	told			2
 17.0	Tables.storyboard	order	NSObject	UINibConnectionsKey	6
 17.0	Tables.storyboard	order	UIClassSwapper	UIStoryboardSegueTemplates	1
-17.0	Tables.storyboard	order	UITableView	UISubviews	2
-17.0	Tables.storyboard	value	UIView	UICenter	1
 17.0	Tabs.storyboard	class	UIClassSwapper		3
 17.0	Tabs.storyboard	class	UINavigationController		1
 17.0	Tabs.storyboard	class	UITabBarController		1
@@ -830,7 +736,6 @@
 17.0	Tabs.storyboard	value	NSString	NS.bytes	6
 17.0	Text.storyboard	extra	NSNumber	NS.intval	1
 17.0	Text.storyboard	missing	NSNumber	NS.dblval	1
-17.0	TextInputs.storyboard	order	UITableView	UISubviews	1
 17.0	TextInputs.storyboard	told			2
 17.0	Values.storyboard	extra	NSNumber	NS.dblval	1
 17.0	Values.storyboard	extra	NSNumber	NS.intval	1
@@ -860,8 +765,5 @@
 17.0	Values.xib	value	UIColor	UIRed-Double	1
 17.0	VariedCells.storyboard	order	_UITraitStorageList	UITraitStorages	3
 17.0	Versions-old.storyboard	missing	NSMutableDictionary	NSNumber(NS.intval=0)	1
-17.0	Versions-old.storyboard	value	NSString	NS.bytes	1
-17.0	Versions-old.storyboard	value	UISwitch	UIBounds	1
-17.0	Versions-old.storyboard	value	UISwitch	UICenter	1
 17.0	Versions.storyboard	extra	UIButton	UIButtonStatefulContent	1
 17.0	Versions.storyboard	told			1
