@@ -547,6 +547,53 @@ class ChildSecretFilesAfterAKill(unittest.TestCase):
     def test_cleanup_without_a_prefix_is_unchanged(self) -> None:
         self.tree.cleanup(self.state, self.root / "ctl")
 
+    def test_cleanup_removes_what_only_a_running_launch_needs(self) -> None:
+        """the launcher's child environment, the copy for `frostline exec` and a parked runner's state; no other run's"""
+        ctl, run, other = (
+            self.root / "ctl",
+            "20270101T000000Z-0a1b",
+            "20270101T000000Z-0a1c",
+        )
+        (ctl / "tmp").mkdir(parents=True)
+        plan = {"argv": ["python3", "run.py", "--run-name", run]}
+        (ctl / "launch.json").write_text(json.dumps(plan))
+        (ctl / "tmp/child-env.json").write_text("hunter2")
+        for name in (run, other):
+            folder = self.state / "control" / name
+            folder.mkdir(parents=True)
+            for file in ("launch.json", "runner-park-1.pickle", "runner-park.json"):
+                (folder / file).write_text("hunter2")
+        self.tree.cleanup(self.state, ctl, self.prefix)
+        self.assertEqual(list((ctl / "tmp").iterdir()), [])
+        self.assertTrue((ctl / "launch.json").exists(), "the plan has no value")
+        left = {
+            name: sorted(p.name for p in (self.state / "control" / name).iterdir())
+            for name in (run, other)
+        }
+        self.assertEqual(
+            left,
+            {
+                run: ["runner-park.json"],
+                other: ["launch.json", "runner-park-1.pickle", "runner-park.json"],
+            },
+        )
+        self.tree.cleanup(self.state, ctl, self.prefix)  # again: fine
+
+    def test_cleanup_takes_no_other_folder_for_a_run(self) -> None:
+        ctl, outside = self.root / "ctl", self.root / "outside"
+        ctl.mkdir()
+        outside.mkdir()
+        (outside / "launch.json").write_text("keep")
+        (self.state / "control").mkdir()
+        link = "20270101T000000Z-0a1b"
+        os.symlink(outside, self.state / "control" / link)
+        for name in ("../../outside", link, 7, None):
+            with self.subTest(name=name):
+                plan = {"argv": ["run.py", "--run-name", name]}
+                (ctl / "launch.json").write_text(json.dumps(plan))
+                self.tree.cleanup(self.state, ctl, self.prefix)
+                self.assertEqual((outside / "launch.json").read_text(), "keep")
+
     def test_the_runner_removes_them_at_each_generation_end(self) -> None:
         source = Path(M.__file__).read_text()
         end = source.index(

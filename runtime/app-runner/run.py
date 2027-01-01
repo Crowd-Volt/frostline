@@ -40,7 +40,7 @@ def expand_child_env_file(argv):
     """lane net-replay r2 (REVIEW-1285 pre-existing 2): launch.py hands the caller's FROSTLINE_CHILD_ENV_<NAME> values in a
     0600 file (--child-env-file PATH) instead of argv, where every user on the box reads them in /proc/PID/cmdline. Expanded
     here, in place, into the --child-env=K=V form every reader of sys.argv already knows. The file stays (in the run's 0700
-    controller folder, removed with it): a runner the Go worker execs back re-reads the same command line (sys.orig_argv).
+    controller folder) until the launch has ended (frostline_tree.py cleanup): a runner the Go worker execs back re-reads the same command line (sys.orig_argv).
     Refused (SystemExit): a file that is not ours, not a regular file, group/other readable, or malformed."""
     out, i = [], 0
     while i < len(argv):
