@@ -33,6 +33,7 @@ OTHER_LICENCE_DIRS = {
     'buildkit/swb/compat/': {'Apache-2.0'},
     'buildkit/fl-ibtool/': {'MIT'},
     'buildkit/swb/text_names.py': {'MIT'},
+    'buildkit/macros/Sources/SwiftDataMacros/Checks.swift': {'MIT'},
     'buildkit/swb/kotlin/flb.init.gradle': {'MIT'},
     'buildkit/metal/more_functions.h': {'0BSD'},
 }
