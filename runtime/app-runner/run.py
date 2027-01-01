@@ -1927,7 +1927,7 @@ def standby_lsd_keep(args, record, app, source_root, prefix):
     cache = standby_lsd_cache(args, record, app, source_root)
     if cache is None or (cache[0] / 'complete.json').is_file():
         return False
-    threading.Thread(target=lsd_app_store_keep, daemon=True,
+    threading.Thread(target=lsd_app_store_keep, daemon=True, kwargs={'user': not args.guest_root},   # D355: the names that its lsd writes
                      args=(Path(prefix), Path(prefix) / 'shared-resources/var/db/lsd', *cache, str(Path(app).resolve()))).start()
     return True
 

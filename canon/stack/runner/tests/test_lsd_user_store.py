@@ -180,6 +180,15 @@ class UserStore(unittest.TestCase):
         )
         self.assertEqual(kept, [None, b"whole"])
 
+    def test_a_claim_keeps_what_the_phones_lsd_writes(self) -> None:
+        # a phone at the user writes the user names; a keeper that looked for the others never kept one
+        for root in (False, True):
+            with self.subTest(guest_root=root), mock.patch.object(runner, "standby_lsd_cache", return_value=(self.kept_dir / "none", "k")), \
+                    mock.patch.object(runner.threading, "Thread") as thread:
+                args = mock.Mock(guest_root=root)
+                self.assertTrue(runner.standby_lsd_keep(args, {}, self.kept_dir, self.kept_dir, self.prefix))
+                self.assertEqual(thread.call_args.kwargs["kwargs"], {"user": not root})
+
     def test_system_names_of_the_user_names(self) -> None:
         self.assertEqual([runner.lsd_system_name(n) for n in USER], list(SYSTEM))
         for name in (*SYSTEM, "com.apple.LaunchServicesAppProtectionStore.plist", "extra.csstore"):

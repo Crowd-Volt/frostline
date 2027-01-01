@@ -444,7 +444,7 @@ with open(sys.argv[1], 'rb'):
                 if keep.called:
                     break
                 time.sleep(0.01)
-            keep.assert_called_once_with(prefix, prefix / 'shared-resources/var/db/lsd', adir, adir.name.removeprefix('app-'), str(app.resolve()))
+            keep.assert_called_once_with(prefix, prefix / 'shared-resources/var/db/lsd', adir, adir.name.removeprefix('app-'), str(app.resolve()), user=False)
             (adir / 'complete.json').write_text('{}')
         two = dict(record, lsd_register_app={'bundles': ['a', 'b']})
         self.assertEqual(runner.standby_lsd_kept(args, two, app, source), [], 'a UI test runner bundle is registered too')
