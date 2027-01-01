@@ -156,8 +156,12 @@ ALLOWED: dict[str, tuple[int, str]] = {
         "before: a runtime build step of main's setup",
     ),
     "runtime/app-runner/run.py:main.command": (
-        5,
+        4,
         "before: a runtime build step of main's setup",
+    ),
+    "runtime/app-runner/run.py:main.verify": (
+        2,
+        "before: the runtime's receipt, a step of main's setup that ends before the device's view is made",
     ),
     "runtime/app-runner/run.py:main.install_provider": (
         2,
