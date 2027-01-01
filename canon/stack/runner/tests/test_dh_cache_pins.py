@@ -462,7 +462,7 @@ class RunnerWiring(unittest.TestCase):
     RUN = ROOT / 'runtime/app-runner/run.py'
     KEYS = ('DYLD_SHARED_CACHE_DIR', 'DYLD_SHARED_REGION', 'LINUX_DISPLAYHOST_DYLD_CACHE', 'LINUX_DISPLAYHOST_ISLANDS')
 
-    def runner(self, root, verdict=None, admitted=True, args_extra=None, store=None, view='v1', receipt='r1'):
+    def runner(self, root, verdict=None, admitted=True, args_extra=None, store=None, view='v1', receipt='r1', mounted='fake'):
         block = node(self.RUN, lambda n: isinstance(n, ast.If) and ast.unparse(n.test).startswith('args.dyld_cache_root is not None'))
         helpers = [node(self.RUN, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')]   # the block is self-contained
         calls = []
@@ -485,7 +485,7 @@ class RunnerWiring(unittest.TestCase):
                   no_displayhost_dyld_cache=False, verdict_cache=root), **(args_extra or {})))
         ctx = dict(os=os, sys=sys, Path=Path, args=args, load=lambda name, path: stub if name == 'dh_cache_pins' else cache,
                    SRC=root, sha=lambda p: 'sha', runtime={'manifest_sha256': 'manifest'}, build={'artifacts': {'mldr': {'sha256': 'mldr'}}},
-                   h=NS(MLDR='mldr'), record={'view_cache': {'state': 'reused', 'key': 'view'}}, env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/fake'},
+                   h=NS(MLDR='mldr'), record={'view_cache': {'state': 'reused', 'key': 'view'}}, env={'DYLD_ROOT_PATH': '/Volumes/SystemRoot/' + mounted},
                    verdict_module=NS(protected=True), _VERDICTS=NS(enabled=True), core={'capabilities': ['tpidrro-shared-cache']}, files={'usr/lib/dyld': 'dyld'}, guest_roots=[],
                    prefix=root, preparation_stage=lambda *a: None, dyld_cache_pending=None, dyld_cache_leases=[], overlay_doc=None, shutil=None, json=json)
         if store is not None:   # a start on a machine: the protected store, and the view's own identity
@@ -525,10 +525,12 @@ class RunnerWiring(unittest.TestCase):
             (root / 'src/deep/a.h').write_text('pins')
             (root / 'tables/t.json').write_text('{}')
 
-            def start(verdict=self.PASS, **kw):   # a start of its own: the store read anew, and written at its end
+            places = iter(range(100))
+
+            def start(verdict=self.PASS, **kw):   # a start of its own: its view mounted elsewhere, the store read anew and written at its end
                 store = V.Store(root / 'store', [])
                 self.assertTrue(store.enabled, store.reason)
-                ctx, calls = self.runner(root, verdict=verdict, store=store, **kw)
+                ctx, calls = self.runner(root, verdict=verdict, store=store, mounted='dn-%d/p' % next(places), **kw)
                 store.flush()
                 rec = ctx['record']['displayhost_cache']
                 self.assertEqual(rec.get('reason'), verdict['reason'])

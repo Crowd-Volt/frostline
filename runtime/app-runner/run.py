@@ -11626,12 +11626,13 @@ def main(config=DEFAULT_CONFIG):
                         pins = load('dh_cache_pins', SRC / 'ui-runtime-inputs/dh_cache_pins.py')
                         record['dh_cache_pins_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dh_cache_pins.py')
                         # the answer of the same cache (its receipt names every file's digest, checked above) in the same view for the
-                        # same sources and tables: the check takes 90 ms of a start (MEASURED)
+                        # same sources and tables: the check takes 90 ms of a start (MEASURED). Not for where the view
+                        # is mounted: every start has a place of its own
                         kept = before = None
                         if view_binding:
                             name = 'dh-cache-pins:' + admitted['key']
                             reads = [str(SRC / d) for d in pins.DISPLAYHOST_SOURCES] + [str(pins.TABLES)]
-                            kept, before = _VERDICTS.answer(name, [admitted['receipt_sha256'], view_binding, cache_view,
+                            kept, before = _VERDICTS.answer(name, [admitted['receipt_sha256'], view_binding,
                                                                    record['dh_cache_pins_source_sha256']], reads)
                         verdict = dict(kept, kept=True) if kept else pins.check(admitted['directory'], cache_view, SRC)
                         if before and verdict.get('ok') and not kept:
