@@ -16,9 +16,11 @@ var HelpPage = argparse.Page{ //nolint:gochecknoglobals // a page, as every fron
 		}},
 		{Title: "Flags", Rows: []argparse.Row{
 			{Label: "--flow FILE", Text: "the steps: a Maestro flow (.yaml), or a script with d in it (.ts, .js)"},
+			{Label: "-e, --env NAME=VALUE", Text: "a ${NAME} of the flow (repeatable). Not for a secret: the answer keeps the steps"},
 			{Label: "--meant NAME", Text: "what you meant to change, as it is on the screen: a label or an id (repeatable). Its change is not a surprise"},
 			{Label: "--dark", Text: "look once more in dark mode"},
 			{Label: "--large-text", Text: "look once more with large text"},
+			{Label: "--slow-network", Text: "look once more on a slow connection (3G), where what waits for the server shows"},
 			{Label: "--no-motion", Text: "leave out the plays frame by frame, and the second ones when nothing differs: quicker, and nothing about how the screens move"},
 			{Label: "--times N", Text: "play each side N times to time the taps (default: only when one seems slower)"},
 			{Label: "--name TEXT", Text: "what to call it (default: the flow's name)"},

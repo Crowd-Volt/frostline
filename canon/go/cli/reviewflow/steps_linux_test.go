@@ -38,6 +38,8 @@ env:
 - scrollUntilVisible:
     element: "Salt"
 - waitForAnimationToEnd
+- startRecording: paying
+- stopRecording
 - takeScreenshot: end
 - stopApp
 - openLink: shop://cart
@@ -45,11 +47,11 @@ env:
     text: "Later"
     optional: true
 - launchApp
-`))
+`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if steps.Name != "Buy bread" || !steps.Flow || steps.Typed || steps.Count != 15 {
+	if steps.Name != "Buy bread" || !steps.Flow || steps.Typed || steps.Count != 17 {
 		t.Errorf("%+v", steps)
 	}
 	for _, want := range []string{`__see({ text: "Shop" }, true, 10000);`, `__press({ text: "Bread, .*" }, {});`, `__press({ id: "pay", index: 1 }, {});`, `"ana@example.com"`,
@@ -70,7 +72,7 @@ func TestWhatAFlowsHeaderPutsAroundIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "start.yaml"), []byte(shared), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	steps, _, err := ReadSteps(path)
+	steps, _, err := ReadSteps(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +87,41 @@ func TestWhatAFlowsHeaderPutsAroundIt(t *testing.T) {
 	}
 }
 
+// A shared sign-in is often a retry around a link: the review plays it, with the same number of further tries as Maestro.
+func TestARetryIsPlayedAgain(t *testing.T) {
+	path := file(t, "in.yaml", "- retry:\n    maxRetries: 9\n    commands:\n      - openLink: shop://in\n      - assertVisible: Shop\n- retry:\n    file: link.yaml\n    env:\n      TO: cart\n- tapOn: Pay\n")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "link.yaml"), []byte("- openLink: shop://${TO}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	steps, _, err := ReadSteps(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := 0
+	for _, want := range []string{"__retry(3, () => {", `d.device.openUrl("shop://in")`, `__see({ text: "Shop" }`, "});", "__retry(1, () => {", `"shop://cart"`, "});", `__press({ text: "Pay" }`} {
+		next := strings.Index(steps.Body[at:], want)
+		if next < 0 {
+			t.Fatalf("%s is not there, or not in its place, in\n%s", want, steps.Body)
+		}
+		at += next + len(want)
+	}
+}
+
+// A value that the caller gives stands in the flow, in the files it runs and in the values that are handed on to them.
+func TestAFlowFindsTheGivenValues(t *testing.T) {
+	path := file(t, "in.yaml", "appId: a\nenv:\n  WHO: ana\n---\n- runFlow:\n    file: link.yaml\n    env:\n      LINK: shop://in?who=${WHO}&key=${KEY}\n")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "link.yaml"), []byte("- openLink: ${LINK}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	steps, _, err := ReadSteps(path, map[string]string{"KEY": "k1", "WHO": "bo"})
+	if err != nil || !strings.Contains(steps.Body, `shop://in?who=bo`) || !strings.Contains(steps.Body, "key=k1") {
+		t.Errorf("%v in\n%v", err, steps)
+	}
+	if _, _, err = ReadSteps(path, nil); err == nil || !strings.Contains(err.Error(), "${KEY}") {
+		t.Errorf("a name without a value went into the steps: %v", err)
+	}
+}
+
 // What a review does not play is refused by name before a phone starts.
 func TestAFlowThatIsNotPlayed(t *testing.T) {
 	for text, want := range map[string]string{
@@ -92,19 +129,20 @@ func TestAFlowThatIsNotPlayed(t *testing.T) {
 		"- tapOn:\n    below: \"Pay\"\n":                 "does not know below",
 		"- inputText: ${SECRET}\n":                       "${SECRET}",
 		"- stopApp\n- tapOn: \"Pay\"\n":                  "after stopApp",
+		"- retry:\n    maxRetries: 2\n":                  "retry: a review takes commands or a file",
 		"- pressKey: Power\n":                            "pressKey",
 		"appId: a\nonFlowStart: back\n---\n- tapOn: a\n": "not a list",
 		"tapOn: Pay\n":                                   "not a list",
 		"":                                               "empty",
 		"- runFlow: ../../missing.yaml\n":                "missing.yaml",
 	} {
-		_, _, err := ReadSteps(file(t, "f.yaml", text))
+		_, _, err := ReadSteps(file(t, "f.yaml", text), nil)
 		var wrong *usageError
 		if !errors.As(err, &wrong) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", text, err, want)
 		}
 	}
-	if _, _, err := ReadSteps(file(t, "f.txt", "x")); err == nil {
+	if _, _, err := ReadSteps(file(t, "f.txt", "x"), nil); err == nil {
 		t.Error("any file is a flow")
 	}
 }
@@ -117,12 +155,12 @@ func TestAScriptIsOneFunctionOfD(t *testing.T) {
 		"function buy(d) { d.tap(\"Pay\"); }":  "function buy(d) { d.tap(\"Pay\"); }",
 		"(d.tap(\"Pay\"), d.wait(\"Thanks\"))": "async (d: FrostlineDevice) => {\n(d.tap(\"Pay\"), d.wait(\"Thanks\"))\n}",
 	} {
-		steps, _, err := ReadSteps(file(t, "buy.ts", source))
+		steps, _, err := ReadSteps(file(t, "buy.ts", source), nil)
 		if err != nil || steps.Body != want || !steps.Typed {
 			t.Errorf("%q: %+v %v", source, steps, err)
 		}
 	}
-	if steps, _, err := ReadSteps(file(t, "buy.js", "d.tap(\"Pay\");")); err != nil || steps.Typed || !strings.HasPrefix(steps.Body, "async (d) =>") {
+	if steps, _, err := ReadSteps(file(t, "buy.js", "d.tap(\"Pay\");"), nil); err != nil || steps.Typed || !strings.HasPrefix(steps.Body, "async (d) =>") {
 		t.Errorf("%+v %v", steps, err)
 	}
 }

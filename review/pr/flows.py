@@ -14,7 +14,7 @@ PLACES = ('.maestro', 'maestro', 'e2e/maestro', 'e2e/flows', 'e2e', 'flows', 'te
 FILES_MOST = 200
 STEPS_MOST = 14      # of one flow made from a map: a flow that breaks takes what is behind it with it
 HEADER = re.compile(r'^(appId|name):\s*(.+?)\s*$', re.M)
-USES = re.compile(r'(?:runFlow|file):\s*["\']?([^\s"\'#{][^"\'#\n]*\.ya?ml)', re.M)
+USES = re.compile(r'(?:runFlow|file):[ \t]*["\']?([^\s"\'#{][^"\'#\n]*\.ya?ml)', re.M)
 
 
 @dataclass
@@ -144,8 +144,8 @@ def words_of(title: str, body: str, patch: str, root: Path | None = None) -> dic
     return out
 
 
-def first(flows: list[Flow], said: dict[str, float]) -> list[Flow]:
-    """The flows that have most in common with the change come first: when the time is short, they are the ones that are played. A word that every
+def first(flows: list[Flow], said: dict[str, float], patch: str = '') -> list[Flow]:
+    """The flows that the change itself touches come first, then those that have most in common with it: when the time is short, they are the ones that are played. A word that every
     flow has says nothing. The others keep their order, and what is not played is named on the page."""
     def words(f: Flow) -> set[str]:
         try:
@@ -155,7 +155,8 @@ def first(flows: list[Flow], said: dict[str, float]) -> list[Flow]:
         return set(_split(text))
     has = {id(f): words(f) for f in flows}
     rare = {w: math.log(len(flows) / n) if (n := sum(w in x for x in has.values())) else 0 for w in said}
-    return sorted(flows, key=lambda f: -round(sum(said[w] * rare[w] for w in said if w in has[id(f)]), 6))
+    touched = set(changed(patch, flows))
+    return sorted(flows, key=lambda f: (f.shown not in touched, -round(sum(said[w] * rare[w] for w in said if w in has[id(f)]), 6)))
 
 
 COLOURS = re.compile(r'dark|light|colou?r|theme|palette|tint|#[0-9a-f]{3,8}\b|rgba?\(', re.I)

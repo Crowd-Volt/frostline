@@ -42,7 +42,7 @@ type Played struct {
 	Kept     int       `json:"kept"`     // how many recordings it has; none when the app ended before its first screen
 }
 
-// Round is one way to look at both versions: as the app comes, in the dark, with large text.
+// Round is one way to look at both versions: as the app comes, in the dark, with large text, on a slow connection.
 type Round struct {
 	Name   string    `json:"name"`
 	Before []*Played `json:"before"`
@@ -1003,7 +1003,7 @@ func (a *Answer) skipped(names map[string]string) {
 
 // Finish lists what this review did not look at, in words a person reads.
 func (a *Answer) Finish() {
-	a.skipped(map[string]string{Dark: "Dark mode", LargeText: "Large text"})
+	a.skipped(map[string]string{Dark: "Dark mode", LargeText: "Large text", Slow: "A slow connection"})
 	switch {
 	case !a.looked:
 		a.NotLooked = append(a.NotLooked, "How the screens move")
@@ -1022,4 +1022,5 @@ func (a *Answer) Finish() {
 const (
 	Dark      = "dark"
 	LargeText = "large text"
+	Slow      = "a slow connection"
 )

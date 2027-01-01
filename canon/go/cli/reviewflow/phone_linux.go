@@ -253,7 +253,7 @@ func (p *phone) open(ctx context.Context, app, round string) error {
 	return p.set(ctx, round)
 }
 
-// set turns the phone's look: dark, or large text.
+// set turns the phone's look, dark or large text, and its connection.
 func (p *phone) set(ctx context.Context, round string) error {
 	if round == p.look {
 		return nil
@@ -263,6 +263,11 @@ func (p *phone) set(ctx context.Context, round string) error {
 	}
 	if err := p.say(ctx, "Turning the text size", nil, "device", "accessibility", "--text-size", map[bool]string{true: "accessibility-large", false: "large"}[round == review.LargeText]); err != nil {
 		return err
+	}
+	if slow := round == review.Slow; slow || p.look == review.Slow {
+		if err := p.say(ctx, "Turning the connection", nil, "device", "conditions", map[bool]string{true: "3G", false: "off"}[slow]); err != nil {
+			return err
+		}
 	}
 	p.look = round
 	return nil
