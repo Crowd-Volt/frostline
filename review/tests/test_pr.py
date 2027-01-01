@@ -437,13 +437,16 @@ class Flows(Folder):
         at = self.root / 'app/.maestro'
         (at / 'parts').mkdir(parents=True)
         (at / 'config.yaml').write_text('flows:\n  - "*"\n')
-        (at / 'cart.yaml').write_text(FLOW % ('"The cart"', '- runFlow: parts/login.yaml\n- tapOn: Checkout'))
+        (at / 'cart.yaml').write_text(FLOW % ('"The cart"', '- runFlow: parts/login.yaml\n- runFlow:\n    file: parts/link.yaml\n    env:\n      TO: cart\n- tapOn: Checkout'))
+        (at / 'parts/link.yaml').write_text(FLOW % ('Open a link', '- openLink: shop://${TO}'))
         (at / 'parts/login.yaml').write_text(FLOW % ('Log in', '- tapOn: Sign in'))
         (at / 'settings.yaml').write_text(FLOW % ('Settings', '- tapOn: Settings'))
         found = flows.find(self.root / 'app', [])
         self.assertEqual([(f.name, f.shown) for f in found], [('The cart', '.maestro/cart.yaml'), ('Settings', '.maestro/settings.yaml')])
         self.assertEqual(flows.first(found, flows.words_of('x', '', '+++ b/src/SettingsScreen.tsx\n'))[0].name, 'Settings')
         self.assertEqual(flows.first(found, {})[0].name, 'The cart')
+        last = flows.first(found, {})[-1]   # the change touches this flow's own file, wherever the project stands in the repository
+        self.assertEqual(flows.first(found, {}, '+++ b/apps/mobile/%s\n' % last.shown)[0].name, last.name)
         with self.assertRaises(ValueError):
             flows.find(self.root / 'app', ['../../etc'])
 

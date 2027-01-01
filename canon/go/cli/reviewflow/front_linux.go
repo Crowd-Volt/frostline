@@ -71,12 +71,15 @@ func parse(words []string, cwd string) (*Request, *options, error) {
 	flags := flag.NewFlagSet("review", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var flow, wait string
-	var meant list
-	var dark, large bool
+	var meant, given list
+	var dark, large, slow bool
 	flags.StringVar(&flow, "flow", "", "")
 	flags.Var(&meant, "meant", "")
+	flags.Var(&given, "env", "")
+	flags.Var(&given, "e", "")
 	flags.BoolVar(&dark, "dark", false, "")
 	flags.BoolVar(&large, "large-text", false, "")
+	flags.BoolVar(&slow, "slow-network", false, "")
 	flags.IntVar(&r.Times, "times", 0, "")
 	flags.BoolVar(&r.Still, "no-motion", false, "")
 	flags.StringVar(&r.Name, "name", "", "")
@@ -106,6 +109,9 @@ func parse(words []string, cwd string) (*Request, *options, error) {
 	if large {
 		r.Rounds = append(r.Rounds, review.LargeText)
 	}
+	if slow {
+		r.Rounds = append(r.Rounds, review.Slow)
+	}
 	if wait != "" {
 		s, err := strconv.ParseFloat(wait, 64)
 		if err != nil || s < 1 || s > jobLimit.Seconds() {
@@ -113,7 +119,15 @@ func parse(words []string, cwd string) (*Request, *options, error) {
 		}
 		o.wait = time.Duration(s * float64(time.Second))
 	}
-	steps, data, err := ReadSteps(at(cwd, flow))
+	env := map[string]string{}
+	for _, v := range given {
+		key, value, ok := strings.Cut(v, "=")
+		if !ok || key == "" {
+			return nil, nil, usage("--env takes NAME=VALUE")
+		}
+		env[key] = value
+	}
+	steps, data, err := ReadSteps(at(cwd, flow), env)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -3,6 +3,7 @@ package reviewflow
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,8 +43,8 @@ type Steps struct {
 }
 
 // ReadSteps reads the steps from a file: a Maestro flow (.yaml, .yml), or a script (.ts, .js) with d in it, a function of d or plain
-// statements.
-func ReadSteps(path string) (*Steps, []byte, error) {
+// statements. A flow finds the values of ENV under their names, before those of its own header.
+func ReadSteps(path string, env map[string]string) (*Steps, []byte, error) {
 	data, err := readBounded(path)
 	if err != nil {
 		return nil, nil, err
@@ -51,7 +52,7 @@ func ReadSteps(path string) (*Steps, []byte, error) {
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	switch ext := strings.ToLower(filepath.Ext(path)); ext {
 	case ".yaml", ".yml":
-		steps, err := flowSteps(string(data), filepath.Dir(path))
+		steps, err := flowSteps(string(data), filepath.Dir(path), env)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -108,12 +109,13 @@ type flowReader struct {
 	gone  bool // stopApp: the next command starts the app
 }
 
-func flowSteps(text, dir string) (*Steps, error) {
+func flowSteps(text, dir string, env map[string]string) (*Steps, error) {
 	documents, err := runpolicy.ReadFlow(text)
 	if err != nil {
 		return nil, usage("%v", err)
 	}
 	r := &flowReader{dir: dir, env: map[string]string{}}
+	maps.Copy(r.env, env)
 	f, err := r.head(documents)
 	if err != nil {
 		return nil, err
@@ -156,9 +158,14 @@ func (r *flowReader) head(documents []*runpolicy.FlowNode) (*flowFile, error) {
 		head := documents[0]
 		if env := head.Get("env"); env != nil {
 			for i, key := range env.Keys {
-				if _, given := r.env[key]; !given {
-					r.env[key] = env.Values[i].Text
+				if _, given := r.env[key]; given {
+					continue
 				}
+				value, err := r.filled(env.Values[i].Text)
+				if err != nil {
+					return nil, err
+				}
+				r.env[key] = value
 			}
 		}
 		if n := head.Get("name"); n != nil {
@@ -213,19 +220,25 @@ func (r *flowReader) text(n *runpolicy.FlowNode) (string, error) {
 	if n == nil || n.List || n.Map {
 		return "", usage("a command of the flow has a list where a text belongs")
 	}
+	said, err := r.filled(n.Text)
+	return copied.ReplaceAllString(quoted(said), `" + __copied + "`), err
+}
+
+// filled is a text with the values of the names in it.
+func (r *flowReader) filled(text string) (string, error) {
 	var problem error
-	said := variable.ReplaceAllStringFunc(n.Text, func(found string) string {
+	said := variable.ReplaceAllStringFunc(text, func(found string) string {
 		key := strings.TrimSpace(found[2 : len(found)-1])
 		if key == "maestro.copiedText" {
 			return found
 		}
 		value, given := r.env[key]
 		if !given {
-			problem = usage("the flow uses %s, and a review knows only the names under env: in the flow", found)
+			problem = usage("the flow uses %s, and a review knows only the names under env: in the flow and those of --env", found)
 		}
 		return value
 	})
-	return copied.ReplaceAllString(quoted(said), `" + __copied + "`), problem
+	return said, problem
 }
 
 // copied is what copyTextFrom read last: known only while the flow plays.
@@ -327,7 +340,7 @@ func (r *flowReader) command(name string, arg *runpolicy.FlowNode, depth int) er
 		return nil
 	case "inputText", "openLink", "pressKey", "eraseText":
 		return r.typed(name, arg)
-	case "back", "hideKeyboard", "scroll", "waitForAnimationToEnd", "takeScreenshot":
+	case "back", "hideKeyboard", "scroll", "waitForAnimationToEnd", "takeScreenshot", "startRecording", "stopRecording":
 		return r.plain(name, arg)
 	case "swipe":
 		return r.swipe(arg)
@@ -348,6 +361,8 @@ func (r *flowReader) command(name string, arg *runpolicy.FlowNode, depth int) er
 		return r.runFlow(arg, depth)
 	case "repeat":
 		return r.repeat(arg, depth)
+	case "retry":
+		return r.retry(arg, depth)
 	}
 	return &usageError{message: "a review does not play " + name + ". It plays " + strings.Join(commands(), ", "),
 		next: nextstep.Words("leave " + name + " out of the flow, or give the steps as a script with d in it (--flow FILE.ts)")}
@@ -355,7 +370,7 @@ func (r *flowReader) command(name string, arg *runpolicy.FlowNode, depth int) er
 
 func commands() []string {
 	return []string{"launchApp", "tapOn", "doubleTapOn", "longPressOn", "assertVisible", "assertNotVisible", "extendedWaitUntil", "inputText", "eraseText",
-		"pressKey", "back", "hideKeyboard", "swipe", "scroll", "scrollUntilVisible", "openLink", "waitForAnimationToEnd", "takeScreenshot", "copyTextFrom", "runFlow", "repeat", "stopApp"}
+		"pressKey", "back", "hideKeyboard", "swipe", "scroll", "scrollUntilVisible", "openLink", "waitForAnimationToEnd", "takeScreenshot", "startRecording", "stopRecording", "copyTextFrom", "runFlow", "repeat", "retry", "stopApp"}
 }
 
 func (r *flowReader) wait(arg *runpolicy.FlowNode) error {
@@ -434,7 +449,7 @@ func (r *flowReader) plain(name string, arg *runpolicy.FlowNode) error {
 		limit, err := millis(arg.Get("timeout"), "15000")
 		r.add("__rest(%s);", limit)
 		return err
-	default: // takeScreenshot: every screen is kept anyway
+	default: // takeScreenshot and the recordings: every screen and every movement is kept anyway
 		return nil
 	}
 	r.begun = true
@@ -470,14 +485,17 @@ func (r *flowReader) runFlow(arg *runpolicy.FlowNode, depth int) error {
 	}
 	keep := r.env
 	defer func() { r.env = keep }()
-	r.env = map[string]string{}
-	for k, v := range keep {
-		r.env[k] = v
-	}
+	r.env = maps.Clone(keep)
 	if env := arg.Get("env"); env != nil {
+		inner := maps.Clone(keep)
 		for i, key := range env.Keys {
-			r.env[key] = env.Values[i].Text
+			value, err := r.filled(env.Values[i].Text)
+			if err != nil {
+				return err
+			}
+			inner[key] = value
 		}
+		r.env = inner
 	}
 	closing := ""
 	if when := arg.Get("when"); when != nil {
@@ -547,5 +565,25 @@ func (r *flowReader) repeat(arg *runpolicy.FlowNode, depth int) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// retry plays its commands, or a file's, again when one of them fails: once more unless maxRetries says otherwise, at most three times, as Maestro does.
+func (r *flowReader) retry(arg *runpolicy.FlowNode, depth int) error {
+	if arg == nil || !arg.Map || (arg.Get("commands") == nil) == (arg.Get("file") == nil) {
+		return usage("retry: a review takes commands or a file")
+	}
+	more := 1
+	if n := arg.Get("maxRetries"); n != nil {
+		var err error
+		if more, err = strconv.Atoi(n.Text); err != nil || more < 0 {
+			return usage("retry: maxRetries is a whole number")
+		}
+	}
+	r.add("__retry(%d, () => {", min(more, 3))
+	if err := r.runFlow(arg, depth); err != nil {
+		return err
+	}
+	r.add("});")
 	return nil
 }

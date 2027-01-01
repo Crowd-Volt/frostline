@@ -33,7 +33,7 @@ type Request struct {
 	File   string   `json:"file"` // the flow's name, for a person
 	SHA256 string   `json:"sha256"`
 	Meant  []string `json:"meant"`
-	Rounds []string `json:"rounds"` // further ones: dark, large text
+	Rounds []string `json:"rounds"` // further ones: dark, large text, a slow connection
 	// Builds are the sums over the files of Before and After when it was asked for. A name and a path stay the same when the app is built again.
 	Builds [2]string `json:"builds"`
 	Steps  Steps     `json:"steps"`
@@ -83,8 +83,8 @@ func (r *Request) check() error {
 		}
 	}
 	for _, round := range r.Rounds {
-		if round != review.Dark && round != review.LargeText {
-			return usage("a review can be played once more in dark and in large text, not in %q", round)
+		if round != review.Dark && round != review.LargeText && round != review.Slow {
+			return usage("a review can be played once more in dark, in large text and on a slow connection, not in %q", round)
 		}
 	}
 	return nil

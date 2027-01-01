@@ -68,3 +68,13 @@ const __cold = (url) => __input(url, () => __take(() => {
 }));
 const __rest = (ms) => { __later.see.push(() => { try { __phone.wait({ still: true, ms: 300, timeout: Math.max(1, ms / 1000) }); } catch (e) { if (e.code !== "timeout") throw e; } }); };
 const __try = (act) => { try { __flush(); act(); __flush(); } catch (e) { __later.act = null; __later.see = []; if (e.code === "run-stopped" || e === __enough) throw e; } };
+// Maestro's retry: the commands from the start again, up to so many times, when one of them fails.
+const __retry = (more, act) => {
+  __flush();
+  for (;; more--) {
+    try { act(); __flush(); return; } catch (e) {
+      __later.act = null; __later.see = [];
+      if (more < 1 || e.code === "run-stopped" || e === __enough) throw e;
+    }
+  }
+};

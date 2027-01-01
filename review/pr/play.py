@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays a project's flows on the old and on the new app and writes the evidence that say.py reads.
 
-  play.py --before OLD.app --after NEW.app --out EVIDENCE [--project DIR] [--flows PATH]... [--minutes 10] [--at-once N] [--rounds dark,large-text]
+  play.py --before OLD.app --after NEW.app --out EVIDENCE [--project DIR] [--flows PATH]... [--minutes 10] [--at-once N] [--rounds dark,large-text,slow-network]
           [--pull PULL.json] [--patch F] [--new-project DIR] [--from KEY=VALUE]... [--timings FILE] [--recordings DIR]
 
 The flows are Maestro files of the project (the base commit's, so that a pull request cannot choose how it is looked at). Without any, the
@@ -214,8 +214,10 @@ class Player:
     def play(self, names: list[str], flow: F.Flow, out: Path, motion: bool, rounds: list[str]) -> str | None:
         """one flow on both apps: None when there is an answer, or why there is none. MOTION looks at how the screens move too, which takes most of the time"""
         words = ['review', *names, '--flow', str(flow.path), '--json', '--out', str(out)]
+        for given in self.a.env:
+            words += ['--env', given]
         for r in rounds:
-            words.append({'dark': '--dark', 'large-text': '--large-text'}[r])
+            words.append({'dark': '--dark', 'large-text': '--large-text', 'slow-network': '--slow-network'}[r])
         if not motion:
             words.append('--no-motion')
         why = ''
@@ -347,7 +349,7 @@ def play_all(a: argparse.Namespace, work: Path) -> tuple[dict, dict]:
         pull = answer.read_json(a.pull) if a.pull else {}
         if a.new_project and not patch:
             patch = F.patch(a.project.resolve(), a.new_project.resolve())
-        found = F.first(found, F.words_of(str(pull.get('title') or ''), str(pull.get('body') or ''), patch, a.project.resolve()))
+        found = F.first(found, F.words_of(str(pull.get('title') or ''), str(pull.get('body') or ''), patch, a.project.resolve()), patch)
         if new := F.changed(patch, found):
             p.not_looked.append('the pull request’s own changes to %s: the old steps were played' % ', '.join(new[:3]) + (' and %d more' % (len(new) - 3) if len(new) > 3 else ''))
     else:
@@ -391,9 +393,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--project', type=Path, help='the old checkout, where the flow files are')
     ap.add_argument('--new-project', type=Path, help='the new checkout: only to see what the change touches, when there is no --patch')
     ap.add_argument('--flows', action='append', default=[], help='a flow file or a folder of them, inside --project')
+    ap.add_argument('--env', action='append', default=[], metavar='NAME=VALUE', help='a ${NAME} of the flows; not for a secret, the evidence keeps the steps')
     ap.add_argument('--minutes', type=float, default=10, help='for all flows together')
     ap.add_argument('--at-once', type=int, default=0, help='flows beside each other; 0 takes what fits this machine')
-    ap.add_argument('--rounds', default='auto', help='further looks at every flow: dark,large-text. auto: at the nearest flow, when the change touches colours or sizes')
+    ap.add_argument('--rounds', default='auto', help='further looks at every flow: dark,large-text,slow-network. auto: at the nearest flow, when the change touches colours or sizes')
     ap.add_argument('--pull', type=Path, help='{"title", "body"} as GitHub gives them: flows that share words with the change come first')
     ap.add_argument('--patch', type=Path, help='the change as a patch')
     ap.add_argument('--from', dest='fact', action='append', default=[], metavar='KEY=VALUE', help='what the page says of the two apps: %s' % ', '.join(FACTS))
@@ -406,8 +409,8 @@ def main(argv: list[str] | None = None) -> int:
         app = getattr(a, side)
         if not (app.suffix == '.app' and app.is_dir() or app.suffix == '.tar' and app.is_file()):
             ap.error('--%s must be a simulator .app folder, or a .tar of one: %s' % (side, app))
-    if a.rounds != 'auto' and not set(filter(None, a.rounds.split(','))) <= {'dark', 'large-text'}:
-        ap.error('--rounds takes auto, or dark and large-text')
+    if a.rounds != 'auto' and not set(filter(None, a.rounds.split(','))) <= {'dark', 'large-text', 'slow-network'}:
+        ap.error('--rounds takes auto, or dark, large-text and slow-network')
     if bad := [x for x in a.fact if '=' not in x or x.split('=', 1)[0] not in FACTS]:
         ap.error('--from %s: the names are %s' % (bad[0], ', '.join(FACTS)))
     if a.out.exists() and any(a.out.iterdir()):
