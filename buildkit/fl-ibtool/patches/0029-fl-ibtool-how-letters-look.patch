@@ -1,0 +1,98 @@
+SweetPad: how letters look. The colour of a text view stands in the rich copy of its text too: without it the text is black, also on a dark screen. Rich text names the weights of the system's font, and each has its own face; they were all the regular one. A button with a configuration comes back to a font of 16 points when a size class has given it another one.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+index fc37251..abbcbc2 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+@@ -103,8 +103,38 @@ fn face(element: Option<&Element>) -> Result<Face<'_>, String> {
+     };
+     if element.name == "font" {
+         // The system's fonts have names with a dot, one for each version of
+-        // iOS. Interface Builder doesn't find them and takes the system font.
+-        face.name = face.name.filter(|name| !name.starts_with('.'));
++        // iOS. Interface Builder knows the weights of one of them, and some
++        // that no phone has; of the others it finds none and takes the system
++        // font. The italic ones stand there upright.
++        if let Some(name) = face.name.filter(|name| name.starts_with('.')) {
++            face.name = None;
++            match name {
++                ".AppleSystemUIFontUltraLight" => face.weight = Some("ultraLight"),
++                ".AppleSystemUIFontThin" => face.weight = Some("thin"),
++                ".AppleSystemUIFontLight" => face.weight = Some("light"),
++                ".AppleSystemUIFontMedium" => face.weight = Some("medium"),
++                ".AppleSystemUIFontDemi" | ".AppleSystemUIFontDemiItalic" => {
++                    face.weight = Some("semibold");
++                }
++                ".AppleSystemUIFontBold"
++                | ".AppleSystemUIFontEmphasized"
++                | ".AppleSystemUIFontBoldItalic" => face.weight = Some("bold"),
++                ".AppleSystemUIFontHeavy" => face.weight = Some("heavy"),
++                ".AppleSystemUIFontBlack" => face.weight = Some("black"),
++                ".AppleSystemUIFontMonospaced" => {
++                    (face.name, face.missing) =
++                        (Some(".AppleSystemUIFontMonospaced-Regular"), true);
++                }
++                ".AppleSystemUIFontMonospaced-Bold" | ".AppleSystemUIFontCompact-Regular" => {
++                    (face.name, face.missing) = (Some(name), true);
++                }
++                ".LucidaGrandeUI" => (face.name, face.missing) = (Some("LucidaGrande"), true),
++                ".LucidaGrandeUI-Bold" => {
++                    (face.name, face.missing) = (Some("LucidaGrande-Bold"), true);
++                }
++                _ => {}
++            }
++        }
+         match meta(element)?.map(|(_, meta)| meta) {
+             None => {}
+             Some(Meta::System(weight)) => {
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index 8685f6a..74efda1 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -376,8 +376,10 @@ impl Encoder<'_> {
+             }
+             return Ok(Some(styled.alignment));
+         }
+-        if let Some(color) = keyed(element, "color", "textColor") {
+-            let color = self.color(color)?;
++        let color = keyed(element, "color", "textColor")
++            .map(|color| self.color(color))
++            .transpose()?;
++        if let Some(color) = color {
+             self.graph.set(object, "UITextColor", color);
+         }
+         if yes(element, "usesAttributedText") {
+@@ -419,10 +421,12 @@ impl Encoder<'_> {
+         }
+         let font_key = self.graph.string("NSFont");
+         let paragraph_key = self.graph.string("NSParagraphStyle");
+-        let attributes = self.graph.dictionary(
+-            "NSDictionary",
+-            &[(font_key, font), (paragraph_key, paragraph)],
+-        );
++        let mut attributes = vec![(font_key, font), (paragraph_key, paragraph)];
++        // Without it the rich copy is black, also on a dark screen.
++        if let Some(color) = color {
++            attributes.insert(0, (self.graph.string("NSColor"), color));
++        }
++        let attributes = self.graph.dictionary("NSDictionary", &attributes);
+         let styled = self.graph.object("NSAttributedString");
+         let plain = if short {
+             string
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+index 3b54225..8f5c8d3 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+@@ -266,7 +266,11 @@ impl Encoder<'_> {
+                         continue;
+                     }
+                 };
+-                let base = self.graph.value(object, base_key).unwrap_or(Value::Nil);
++                let mut base = self.graph.value(object, base_key).unwrap_or(Value::Nil);
++                // Frostline: a button with a configuration holds no font of its own.
++                if path == "font" && element.name == "button" && matches!(base, Value::Nil) {
++                    base = Value::Object(self.font_with_default(None, 16.0)?);
++                }
+                 attributes
+                     .entry(path)
+                     .or_insert_with(|| (base, Vec::new()))
