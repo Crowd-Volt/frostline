@@ -47,6 +47,8 @@ class Bkit(support.Case):
         self.assertNotIn('-DONLY_HERE', words)                                      # it would reach macros and plugins, which run here
         toolset = json.loads(Path(words[words.index('--toolset') + 1]).read_text())
         self.assertLessEqual({'-DONLY_HERE', '-fno-define-target-os-macros'}, set(toolset['swiftCompiler']['extraCLIOptions']))
+        for language, words in (('swiftCompiler', {'-Xcc', '-fclang-abi-compat=4.0'}), ('cCompiler', {'-fcommon'}), ('cxxCompiler', {'-fclang-abi-compat=4.0'})):
+            self.assertLessEqual(words, set(toolset[language]['extraCLIOptions']), "not called as Apple's clang does it")
         env = json.loads(seen.read_text())
         self.assertEqual(env['SWIFT_EXEC_MANIFEST'], str(self.at / 'swb/manifest-swiftc'))
         self.assertEqual(env['SPM_CUDA'], '0')                                      # as in swb/packages.py

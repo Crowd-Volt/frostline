@@ -15,10 +15,13 @@ CACHE=$(python3 -I "$KIT/swb/cache_identity.py" "$KIT" "$SDK")
 MODULE_CACHE=${BKIT_MODULE_CACHE:-$CACHE/ModuleCache}
 export PATH=$KIT/darwin-tools:$SWIFT_BIN:$PATH       # libtool, lipo, install_name_tool and dsymutil, which SwiftPM calls by name
 
+# What Apple's clang does by itself; swb/bin/fl-clang says what each is and has them for C and C++.
+LIKE_APPLE=(-fclang-abi-compat=4.0 -fno-strict-return -fno-assume-unique-vtables -fno-sized-deallocation -fcommon)
 # -Isystem: one of Swift 6.4's own headers has pointers without nullability, which would fail every module built with -warnings-as-errors.
 # -fno-define-target-os-macros: see swb/build.py. Every compile that shares the module cache needs it: the cache does not tell the two apart, and the first decides.
 SWIFT_COMPILE_FLAGS=(-target "$TARGET" -sdk "$SDK" -resource-dir "$DARWIN_RES" -Isystem "$DARWIN_RES/shims"
   -module-cache-path "$MODULE_CACHE" -Xfrontend -enable-cross-import-overlays -Xcc -fno-define-target-os-macros -runtime-compatibility-version none)
+for one in "${LIKE_APPLE[@]}"; do SWIFT_COMPILE_FLAGS+=(-Xcc "$one"); done
 # SwiftUI links UIUtilities by itself, which lies in the SDK's SubFrameworks folder.
 LINK_ARGS=(-Xlinker -fixup_chains -Xlinker -F"$SDK/System/Library/SubFrameworks" -Xlinker "$IOSSIM_RT")
 SWIFT_LINK_FLAGS=(-use-ld=lld -Xclang-linker --ld-path="$KIT/swb/bin/ld64" "${LINK_ARGS[@]}")

@@ -1,7 +1,11 @@
 """swb/bin/fl-clang, what the open clang has to be told; swb/script-bin/clang, the compiler for a project's own scripts, and swiftc beside it; swb/bin/xcrun."""
+import os
 import unittest
+from pathlib import Path
 
 import support
+
+KIT = Path(os.environ.get('BKIT_PREFIX') or '/nowhere')
 
 SIMULATOR = ['-target', 'arm64-apple-ios17.0-simulator']
 
@@ -39,6 +43,20 @@ class Told(support.Case):
     def test_the_check_of_a_module_keeps_its_modules(self):
         self.assertIn('-fmodules', self.front.told([*SIMULATOR, '-fmodules', '-Wsystem-headers-in-module=Kit', '-x', 'objective-c++', '-c', 'a.h']))
 
+    def test_what_apples_clang_does_by_itself(self):
+        """for an Apple platform alone, and in front of the project's own words, which count"""
+        ours = list(self.front.LIKE_APPLE)
+        for source in ('a.c', 'a.cpp', 'a.m', 'a.mm'):
+            self.assertEqual(self.front.told([*SIMULATOR, '-fno-common', '-c', source])[:len(ours) + 3], [*ours, *SIMULATOR, '-fno-common'])
+        self.assertFalse({*ours} & {*self.front.told(['-target', 'aarch64-unknown-linux-gnu', '-c', 'a.cpp'])})
+
+    def test_the_clang_inside_of_the_swift_compiler_does_the_same(self):
+        wanted = [word for one in self.front.LIKE_APPLE for word in ('-Xcc', one)]
+        build, modules = support.load('swb/build.py'), support.load('toolchain/lib/cxx-modules.py')
+        self.assertEqual(build.LIKE_APPLE.split(), wanted)
+        self.assertEqual(modules.LIKE_APPLE, self.front.LIKE_APPLE)
+        self.assertIn('LIKE_APPLE=(%s)' % ' '.join(self.front.LIKE_APPLE), (support.ROOT / 'toolchain/lib/flags.sh').read_text())
+
     def test_documentation_warnings_are_off_in_objective_c(self):
         for word in ('-Wdocumentation', '-Weverything', '-Werror=documentation'):
             self.assertIn('-Wno-documentation', self.front.told([word, '-c', 'a.m']))
@@ -59,6 +77,36 @@ class Told(support.Case):
         self.assertEqual(told[told.index('--'):], ['--', 'a.cpp'])
 
 
+@unittest.skipUnless((KIT / 'swift/usr/bin/clang++').is_file(), 'BKIT_PREFIX names no kit')
+class LikeApple(support.Case):
+    """What the kit's own clang makes of a source. The expected names and calls are those of a library that Xcode's clang compiled."""
+    def made(self, name, text, *words):
+        out = self.dir / (name + '.ll')
+        self.run_tool(KIT / 'swb/bin' / ('fl-clang++' if name.endswith('.cpp') else 'fl-clang'), *SIMULATOR, '-isysroot', '/', '-w', '-O1', '-S', '-emit-llvm', *words, self.file(name, text), '-o', out)
+        return out.read_text()
+
+    def test_names_and_arguments(self):
+        made = self.made('a.cpp', """struct Part { const char *start; long length; Part(Part &) = default; Part(const Part &) = default; };
+int letters(Part part); Part title();
+template <class T> concept Number = requires(T number) { number + number; };
+template <Number T> T twice(T number); extern template int twice(int number);
+int all() { return letters(title()) + twice(2); }""", '-std=c++20')
+        self.assertIn('@_Z5twiceIiET_S0_(', made)
+        self.assertRegex(made, r'declare void @_Z5titlev\(ptr [^)]*sret')
+        self.assertRegex(made, r'declare .*@_Z7letters4Part\(ptr ')
+
+    def test_a_function_without_its_return_and_a_cast_and_delete(self):
+        self.assertNotIn('unreachable', self.made('b.cpp', 'int find(int x) { x++; }'))
+        made = self.made('c.cpp', """struct Base { virtual ~Base(); }; struct Last final : Base { virtual void own(); };
+Last *cast(Base *base) { return dynamic_cast<Last *>(base); } void remove(int *number) { delete number; }""")
+        self.assertIn('@__dynamic_cast', made)
+        self.assertIn('@_ZdlPv(', made)
+
+    def test_a_variable_that_two_c_files_share(self):
+        self.assertIn('@shared = common ', self.made('d.c', 'int shared;'))
+        self.assertNotIn('common', self.made('e.c', 'int shared;', '-fno-common'))
+
+
 class ForScripts(support.Case):
     def setUp(self):
         super().setUp()
@@ -68,7 +116,8 @@ class ForScripts(support.Case):
     def call(self, *words, name='clang', **env):
         env = {'SDKROOT': '', 'IPHONEOS_DEPLOYMENT_TARGET': '', **env}
         self.run_tool(self.tools / 'swb/script-bin' / name, *words, env=env)
-        return self.said(self.real['clang++' if name in ('clang++', 'c++') else 'clang'])[-1]
+        said = self.said(self.real['clang++' if name in ('clang++', 'c++') else 'clang'])[-1]
+        return [word for word in said if word not in support.load('swb/bin/fl-clang', 'front').LIKE_APPLE]
 
     def test_in_a_build_it_compiles_for_the_app(self):
         for name in ('clang', 'cc', 'clang++', 'c++'):
