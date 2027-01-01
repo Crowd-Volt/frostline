@@ -1,0 +1,284 @@
+accord: alternate icons from icon sets.
+
+What --alternate-app-icon and --include-all-app-icons put into the catalog and the Info.plist, as actool of Xcode 27.2 does.
+
+diff --git a/src/catalog.rs b/src/catalog.rs
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -188,6 +188,8 @@ pub struct AssetCatalog {
+     /// actool `--target-device` values; a universal iOS app icon is stored once for each.
+     pub target_devices: Vec<String>,
+     pub include_all_app_icons: bool,
++    /// `--alternate-app-icon` names.
++    pub alternate_app_icons: Vec<String>,
+     /// App icon sets shadowed by an `.icon` document of the same name.
+     pub skipped_app_icons: Vec<String>,
+     pub app_icon_sets: Vec<AppIconSet>,
+@@ -212,7 +214,7 @@ pub struct IconImage {
+ }
+ 
+ /// A compiled `.appiconset`: the `--app-icon` one, or an alternate under
+-/// `--include-all-app-icons`.
++/// `--include-all-app-icons` or `--alternate-app-icon`.
+ #[derive(Debug, Clone)]
+ pub struct AppIconSet {
+     pub name: String,
+@@ -251,6 +253,7 @@ impl AssetCatalog {
+             jpeg_in_car,
+             target_devices: Vec::new(),
+             include_all_app_icons: false,
++            alternate_app_icons: Vec::new(),
+             skipped_app_icons: Vec::new(),
+             app_icon_sets: Vec::new(),
+         }
+@@ -702,7 +705,8 @@ impl AssetCatalog {
+     ) -> Result<()> {
+         let name = item.file_stem().unwrap_or_default().to_string_lossy().to_string();
+         let primary = self.app_icon.as_deref() == Some(name.as_str());
+-        if (!primary && !self.include_all_app_icons) || self.skipped_app_icons.contains(&name) {
++        let asked = primary || self.include_all_app_icons || self.alternate_app_icons.contains(&name);
++        if !asked || self.skipped_app_icons.contains(&name) {
+             return Ok(());
+         }
+         let ident = self.get_identifier(&name);
+@@ -732,11 +736,14 @@ impl AssetCatalog {
+             }
+             let size_str = img_info.get("size").and_then(|v| v.as_str()).unwrap_or("");
+             // Floor handles fractional iPad sizes ("83.5x83.5" -> 83).
+-            let point_w: u32 = size_str
+-                .split_once('x')
+-                .and_then(|(w, _)| w.parse::<f64>().ok())
+-                .map(|f| f.floor() as u32)
+-                .unwrap_or(0);
++            let points = size_str.split_once('x').and_then(|(w, _)| w.parse::<f64>().ok());
++            let point_w: u32 = points.map(|f| f.floor() as u32).unwrap_or(0);
++            // actool leaves an alternate out when its picture has another size than its place asks for.
++            if let (false, Some(points), Ok((w, _))) = (primary, points, image::image_dimensions(&path)) {
++                if w != (points * f64::from(parse_scale(img_info))).round() as u32 {
++                    continue;
++                }
++            }
+             let idiom = img_info.get("idiom").and_then(|v| v.as_str()).unwrap_or("universal");
+             // iOS takes universal, marketing and the target devices' icons; watch, mac and
+             // other idioms are other platforms' and take no Dimension2 slot.
+@@ -749,6 +756,7 @@ impl AssetCatalog {
+                 } else {
+                     self.target_devices.iter().any(|d| d == idiom)
+                         || (idiom == "ipad" && self.target_devices.iter().any(|d| d == "iphone"))
++                        || (idiom == "iphone" && !primary)
+                 })
+             {
+                 continue;
+@@ -776,7 +784,9 @@ impl AssetCatalog {
+         if icons.is_empty() {
+             // An empty primary set still controls the partial plist. Losing it makes the
+             // iPad name look like an Icon Composer document (which has no AppIconSet).
+-            self.app_icon_sets.push(AppIconSet { name, primary, images: icons });
++            if primary {
++                self.app_icon_sets.push(AppIconSet { name, primary, images: icons });
++            }
+             return Ok(());
+         }
+ 
+diff --git a/src/compiler.rs b/src/compiler.rs
+--- a/src/compiler.rs
++++ b/src/compiler.rs
+@@ -146,6 +146,7 @@ fn catalog_document(
+     );
+     catalog.target_devices = opts.target_devices.clone();
+     catalog.include_all_app_icons = opts.include_all_app_icons;
++    catalog.alternate_app_icons = opts.alternate_app_icons.clone();
+     catalog.skipped_app_icons = icon_names.to_vec();
+     catalog.identifiers = identifiers.clone();
+     let (renditions, facets) = catalog.parse()?;
+@@ -238,6 +239,19 @@ fn catalog_document(
+ 
+     let mut loose_idioms = Vec::new();
+     let mut standalone_files: Option<(Vec<String>, Vec<String>)> = None;
++    // Before iOS 15 an app changes its icon by the files that its Info.plist names, so each
++    // alternate gets loose PNGs too, whatever --standalone-icon-behavior says.
++    let mut alternate_loose: IndexMap<String, Vec<&'static str>> = IndexMap::new();
++    if app_icon.is_some() && car::is_idiom_platform(platform) && deploy_ver < (15, 0) {
++        for set in catalog.app_icon_sets.iter().filter(|s| !s.primary) {
++            let mut idioms = Vec::new();
++            for (idiom, dest) in write_ios_loose_icons(set, output_dir)? {
++                idioms.push(idiom);
++                doc.files.push(fs::canonicalize(&dest).unwrap_or(dest));
++            }
++            alternate_loose.insert(set.name.clone(), idioms);
++        }
++    }
+     if let Some(icon_name) = app_icon {
+         if car::is_idiom_platform(platform) {
+             // --standalone-icon-behavior none (App Clips: the product type sets it "to keep size down"): actool
+@@ -280,7 +294,7 @@ fn catalog_document(
+         &locales,
+     );
+     if let (true, Some(icon_name)) = (ios, app_icon) {
+-        doc.plist.extend(ios_icon_plist(icon_name, &loose_idioms, &catalog.app_icon_sets));
++        doc.plist.extend(ios_icon_plist(icon_name, &loose_idioms, &catalog.app_icon_sets, &alternate_loose));
+         if let Some((iphone, ipad)) = &standalone_files {
+             set_icon_files(&mut doc.plist, "CFBundleIcons", icon_name, iphone);
+             set_icon_files(&mut doc.plist, "CFBundleIcons~ipad", icon_name, ipad);
+@@ -325,7 +339,10 @@ fn write_ios_loose_icons(set: &AppIconSet, output_dir: &Path) -> Result<Vec<(&'s
+     for (idiom, primary, suffix) in IOS_PRIMARY_SIZES {
+         let mut of_idiom = set.images.iter().filter(|i| i.idiom == idiom && i.appearance == 0);
+         // An iPhone-only single-size icon still gets its iPad PNG, scaled from the 1024.
+-        let any_1024 = set.images.iter().find(|i| i.point_w == 1024 && i.appearance == 0);
++        // An alternate takes only its single-size icon for that, not the one for the App Store.
++        let any_1024 = set.images.iter().find(|i| {
++            i.point_w == 1024 && i.appearance == 0 && (set.primary || i.idiom != "ios-marketing")
++        });
+         let base = format!("{}{primary}x{primary}@2x{suffix}", set.name);
+         let dest = if let Some(img) = of_idiom.clone().find(|i| i.point_w == primary && i.scale == 2) {
+             let ext = img.path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+@@ -463,33 +480,50 @@ pub(crate) fn write_loose_icon(path: &Path, img: &image::RgbaImage) -> Result<()
+ 
+ /// iOS partial Info.plist: a `CFBundleIcons` (iPhone) and `CFBundleIcons~ipad` dict, each with
+ /// the primary icon's `CFBundleIconName`, `CFBundleIconFiles` when the idiom has a loose icon (the
+-/// iPad list starts with the iPhone one, its fallback), and the alternate icons by name.
+-pub(crate) fn ios_icon_plist(name: &str, loose: &[&str], sets: &[AppIconSet]) -> plist::Dictionary {
+-    let files = |idioms: &[&str]| -> Vec<plist::Value> {
++/// iPad list starts with the iPhone one, its fallback), and the alternate icons by name, with
++/// their own loose files when there are any (`alternate_loose`: the idioms of each).
++pub(crate) fn ios_icon_plist(
++    name: &str,
++    loose: &[&str],
++    sets: &[AppIconSet],
++    alternate_loose: &IndexMap<String, Vec<&'static str>>,
++) -> plist::Dictionary {
++    let files_of = |name: &str, loose: &[&str], idioms: &[&str]| -> Vec<plist::Value> {
+         IOS_PRIMARY_SIZES
+             .iter()
+             .filter(|(idiom, _, _)| idioms.contains(idiom) && loose.contains(idiom))
+             .map(|(_, primary, _)| format!("{name}{primary}x{primary}").into())
+             .collect()
+     };
+-    // A set without iPad images (an iPhone-only target's single-size icon) is not named in
+-    // CFBundleIcons~ipad: iPad lookups by name would find nothing.
+-    let has_ipad = |s: &AppIconSet| s.images.iter().any(|i| i.idiom == "ipad");
+-    let primary_on_ipad = sets.iter().find(|s| s.primary).is_none_or(has_ipad);
++    let files = |idioms: &[&str]| files_of(name, loose, idioms);
++    // actool names the icons for a device when one set of the call, the primary or an alternate,
++    // has a picture for it, and then it names all of them. Without one (an iPhone-only target's
++    // single-size icon, on iPad) a lookup by name would find nothing. An Icon Composer document
++    // comes without a set.
++    let has = |s: &AppIconSet, idiom: &str| s.images.iter().any(|i| i.idiom == idiom || i.idiom == "universal");
++    let primary_set = sets.iter().find(|s| s.primary);
++    let empty_primary = primary_set.is_some_and(|s| s.images.is_empty());
++    let served = |idiom: &str| primary_set.is_none() || sets.iter().any(|s| has(s, idiom));
++    let has_alternates = sets.iter().any(|s| !s.primary);
+     let icons = |files: Vec<plist::Value>, ipad: bool| {
++        let served = served(if ipad { "ipad" } else { "iphone" });
+         let mut primary = plist::Dictionary::new();
+         if !files.is_empty() {
+             primary.insert("CFBundleIconFiles".into(), plist::Value::Array(files));
+         }
+-        if !ipad || primary_on_ipad {
++        if served || (empty_primary && !ipad) {
+             primary.insert("CFBundleIconName".into(), name.into());
+         }
+         let mut d = plist::Dictionary::new();
+         let alternates: plist::Dictionary = sets
+             .iter()
+-            .filter(|s| !s.primary && (!ipad || has_ipad(s)))
++            .filter(|s| !s.primary && served)
+             .map(|s| {
+                 let mut alt = plist::Dictionary::new();
++                if let Some(loose) = alternate_loose.get(&s.name).filter(|l| !l.is_empty()) {
++                    let files = files_of(&s.name, loose, &["iphone", "ipad"]);
++                    alt.insert("CFBundleIconFiles".into(), plist::Value::Array(files));
++                }
+                 alt.insert("CFBundleIconName".into(), s.name.clone().into());
+                 (s.name.clone(), plist::Value::Dictionary(alt))
+             })
+@@ -497,17 +531,75 @@ pub(crate) fn ios_icon_plist(name: &str, loose: &[&str], sets: &[AppIconSet]) ->
+         if !alternates.is_empty() {
+             d.insert("CFBundleAlternateIcons".into(), alternates.into());
+         }
+-        d.insert("CFBundlePrimaryIcon".into(), primary.into());
++        // Without a picture of its own the primary icon is not named beside alternates.
++        if !(empty_primary && has_alternates) {
++            d.insert("CFBundlePrimaryIcon".into(), primary.into());
++        }
+         plist::Value::Dictionary(d)
+     };
+     let mut d = plist::Dictionary::new();
+     d.insert("CFBundleIcons".into(), icons(files(&["iphone"]), false));
+     let ipad = if loose.contains(&"ipad") { files(&["iphone", "ipad"]) } else { Vec::new() };
+-    d.insert("CFBundleIcons~ipad".into(), icons(ipad, true));
++    // An iPhone-only app without loose files says nothing about iPad.
++    if served("ipad") || !ipad.is_empty() || !has_alternates {
++        d.insert("CFBundleIcons~ipad".into(), icons(ipad, true));
++    }
+     d
+ }
+ 
+ 
++#[cfg(test)]
++mod alternate_icon_tests {
++    use super::*;
++
++    fn set(name: &str, primary: bool, idioms: &[&str]) -> AppIconSet {
++        let images = idioms
++            .iter()
++            .map(|i| IconImage { idiom: i.to_string(), point_w: 60, scale: 2, appearance: 0, path: PathBuf::new() })
++            .collect();
++        AppIconSet { name: name.into(), primary, images }
++    }
++
++    /// (primary name, primary files, alternates with their files) under a key
++    fn said(d: &plist::Dictionary, key: &str) -> Option<(Option<String>, usize, Vec<(String, usize)>)> {
++        let d = d.get(key)?.as_dictionary()?;
++        let count = |d: &plist::Dictionary| d.get("CFBundleIconFiles").and_then(|f| f.as_array()).map_or(0, |f| f.len());
++        let primary = d.get("CFBundlePrimaryIcon").and_then(|p| p.as_dictionary());
++        let alternates = d.get("CFBundleAlternateIcons").and_then(|a| a.as_dictionary());
++        Some((
++            primary.and_then(|p| p.get("CFBundleIconName")).and_then(|n| n.as_string()).map(String::from),
++            primary.map_or(0, count),
++            alternates.into_iter().flatten().map(|(n, a)| (n.clone(), count(a.as_dictionary().unwrap()))).collect(),
++        ))
++    }
++
++    // What actool of Xcode 27.2 wrote for the same sets.
++    #[test]
++    fn alternates_are_named_for_each_device_that_one_set_serves() {
++        let main = |idioms: &[&str]| set("Main", true, idioms);
++        let none = IndexMap::new();
++        let alt = |n: usize| vec![("Alt".to_string(), n)];
++        let name = Some("Main".to_string());
++
++        let phone = ios_icon_plist("Main", &["iphone", "ipad"], &[main(&["iphone"]), set("Alt", false, &["iphone"])], &none);
++        assert_eq!(said(&phone, "CFBundleIcons"), Some((name.clone(), 1, alt(0))));
++        assert_eq!(said(&phone, "CFBundleIcons~ipad"), Some((None, 2, vec![])));
++
++        let with_pad = ios_icon_plist("Main", &["iphone", "ipad"], &[main(&["iphone"]), set("Alt", false, &["iphone", "ipad"])], &none);
++        assert_eq!(said(&with_pad, "CFBundleIcons~ipad"), Some((name.clone(), 2, alt(0))));
++
++        let no_files = ios_icon_plist("Main", &[], &[main(&["iphone"]), set("Alt", false, &["iphone"])], &none);
++        assert_eq!(said(&no_files, "CFBundleIcons~ipad"), None);
++
++        let empty = ios_icon_plist("Main", &[], &[main(&[]), set("Alt", false, &["iphone", "ipad"])], &none);
++        assert_eq!(said(&empty, "CFBundleIcons"), Some((None, 0, alt(0))));
++
++        let old = IndexMap::from([("Alt".to_string(), vec!["iphone", "ipad"])]);
++        let before_15 = ios_icon_plist("Main", &["iphone"], &[main(&["iphone"]), set("Alt", false, &["iphone"])], &old);
++        assert_eq!(said(&before_15, "CFBundleIcons"), Some((name, 1, alt(2))));
++    }
++}
++
+ #[cfg(test)]
+ mod standalone_icon_tests {
+     use super::*;
+diff --git a/src/icon_bundle.rs b/src/icon_bundle.rs
+--- a/src/icon_bundle.rs
++++ b/src/icon_bundle.rs
+@@ -523,7 +523,7 @@ fn ios_document(
+             loose.push(device);
+         }
+         let name = opts.app_icon.as_deref().unwrap_or(facet_prefix);
+-        doc.plist.extend(crate::compiler::ios_icon_plist(name, &loose, &[]));
++        doc.plist.extend(crate::compiler::ios_icon_plist(name, &loose, &[], &indexmap::IndexMap::new()));
+     } else if opts.include_all_app_icons || opts.alternate_app_icons.iter().any(|a| a == facet_prefix) {
+         // An `.icon` named by --alternate-app-icon is listed under CFBundleAlternateIcons, for
+         // each device it was rendered for; the documents' plists are merged afterwards.
