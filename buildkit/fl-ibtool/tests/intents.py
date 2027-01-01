@@ -71,3 +71,21 @@ with tempfile.TemporaryDirectory() as folder:
     expect('a framework in the app', described([], '--framework', file)['actions'], None)
 if 'usage: fl-ibtool appintents' not in described([], '--nothing', code=2):
     sys.exit('fl-ibtool appintents: a word that it does not know is passed over')
+
+# The translated phrases of shortcuts, in the words of Xcode
+value = lambda kind: {kind: {'wrapper': {'typeName': 'Tea'}}}
+shop = {'actions': {'Brew': {'identifier': 'Brew', 'parameters': [{'name': 'tea', 'valueType': value('entity')}, {'name': 'cups', 'valueType': value('primitive')}]}},
+        'autoShortcuts': [{'actionIdentifier': 'Brew', 'phraseTemplates': [{'key': 'Brew ${tea} with ${applicationName}'}]}], 'negativePhrases': [{'phrase': {'key': 'Pour it out'}}]}
+phrase, name = 'Brew ${tea} with ${applicationName}', ' ${applicationName}'
+with tempfile.TemporaryDirectory() as folder:
+    file = pathlib.Path(folder) / 'extract.actionsdata'
+    file.write_text(json.dumps(shop))
+    for key, text, words, wanted in (
+            (phrase, 'Tee ${tea}' + name, [], None), (phrase, 'Tee', ['--app-name-optional'], None), ('Pour it out', 'Weg damit', [], None),
+            (phrase, 'Tee', [], ('error', "Every App Shortcut utterance should contain '${applicationName}'")), (phrase, '${pot}' + name, [], ('error', 'Parameter named pot not found in Brew')),
+            (phrase, '${tea} ${cups}' + name, [], ('error', 'A single phrase can only use a single parameter')),
+            (phrase, '${cups}' + name, [], ('error', "'AppEntity' and 'AppEnum' are the only allowed types for 'cups'")),
+            ('Pour it out', 'Ohne ${tea}', [], ('error', "Invalid negative phrase, found parameter named 'tea'")),
+            ('Sing', 'Sing', [], ('warning', 'This phrase is not used in any App Shortcut or as a Negative Phrase'))):
+        done = subprocess.run([PROGRAM, 'appintents', '--phrases-of', str(file), *words], input=json.dumps([[key, [['de', text]]]]), capture_output=True, text=True)
+        expect('the phrase ' + text, done.stdout and json.loads(done.stdout), [] if not wanted else [{'key': key, 'languageCode': 'de', 'status': wanted[0], 'message': wanted[1]}])

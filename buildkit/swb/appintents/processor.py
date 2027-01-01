@@ -4,7 +4,8 @@
   appintentsmetadataprocessor      writes Metadata.appintents, from which Siri, Shortcuts and Spotlight know an app's intents. fl-ibtool makes it from what the Swift compiler
                                    says of the types. What it does not know is left out by name; what Xcode refuses is refused here too.
   appintentsnltrainingprocessor    trains the language models for an app's spoken phrases. Nobody but Apple can: the phrases of shortcuts work as they are written, others do not.
-  appshortcutstringsprocessor      checks the phrases of shortcuts in AppShortcuts.strings and .xcstrings; swift-build reads its answer, a list of what is wrong."""
+  appshortcutstringsprocessor      checks the translated phrases of shortcuts in AppShortcuts.strings and .xcstrings; swift-build reads its answer, a list of what is wrong, and
+                                   shows each with its place."""
 import json
 import os
 import re
@@ -26,7 +27,6 @@ class Unsupported(ValueError):
     pass
 
 
-APP_NAME = '${applicationName}'
 FLAGS = {'force', 'compile-time-extraction', 'deployment-aware-processing', 'validate-assistant-intents', 'no-app-shortcuts-localization', 'quiet-warnings', 'force-metadata-output', 'archive-ssu-assets',
          'deployment-postprocessing', 'disable', 'app-name-override', 'app-shortcuts-app-name-override'}
 NAMES = ('extract.actionsdata', 'extract.packagedata', 'version.json')
@@ -113,11 +113,17 @@ def training(o):
 # ---------------------------------------------------------------- the phrases of shortcuts
 TOKEN = re.compile(r'\s+|/\*.*?\*/|//[^\n]*|"((?:[^"\\]|\\.)*)"|([A-Za-z0-9_.$:/-]+)|([=;])', re.S)
 
+ESCAPE = re.compile(r'\\(?:U([0-9A-Fa-f]{4})|(.))', re.S)
+
+
+def read_text(path):
+    raw = Path(path).read_bytes()
+    return raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('utf-8-sig')
+
 
 def read_strings(path):
-    """{key: value} of a .strings file"""
-    raw = Path(path).read_bytes()
-    text = raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('utf-8-sig')
+    """{key: [(language, text)]} of a .strings file, which does not say its language. Of two entries with one key the last one counts."""
+    text = read_text(path)
     words, at = [], 0
     while at < len(text):
         found = TOKEN.match(text, at)
@@ -127,15 +133,15 @@ def read_strings(path):
         if found[3]:
             words.append(('mark', found[3]))
         elif found[1] is not None or found[2]:
-            words.append(('word', found[1] if found[1] is not None else found[2]))
+            words.append(('word', found[2] if found[1] is None else ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else {'n': '\n', 't': '\t', 'r': '\r'}.get(m[2], m[2]), found[1])))
     entries = [words[i:i + 4] for i in range(0, len(words), 4)]
     if any([kind for kind, _ in one] != ['word', 'mark', 'word', 'mark'] or one[1][1] != '=' or one[3][1] != ';' for one in entries):
         raise ValueError('%s: an entry is not "key" = "value";' % path)
-    return {one[0][1]: [(None, one[2][1], False)] for one in entries}
+    return {one[0][1]: [(None, one[2][1])] for one in entries}
 
 
 def read_catalog(path):
-    """{key: [(state, text, whether it is one of several)]} of a String Catalog"""
+    """{key: [(language, text)]} of a String Catalog, without its source language, whose phrases are those in the code, and without a text that is new: nobody has translated it"""
     try:
         said = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except json.JSONDecodeError as error:
@@ -146,28 +152,43 @@ def read_catalog(path):
     def texts(node):
         if isinstance(node, dict):
             unit, several = node.get('stringUnit'), node.get('stringSet')
-            if isinstance(unit, dict) and isinstance(unit.get('value'), str):
-                yield unit.get('state'), unit['value'], False
-            if isinstance(several, dict) and isinstance(several.get('values'), list):
-                yield from ((several.get('state'), one, True) for one in several['values'] if isinstance(one, str))
+            if isinstance(unit, dict) and isinstance(unit.get('value'), str) and unit.get('state') != 'new':
+                yield unit['value']
+            if isinstance(several, dict) and isinstance(several.get('values'), list) and several.get('state') != 'new':
+                yield from (one for one in several['values'] if isinstance(one, str))
             for name, inner in node.items():
                 if name not in ('stringUnit', 'stringSet'):
                     yield from texts(inner)
-    return {key: list(texts(one.get('localizations', {}))) for key, one in said['strings'].items()}
+    return {key: [(language, text) for language, node in (one.get('localizations') or {}).items() if language.lower() != str(said.get('sourceLanguage')).lower() for text in texts(node) if text]
+            for key, one in said['strings'].items()}
 
 
 def shortcut_strings(o):
-    """Each phrase has to name the app: Xcode stops at one that does not. An empty text and a new one, which nobody has translated, are not looked at."""
-    wrong = []
+    """A phrase has to name the app and may have one parameter of its intent. fl-ibtool knows the rules, and the description of the app says which phrases there are: one that no
+    shortcut uses is only worth a warning, and one that is not for the app (a negative phrase) needs no name."""
+    answer = []
     for file in [] if 'disable' in o else o.get('source-file', []):
-        for key, texts in (read_catalog if file.endswith('.xcstrings') else read_strings)(file).items():
-            bad = [text for state, text, _ in [(None, key, False), *texts] if text and state != 'new' and APP_NAME not in text]
-            wrong += ['%s: error: the phrase "%s" does not name the app: %s has to be in it' % (file, text, APP_NAME) for text in dict.fromkeys(bad)]
-    if wrong:
-        print('\n'.join(wrong), file=sys.stderr)
-        return 1
-    print('[]')
-    return 0
+        if Path(file).stem != 'AppShortcuts':
+            continue                                            # AssistantIntents has phrases of another kind
+        phrases = (read_catalog if file.endswith('.xcstrings') else read_strings)(file)
+        description = Path(o['input-data-path'][0]) / 'extract.actionsdata' if 'input-data-path' in o else None
+        if not phrases:
+            continue
+        if not description or not description.is_file():
+            answer.append({'status': 'warning', 'path': file, 'message': 'The phrases are not checked, because there is no description of the App Intents of this app'})
+            continue
+        words = [COMPILER, 'appintents', '--phrases-of', description] + (['--app-name-optional'] if 'app-name-override' in o else [])
+        words += [word for one in listed(o, 'metadata-file-list') if Path(one).exists() for word in ('--framework', one)]
+        done = subprocess.run([str(word) for word in words], input=json.dumps(list(phrases.items())), capture_output=True, text=True)
+        if done.returncode:
+            raise Unsupported(done.stderr.strip().removeprefix('fl-ibtool: ') or 'fl-ibtool ended with status %d' % done.returncode)
+        lines = read_text(file).split('\n')
+        for one in json.loads(done.stdout):
+            place = next((i for key in ('"%s"' % one['key'], one['key']) for i, line in enumerate(lines, 1) if key in line), None)
+            if place or one['status'] == 'error':               # Xcode says nothing at all of a phrase that stands there in another form, such as with \"
+                answer.append({**one, 'path': file, **({'line': place} if place else {})})
+    print(json.dumps(answer, ensure_ascii=False))
+    return 1 if any(one['status'] == 'error' for one in answer) else 0
 
 
 def main(name, words):

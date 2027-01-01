@@ -75,20 +75,47 @@ class Records(Case):
 
 
 class Phrases(Case):
-    def test_each_phrase_has_to_name_the_app(self):
-        def catalog(**units):
-            return json.dumps({'version': '1.0', 'strings': {'Brew with ${applicationName}': {'localizations': {language: value for language, value in units.items()}}}})
-        for name, text, wrong in (
-                ('A.strings', '/* tea */ "Brew with ${applicationName}" = "Tee mit ${applicationName}"; // x\n', None), ('B.strings', '"Brew with ${applicationName}" = "Tee";', 'Tee'),
-                ('C.xcstrings', catalog(de={'stringUnit': {'state': 'translated', 'value': 'Tee mit ${applicationName}'}}), None), ('D.xcstrings', catalog(de={'stringUnit': {'state': 'new', 'value': 'Tee'}}), None),
-                ('E.xcstrings', catalog(de={'stringSet': {'state': 'translated', 'values': ['Tee mit ${applicationName}', 'Nur Tee']}}), 'Nur Tee')):
-            for encoding in ('utf-8', 'utf-16') if name.endswith('.strings') else ('utf-8',):
-                with self.subTest(name, encoding=encoding):
-                    said, wrongly = self.tool('appshortcutstringsprocessor', '--source-file', self.file(name, text.encode(encoding)), code=1 if wrong else 0)
-                    self.assertEqual(said, '' if wrong else '[]\n')
-                    self.assertEqual('the phrase "%s" does not name the app' % wrong in wrongly, bool(wrong))
-        self.assertIn('is not "key" = "value";', self.tool('appshortcutstringsprocessor', '--source-file', self.file('F.strings', '"a" "b";'), code=1)[1])
-        self.assertIn('without its strings', self.tool('appshortcutstringsprocessor', '--source-file', self.file('G.xcstrings', '[]'), code=1)[1])
+    def checked(self, name, text, *words, code=0, does='print("[]")', metadata=True):
+        """The answer of the check for a file, and what it asked the compiler"""
+        folder = self.dir / 'Metadata.appintents'
+        if metadata:
+            self.file(folder / 'extract.actionsdata', '{}')
+        compiler = self.stand_in(self.dir / 'bin/fl-ibtool', 'import json, sys; open(%r, "w").write(sys.stdin.read()); %s' % (str(self.dir / 'asked'), does))
+        with support.unittest.mock.patch.object(TOOL, 'COMPILER', compiler):
+            said, self.wrongly = self.tool('appshortcutstringsprocessor', '--source-file', self.file(name, text), '--input-data-path', folder, *words, code=code)
+        self.words = self.said(compiler)[-1] if (self.dir / 'asked').exists() else None
+        self.asked = json.loads((self.dir / 'asked').read_text()) if self.words else None
+        return json.loads(said) if said else None
+
+    def test_what_is_asked_of_a_strings_file(self):
+        text = '/* tea */ "Brew ${applicationName}" = "Kaffee";\n"Say \\"Tea\\"" = "Sag \\U0054ee";\n"Brew ${applicationName}" = "Tee";\n'
+        for encoding in ('utf-8', 'utf-16'):
+            self.assertEqual(self.checked('AppShortcuts.strings', text.encode(encoding)), [])
+            self.assertEqual(self.asked, [['Brew ${applicationName}', [[None, 'Tee']]], ['Say "Tea"', [[None, 'Sag Tee']]]])
+        self.assertEqual(self.words, ['appintents', '--phrases-of', str(self.dir / 'Metadata.appintents/extract.actionsdata')])
+
+    def test_what_is_asked_of_a_catalog(self):
+        unit = lambda state, text: {'stringUnit': {'state': state, 'value': text}}
+        text = json.dumps({'sourceLanguage': 'en', 'strings': {'Brew': {'localizations': {
+            'en': unit('translated', 'Brew it'), 'fr': unit('new', 'Brew'), 'de': {'stringSet': {'state': 'translated', 'values': ['Tee', 'Mehr Tee']}}}}, 'Pour': {}}})
+        framework = self.file('Pots/extract.actionsdata', '{}')
+        self.checked('AppShortcuts.xcstrings', text, '--app-name-override', '--metadata-file-list', self.file('list', '%s\n%s\n' % (framework, self.dir / 'none')))
+        self.assertEqual(self.asked, [['Brew', [['de', 'Tee'], ['de', 'Mehr Tee']]], ['Pour', []]])
+        self.assertEqual(self.words[3:], ['--app-name-optional', '--framework', str(framework)])
+
+    def test_each_answer_has_its_place(self):
+        answers = [{'key': 'Brew', 'message': 'no', 'status': 'error'}, {'key': 'a "b"', 'message': 'unused', 'status': 'warning'}]
+        said = self.checked('AppShortcuts.strings', '// Brewing\n"Pour" = "Brew";\n"Brew" = "Tee";\n', code=1, does='print(%r)' % json.dumps(answers))
+        self.assertEqual(said, [{'key': 'Brew', 'message': 'no', 'status': 'error', 'path': str(self.dir / 'AppShortcuts.strings'), 'line': 2}])
+
+    def test_files_that_cannot_be_checked(self):
+        self.assertEqual([one['status'] for one in self.checked('AppShortcuts.strings', '"a" = "b";', metadata=False)], ['warning'])
+        self.assertEqual(self.checked('AssistantIntents.strings', '"a" = "b";'), [])
+        self.assertIsNone(self.words)
+        self.checked('AppShortcuts.strings', '"a" "b";', code=1)
+        self.assertIn('is not "key" = "value";', self.wrongly)
+        self.checked('AppShortcuts.xcstrings', '[]', code=1)
+        self.assertIn('without its strings', self.wrongly)
 
     def test_the_language_models_of_an_older_build_go(self):
         app = self.dir / 'App.app'
