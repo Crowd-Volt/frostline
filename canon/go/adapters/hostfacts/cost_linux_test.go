@@ -143,6 +143,59 @@ func TestAnnotatedDevicesDriveTheDemand(t *testing.T) {
 	}
 }
 
+// A start that waits in line asks every 2 s. A device whose last minute was busy and that has done nothing since counts as idle once it was
+// quiet for quietFor, not when that minute is over: after twenty phones had tapped and stopped, the next start waited 52 s on an idle box
+// (MEASURED 2027-01-02, 8 CPUs). One that an agent still works with counts as before, and so does one that begins again.
+func TestADeviceThatWentQuietCountsAsIdleBeforeItsMinuteIsOver(t *testing.T) {
+	b := newLoadBox(t)
+	clock := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	tr := tracker(b, &memBook{rows: map[load.Key]load.Figures{}}, map[string]json.RawMessage{"d1": session("d1", "s-1", unitA, "dev.frostline.parity.lab")}, &clock)
+	used := int64(1_000_000)
+	// after is the answer to an ask that comes d later, the device having used cores for that long
+	after := func(d time.Duration, cores float64) bool {
+		clock, used = clock.Add(d), used+int64(cores*float64(d.Microseconds()))
+		b.usage(unitA, used)
+		s := load.Sample{Units: []load.UnitSample{{Unit: load.Unit{Device: "d1", Name: unitA, Role: load.RoleDevice}}}}
+		tr.Annotate(t.Context(), &s)
+		if m, kept := s.Units[0].Minute, tr.marks[unitA].minute; m == nil || !kept.Active || m.Used != kept.Used || m.Asked != kept.Asked {
+			t.Fatalf("the minute itself changed: %+v", m)
+		}
+		return s.Units[0].Minute.Active
+	}
+	busyMinute := func() {
+		clock, used = clock.Add(time.Minute), used+30_000_000
+		b.usage(unitA, used)
+		tr.Tick(t.Context())
+	}
+	b.usage(unitA, used)
+	tr.Tick(t.Context())
+
+	busyMinute()
+	for i := range 4 {
+		if !after(2*time.Second, 0.02) {
+			t.Fatalf("idle after %d s of quiet", 2*(i+1))
+		}
+	}
+	if after(2*time.Second, 0.02) {
+		t.Fatal("still active after 10 s of quiet")
+	}
+	if !after(2*time.Second, 0.5) || !after(8*time.Second, 0.02) || after(2*time.Second, 0.02) {
+		t.Fatal("a device that began again is not watched anew")
+	}
+
+	busyMinute() // an agent that taps every 8 s: 0.45 CPU seconds each time
+	for range 5 {
+		if !after(6*time.Second, 0.02) || !after(2*time.Second, 0.225) {
+			t.Fatal("a device that is worked with counts as idle between two taps")
+		}
+	}
+
+	busyMinute() // nobody asked until now: the time since the minute's end is one look
+	if after(20*time.Second, 0.02) {
+		t.Fatal("20 s of quiet since the minute's end count as active at the first ask")
+	}
+}
+
 func near(a, b float64) bool { return a-b < 0.005 && b-a < 0.005 }
 
 // A device that sleeps between its calls teaches its app's memory and no CPU, active minute or idle: the app would look cheap for the
