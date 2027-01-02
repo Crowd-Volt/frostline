@@ -144,8 +144,11 @@ func (v *Verbs) taskRuns(ctx context.Context, device ports.URLDevice, id string,
 	told := expire < 0
 	for {
 		now, f := taskSay(ctx, device, "task-state", name)
-		if f != nil || now.Run.Done {
-			return now.Run, f
+		if f != nil {
+			return taskRun{}, f
+		}
+		if now.Run.Done {
+			return now.Run, nil
 		}
 		at := v.Clock.Now()
 		switch {

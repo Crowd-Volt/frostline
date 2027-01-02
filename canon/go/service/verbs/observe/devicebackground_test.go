@@ -86,6 +86,12 @@ func TestBackgroundTaskRefusals(t *testing.T) {
 	if got = newRig(deaf).serve(t, "device background-task", `{"task":"org.x.clean","kind":"processing","expire_after":1}`); got.str("error") != "no-expiration-handler" {
 		t.Error(got.stdout)
 	}
+	// the app or its answer goes away while the task runs
+	for lost, want := range map[string]string{`cut off`: "device-failed", `{"status":"not-running"}`: "not-found"} {
+		if got = newRig(hasTasks(registers, works, lost)).serve(t, "device background-task", `{"task":"org.x.clean","kind":"processing"}`); got.str("error") != want {
+			t.Errorf("%s: %s", lost, got.stdout)
+		}
+	}
 	tested, gone := hasTasks(registers), hasTasks(registers)
 	tested.session, gone.exited = ports.URLSession{UnderTest: true}, true
 	for name, device := range map[string]*fakeDevice{"a UI test's device": tested, "an app that ended": gone} {
