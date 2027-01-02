@@ -433,6 +433,14 @@ class BeforeTheBuild(Flutter):
         for other in ('error: something else', '../cache/x/lib/a.dart:1:2: Error: no such type'):
             self.assertIsNone(one.after(other, other), other)
 
+    def test_a_podfile_that_leaves_the_plug_ins_out(self):
+        one = self.app()
+        said = "/r/app/ios/Runner/GeneratedPluginRegistrant.m:12:9: error: module 'emoji_picker' not found"
+        podfile = self.file('app/ios/Podfile', "target 'Runner' do\n  use_frameworks!\nend\n")
+        self.assertRegex(one.after(said, said), r"^\S+/app/ios/Podfile does not install Flutter's plug-ins, so Xcode stops here too\. If nothing in it is yours, delete it: the next build writes Flutter's own\. ")
+        podfile.write_text("target 'Runner' do\n  flutter_install_all_ios_pods __dir__\nend\n")
+        self.assertIsNone(one.after(said, said))
+
     def test_an_app_in_swift_gets_the_podfile_of_a_mac(self):
         swift = 'SWIFT_VERSION = 5.0;'
 
