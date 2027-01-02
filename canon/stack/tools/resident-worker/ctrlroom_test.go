@@ -45,7 +45,7 @@ func TestATapDoesNotTakeALargeBuffer(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = syscall.Close(fd)
-	}); n > 300_000 {
+	}); n > 700_000 { // a new buffer each time is over 1 MB; under the race detector a sync.Pool drops one in four
 		t.Errorf("a frame takes %d bytes beside its copy", n)
 	}
 }
