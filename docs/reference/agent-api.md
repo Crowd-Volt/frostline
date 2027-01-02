@@ -539,6 +539,17 @@ Example: d.device.memory().lost
 Example: d.device.memory({who: "DetailViewModel"}).holders
 Example: d.device.memory("start"); for (let i = 0; i < 4; i++) { d.tap("Detail"); d.key("back"); d.device.memory(); } d.device.memory("stop").stayed
 
+### `d.device.nowPlaying`
+
+```ts
+d.device.nowPlaying(options?: { button?: MediaButton; to?: number }): FrostlineNowPlaying
+```
+
+What the app tells the lock screen of its music, podcast or video, and the buttons it takes from there, from headphones and from the car. Without an argument: playing (title, artist, album, duration and elapsed in seconds, rate, live, artwork) and buttons with enabled. With a button its handler in the app runs as on an iPhone, and said is what the handler gave: success, no-such-content, nothing-playing, no-device or failed, and no-answer when no handler gave anything. to: the second for seek, the speed for rate, the number of seconds for forward and back.
+Example: d.device.nowPlaying().playing?.title
+Example: d.device.nowPlaying("next").said
+Example: d.device.nowPlaying("seek", {to: 42.5})
+
 ### `d.device.motion`
 
 ```ts

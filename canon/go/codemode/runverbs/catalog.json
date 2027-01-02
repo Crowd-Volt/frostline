@@ -51,6 +51,7 @@
   "device face-id",
   "device shake",
   "device memory",
+  "device now-playing",
   "device motion",
   "device camera",
   "device bluetooth",
@@ -386,6 +387,7 @@
   "device-lock": "device lock",
   "device-memory": "device memory",
   "device-motion": "device motion",
+  "device-now-playing": "device now-playing",
   "device-pause": "device pause",
   "device-posture": "device posture",
   "device-privacy": "device privacy",
@@ -757,6 +759,20 @@
     "--user-accel": "T"
    },
    "min_pos": 1,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-now-playing": {
+   "cli": [
+    "device",
+    "now-playing"
+   ],
+   "flags": {
+    "--to": "N:1000000"
+   },
+   "min_pos": 0,
    "pos": [
     "W"
    ],

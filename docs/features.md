@@ -308,6 +308,15 @@ frostline device profile stop --out feed.folded  # the file opens in speedscope.
 
 `frostline device profile 5` looks for five seconds. A build without its symbols shows `function at 0x...` in place of most names.
 
+**Press play on the lock screen.** `device now-playing` shows what your player tells the lock screen, and presses the buttons there and on
+headphones. Your app's own handler gets the press and its answer comes back:
+
+```sh
+frostline device now-playing               # Noon, The Clocks  1:12 of 3:00
+frostline device now-playing next          # next: success
+frostline device now-playing seek --to 42.5
+```
+
 **Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
 ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps
 an object.

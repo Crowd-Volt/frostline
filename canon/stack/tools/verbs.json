@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, now-playing, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -431,6 +431,8 @@
     "interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }",
     "interface FrostlineMemoryKind { type: string; count: number; bytes: number }",
     "interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }",
+    "type MediaButton = \"play\" | \"pause\" | \"toggle\" | \"stop\" | \"next\" | \"previous\" | \"forward\" | \"back\" | \"seek\" | \"rate\" | \"like\" | \"dislike\" | \"bookmark\"",
+    "interface FrostlineNowPlaying extends FrostlineResult { playing?: { title?: string; artist?: string; album?: string; duration?: number; elapsed?: number; rate?: number; live?: boolean; artwork: boolean }; buttons: { button: MediaButton; enabled: boolean; seconds?: number }[]; button?: MediaButton; said?: \"success\" | \"no-such-content\" | \"nothing-playing\" | \"no-device\" | \"failed\" | \"no-answer\" }",
     "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -9843,6 +9845,133 @@
     }
    ]
   },
+  "device now-playing": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device now-playing", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "button",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["play", "pause", "toggle", "stop", "next", "previous", "forward", "back", "seek", "rate", "like", "dislike", "bookmark"],
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the button to press; nothing: what the app tells the lock screen, and which buttons it takes",
+     "metavar": "BUTTON",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "to",
+     "flags": ["--to"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "for seek: the second to go to; for rate: the speed, as 1.5; for forward and back: how many seconds",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device now-playing",
+    "description": null,
+    "epilog": "examples:\n  frostline device now-playing   (title, position, and the buttons that the app takes)\n  frostline device now-playing next\n  frostline device now-playing seek --to 42.5\nWhat a player tells the lock screen (MPNowPlayingInfoCenter), and the buttons there and on headphones (MPRemoteCommandCenter). A press reaches the app's own handler as an event of Apple's class, and the answer is what the handler gave back. The app needs no change, and no screen is shown: what is listed is what an iPhone would show.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.nowPlaying",
+    "examples": [
+     "d.device.nowPlaying().playing?.title",
+     "d.device.nowPlaying(\"next\").said",
+     "d.device.nowPlaying(\"seek\", {to: 42.5})"
+    ],
+    "fanout": true,
+    "doc": "What the app tells the lock screen of its music, podcast or video, and the buttons it takes from there, from headphones and from the car. Without an argument: playing (title, artist, album, duration and elapsed in seconds, rate, live, artwork) and buttons with enabled. With a button its handler in the app runs as on an iPhone, and said is what the handler gave: success, no-such-content, nothing-playing, no-device or failed, and no-answer when no handler gave anything. to: the second for seek, the speed for rate, the number of seconds for forward and back.",
+    "keywords": "now playing lock screen media player MPNowPlayingInfoCenter MPRemoteCommandCenter play pause next track previous skip seek headphones control center audio music podcast",
+    "args": {"button?": "MediaButton", "to?": "number"},
+    "reply": "FrostlineNowPlaying",
+    "optional": true,
+    "route": "device-now-playing",
+    "positionals": ["button"],
+    "options": {"to": "to"},
+    "overloads": ["button: MediaButton, options?: { to?: number }"]
+   },
+   "routes": {
+    "device-now-playing": {
+     "cli": ["device", "now-playing"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--to": "N:1000000"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["nowplaying", "lockscreen", "remotecommand", "headphones"],
+     "call": "d.device.nowPlaying()"
+    }
+   ]
+  },
   "device motion": {
    "exposure": "namespace",
    "site": "box",
@@ -13890,7 +14019,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "now-playing", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -13936,6 +14065,7 @@
       {"name": "face-id", "help": "enroll a face, or answer an app that asks for Face ID", "metavar": "face-id"},
       {"name": "profile", "help": "which of the app's functions use the CPU, and what held its main thread up", "metavar": "profile"},
       {"name": "memory", "help": "what the app lost in memory, what stays behind, and who holds an object", "metavar": "memory"},
+      {"name": "now-playing", "help": "what the app tells the lock screen that it plays, and the buttons there", "metavar": "now-playing"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},

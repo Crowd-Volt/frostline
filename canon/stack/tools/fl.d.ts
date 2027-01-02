@@ -128,6 +128,8 @@ interface FrostlineProfileShare { name: string; library?: string; share: number 
 interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }
 interface FrostlineMemoryKind { type: string; count: number; bytes: number }
 interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
+type MediaButton = "play" | "pause" | "toggle" | "stop" | "next" | "previous" | "forward" | "back" | "seek" | "rate" | "like" | "dislike" | "bookmark"
+interface FrostlineNowPlaying extends FrostlineResult { playing?: { title?: string; artist?: string; album?: string; duration?: number; elapsed?: number; rate?: number; live?: boolean; artwork: boolean }; buttons: { button: MediaButton; enabled: boolean; seconds?: number }[]; button?: MediaButton; said?: "success" | "no-such-content" | "nothing-playing" | "no-device" | "failed" | "no-answer" }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -431,6 +433,14 @@ interface FrostlineDeviceNamespace {
   memory(options?: { change?: MemoryAction; who?: string | string[] }): FrostlineMemory;
   memory(change: MemoryAction, options?: { who?: string | string[] }): FrostlineMemory;
   /**
+   * What the app tells the lock screen of its music, podcast or video, and the buttons it takes from there, from headphones and from the car. Without an argument: playing (title, artist, album, duration and elapsed in seconds, rate, live, artwork) and buttons with enabled. With a button its handler in the app runs as on an iPhone, and said is what the handler gave: success, no-such-content, nothing-playing, no-device or failed, and no-answer when no handler gave anything. to: the second for seek, the speed for rate, the number of seconds for forward and back.
+   * Example: d.device.nowPlaying().playing?.title
+   * Example: d.device.nowPlaying("next").said
+   * Example: d.device.nowPlaying("seek", {to: 42.5})
+   */
+  nowPlaying(options?: { button?: MediaButton; to?: number }): FrostlineNowPlaying;
+  nowPlaying(button: MediaButton, options?: { to?: number }): FrostlineNowPlaying;
+  /**
    * Move the device: the app's Core Motion readers (accelerometer, gyro, magnetometer, device motion, and the app libraries built on them) get this sample until the next call. d.device.motion("set", {attitude: "0,90,0"}) holds the phone upright in portrait (roll, pitch, yaw in degrees: 0,0,0 lies face up), userAccel: "X,Y,Z" adds a push in g and rotation: "X,Y,Z" a turn in radians a second, all in the device's axes; gravity, the accelerometer and the magnetic field follow from the attitude. d.device.motion("rest") lays it face up and still again, which is also where an app starts. d.device.motion("status") changes nothing. The reply's sensors say what the app read: starts, samples delivered to its handlers, and pulled reads. The sample lives in the app: a relaunched app starts at rest. Apple's own apps keep the simulator's no-sensor behaviour.
    * Example: d.device.motion("set", {attitude: "0,90,0"})
    * Example: d.device.motion("status")
@@ -666,6 +676,8 @@ interface FrostlineDeviceGroup {
   shake(): FrostlineGroupResult<FrostlineShake>;
   memory(options?: { change?: MemoryAction; who?: string | string[] }): FrostlineGroupResult<FrostlineMemory>;
   memory(change: MemoryAction, options?: { who?: string | string[] }): FrostlineGroupResult<FrostlineMemory>;
+  nowPlaying(options?: { button?: MediaButton; to?: number }): FrostlineGroupResult<FrostlineNowPlaying>;
+  nowPlaying(button: MediaButton, options?: { to?: number }): FrostlineGroupResult<FrostlineNowPlaying>;
   motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   camera(options: { change: CameraAction; code?: string }): FrostlineGroupResult<FrostlineCamera>;

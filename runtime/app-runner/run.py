@@ -12987,6 +12987,9 @@ def main(config=DEFAULT_CONFIG):
                 am_source = observer_o2('app-memory-compile', 'app_memory.m')
                 record['app_memory'] = {'source_sha256': sha(am_source), 'time_sha256': sha(SRC / 'linux-ui-observer/linux_time.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device memory',
                     'mechanism': 'all threads stand still while the allocator lists its blocks and every number that could be a pointer is followed'}
+                # What a player tells the lock screen, and the buttons there, for `frostline device now-playing`. Nothing runs until somebody asks.
+                record['now_playing'] = {'source_sha256': sha(observer_o2('now-playing-compile', 'now_playing.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device now-playing',
+                    'mechanism': "MediaPlayer's own delivery of a remote command to the app's handlers"}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')

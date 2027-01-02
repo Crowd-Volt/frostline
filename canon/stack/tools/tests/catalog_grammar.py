@@ -145,6 +145,7 @@ REACHES = {
         "out": "none",
     },
     "device memory": {"change": "none", "who": "none"},
+    "device now-playing": {"button": "none", "to": "none"},
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",
