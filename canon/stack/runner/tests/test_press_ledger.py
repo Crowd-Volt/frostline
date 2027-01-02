@@ -208,6 +208,16 @@ __attribute__((noinline)) static void tests(void) {
     for (int i = 0; i < 2 * FL_PRESS_LATER; i++) { t_now += (i ? 1 : 10) * 1000000000ull; EXPECT(fl_press_due()); }
     t_now += 2000000000ull; EXPECT(!fl_press_due());
     fl_press.laters = 0;
+    /* an app that draws all the time: 60 turns of the main loop a second, also with twelve of our questions among them; not one at rest, nor one
+     * whose main thread only we woke in the half second before the finger, as on a busy machine */
+    EXPECT(!fl_press_lively(t_now));
+    for (int i = 0; i < 30; i++) { t_now += 16666667; fl_press_turn(t_now); }
+    EXPECT(fl_press_lively(t_now));
+    for (int i = 0; i < 30; i++) { t_now += 16666667; if (i % 5 < 2) fl_press_question(); fl_press_turn(t_now); }
+    EXPECT(fl_press_lively(t_now) && fl_press_turns.asked == 12);
+    t_now += 1000000000ull; EXPECT(!fl_press_lively(t_now));
+    for (int i = 0; i < 25; i++) { t_now += 20000000; if (i % 2) fl_press_question(); fl_press_turn(t_now); }
+    EXPECT(!fl_press_lively(t_now));
     /* the app's threads */
     pthread_mutex_lock(&gate);
     pthread_t a = app_thread(returns, (void *)11), b = app_thread(exits, (void *)22);

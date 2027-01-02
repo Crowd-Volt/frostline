@@ -484,4 +484,19 @@ static const char *fl_press_open_question(void) {
     if (__atomic_load_n(&fl_press.works, __ATOMIC_ACQUIRE)) return "own-work";
     return fl_press_due() ? "due" : NULL;
 }
+/* Does the app's main thread never rest, because something draws all the time? It is asked when a finger comes, of the half second before: so many
+ * turns of the main loop say yes. A turn that one of our own questions to the app woke it for does not count: a tap by label asks about a
+ * dozen, and on a busy machine the last tap's lie in that half second. All on the main thread. */
+#define FL_PRESS_PASSES 16
+#define FL_PRESS_LIVELY_NS 500000000ull
+static struct { uint64_t at[FL_PRESS_PASSES]; uint32_t n, asked; int ours; } fl_press_turns;
+static void fl_press_question(void) { fl_press_turns.ours = 1; }
+static void fl_press_turn(uint64_t now) {   /* the main thread goes to sleep */
+    if (fl_press_turns.ours) { fl_press_turns.ours = 0; fl_press_turns.asked++; return; }
+    fl_press_turns.at[fl_press_turns.n++ % FL_PRESS_PASSES] = now;
+}
+static int fl_press_lively(uint64_t now) {
+    uint64_t oldest = fl_press_turns.at[fl_press_turns.n % FL_PRESS_PASSES];
+    return oldest && now - oldest < FL_PRESS_LIVELY_NS;
+}
 #endif

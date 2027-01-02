@@ -24,8 +24,6 @@
 #include "press_ledger.h"
 
 #define FL_PRESS_TWO_PICTURES_NS 34000000ull
-#define FL_PRESS_PASSES 16               /* so many in FL_PRESS_LIVELY_NS before a finger: something draws all the time */
-#define FL_PRESS_LIVELY_NS 500000000ull
 #define FL_PRESS_ALONE_NS 700000000ull   /* the last finger is this long ago: what the main thread does then is not that finger's */
 
 static struct {
@@ -34,8 +32,6 @@ static struct {
     uint64_t settled;            /* when the main thread had nothing left to do after it went up; 0 = not yet */
     int slept_up, slept_sent;    /* how often the main thread went to sleep since the finger went up, and since the app gave it more work */
     uint64_t sent_seen;
-    uint64_t passes[FL_PRESS_PASSES];   /* the last times it went to sleep */
-    uint32_t pass;
     int lively;                  /* it was drawing all the time before the finger came: an app that never rests. -1 = not known */
     NSMutableSet *gestures;      /* the recognizers that got the finger and are not done with it */
     int fingers;                 /* the most at one time since the first went down */
@@ -131,8 +127,10 @@ static void fl_press_send_event(id app, SEL sel, UIEvent *event) {
         }
         if (begun && begun == down) {   /* the first finger of a gesture */
             if (!fl_finger.up || now - fl_finger.up > FL_PRESS_ALONE_NS) {
-                uint64_t oldest = fl_finger.passes[fl_finger.pass % FL_PRESS_PASSES];
-                fl_finger.lively = oldest && now - oldest < FL_PRESS_LIVELY_NS;
+                fl_finger.lively = fl_press_lively(now);
+                if (fl_press.log) fprintf(stderr, "frostline-press rest lively=%d turns_ms=%.0f asked=%u up_ms=%.0f\n", fl_finger.lively,
+                                          (double)(now - fl_press_turns.at[fl_press_turns.n % FL_PRESS_PASSES]) / 1e6, fl_press_turns.asked, fl_finger.up ? (double)(now - fl_finger.up) / 1e6 : -1.0);
+                fl_press_turns.asked = 0;
             }
             UITouch *t = event.allTouches.anyObject;
             UIWindow *w = t.window;
@@ -173,7 +171,7 @@ static BOOL fl_press_request_runs(void) {
 /* The main thread is about to sleep: with nothing of the app's left on its queue, the press is over. */
 static void fl_press_slept(void) {
     uint64_t now = fl_press_now();
-    fl_finger.passes[fl_finger.pass++ % FL_PRESS_PASSES] = now;
+    fl_press_turn(now);
     if (fl_finger.sent_seen != fl_press.sent_at) { fl_finger.sent_seen = fl_press.sent_at; fl_finger.slept_sent = 0; fl_finger.settled = 0; }
     fl_finger.slept_sent++;
     if (!fl_finger.up) return;

@@ -4443,6 +4443,9 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
 /* DJ friction B19 review (#1629): a text command on a focused web input first asks the page whether the field is secure (same rule as
  * the tree), then runs; every other command runs at once. ti_web_secure is set for that one command only. */
 static void run_command(int n, NSString *verb, NSString *argument, ti_claim_t claimed) {
+#if !FROSTLINE_HOSTED_TREE
+    fl_press_question();   /* this turn of the main loop is ours, not the app's */
+#endif
     BOOL text_verb = [verb isEqualToString:@"type"] || [verb isEqualToString:@"query"] || [verb isEqualToString:@"backspace"] ||
                      [verb isEqualToString:@"clear"] || [verb isEqualToString:@"return"];
     UIResponder *responder = text_verb ? current_first_responder() : nil;
