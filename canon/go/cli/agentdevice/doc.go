@@ -21,9 +21,11 @@
 //   - screenshots and copies of the app's log are kept in memory, one-shot, and no request names a path on this machine.
 //
 // It serves health, devices, capabilities, open, close, snapshot, press/click, fill, type, scroll, back, screenshot, wait,
-// find, is, get, alert, longpress, swipe, focus, home, appstate, shake, orientation, clipboard, keyboard, settings, logs, network and the
+// find, is, get, alert, longpress, swipe, focus, home, appstate, shake, orientation, clipboard, keyboard, settings, logs, network, record and the
 // lease calls; every other command, and every flag a command does not read that asks for something, answers UNSUPPORTED_OPERATION and
 // runs nothing. open takes a link too (a scheme and ://, never file:), which iOS hands to the app that claims it.
+// record runs the front's own record command, since a call carries no folder: it writes into a folder of the adapter's, which goes
+// at stop or with the launch, and the recorder ends with this process.
 // The adapter stops nothing but the Safari that a web link of the same session started, when that session opens an app again. A secure field (the core's row: role field, the secure field label) gets its text
 // as a secret on the type verb's stdin, never in an argument. Text goes as plain only into a field the session's own frame
 // shows is plain; any other target is read from the screen, and a secure field on it makes the text a secret (focus).

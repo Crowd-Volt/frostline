@@ -254,7 +254,7 @@ func TestCheckedRouteNeedsProtocolHeader(t *testing.T) {
 
 // refusedCommands are agent-device commands slice 1 does not serve; with supported they make the table every command
 // name is checked against.
-var refusedCommands = []string{"install", "reinstall", "install_from_source", "apps", "boot", "push", "record", "perf",
+var refusedCommands = []string{"install", "reinstall", "install_from_source", "apps", "boot", "push", "perf",
 	"trace", "pinch", "app-switcher", "batch", "replay", "runtime",
 	"react-devtools", "upload", "diagnostics", "release_materialized_paths", "", "../open", "OPEN"}
 
