@@ -12658,20 +12658,33 @@ def flow_index(sel: dict[str, Any]) -> int:
 def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
     element and one of the same name inside it Maestro takes the inner one"""
-    hits, parent = _grouping_dropped(hits, nodes), {n.get('i'): n.get('p', -1) for n in nodes}
-    around = set()
-    for hit in hits:
-        up, steps = parent.get(hit.get('i'), -1), 0
-        while up is not None and up >= 0 and steps < 256:
-            around.add(up)
-            up, steps = parent.get(up, -1), steps + 1
+    hits = _grouping_dropped(hits, nodes)
+    around, _ = flow_above(hits, nodes)
     return [hit for hit in hits if hit.get('i') not in around]
+
+
+def flow_above(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> tuple[set[int], dict[int, int]]:
+    """(the nodes that one of HITS stands in, the window of each of HITS: the node at the top of its tree, the later the higher on the screen)"""
+    parent = {n.get('i'): n.get('p', -1) for n in nodes}
+    around: set[int] = set()
+    window: dict[int, int] = {}
+    for hit in hits:
+        at = top = hit['i']
+        for _ in range(256):
+            at = parent.get(at, -1)
+            if at is None or at < 0:
+                break
+            around.add(at)
+            top = at
+        window[hit['i']] = top
+    return around, window
 
 
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
-    buttons first, then the topmost (latest in window-level / subview order)."""
+    buttons first, then the highest window (an alert, a sheet of another process), in it the first of the tree as Maestro
+    takes it: of five "Delete" that is the top row's, and with `below: Item 2` that item's own. With an index as flow_order counts."""
     hits = []
     anchors = {}
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: Maestro relative selectors, by frames
@@ -12707,9 +12720,10 @@ def flow_matches(nodes, sel):
     if 'index' in sel:
         return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
-    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
+    around, window = flow_above(hits, nodes)
+    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false); an element before the one it is in
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
-                                        not nd.get('button'), -nd['i']))
+                                        not nd.get('button'), -window[nd['i']], nd['i'] in around, nd['i']))
 
 
 def _grouped_by_labelled_button(n, by_index):
