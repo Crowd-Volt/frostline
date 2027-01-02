@@ -24,14 +24,14 @@ const (
 		`rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"}). Start Metro and your backends first. ` +
 		"In an Expo project with no build of its own, run `frostline rn up` in a shell there: this tool starts no program of the project. " +
 		"Each forward port is a backend on this machine's 127.0.0.1 that the app calls, at the address net({action: \"status\"}) " +
-		"gives. It returns once the app is ready and keeps the forwards until rn({action: \"down\"}) or this session ends, which also ends the forwards you started. " +
-		"rn({action: \"devmenu\"}) opens the app's dev menu (Metro's d). " +
-		"A script cannot do this: d.rn.* only says so."
-	rnToolKeywords = "react native expo metro packager dev client backend forward rn up dev menu devmenu"
+		"gives. It returns once the app is ready. rn({action: \"down\"}) ends its forwards, the end of this session all of yours. " +
+		"Action devmenu opens the app's dev menu; rn({action: \"tree\", text: \"Sign in\"}) names the component and line that draw it. " +
+		"No script does this: d.rn.* only says so."
+	rnToolKeywords = "react native expo metro packager dev client backend forward rn up dev menu devmenu component tree"
 	// the extension's own search words for the catalog's net tool: the Metro bundler is what its forwards carry
 	netExtensionKeywords = "metro"
-	rnToolSignature      = `rn(options: { action: "up" | "down" | "status" | "reload" | "devmenu"; app?: string; port?: number; ` +
-		`forward?: number[]; waitFor?: string; device?: string }): Result`
+	rnToolSignature      = `rn(options: { action: "up" | "down" | "status" | "reload" | "devmenu" | "tree"; app?: string; port?: number; ` +
+		`forward?: number[]; waitFor?: string; text?: string; device?: string }): Result`
 )
 
 // callerTools are the tools of the catalog's `caller_tools`: one per namespace whose operations run on the agent's machine (site
@@ -61,11 +61,12 @@ func (s *Surface) machineTools() []*value {
 	}
 	device := field("device", obj(field("type", str("string")), field("description", str("A device you own. Defaults to this session’s device."))))
 	rn := schemaObject(
-		field("action", obj(field("type", str("string")), field("enum", strs([]string{"up", "down", "status", "reload", "devmenu"})))),
+		field("action", obj(field("type", str("string")), field("enum", strs([]string{"up", "down", "status", "reload", "devmenu", "tree"})))),
 		field("app", obj(field("type", str("string")), field("description", str("The added app to run (rn up)")), field("maxLength", num("128")))),
 		field("port", port("Metro's port on this machine's 127.0.0.1 (default 8081)")),
 		field("forward", obj(field("type", str("array")), field("items", port("a backend port on this machine")), field("maxItems", num("7")))),
 		field("waitFor", obj(field("type", str("string")), field("description", str("return once this label is on screen")), field("maxLength", num("200")))),
+		field("text", obj(field("type", str("string")), field("description", str("tree: a text, label, identifier or component on screen")), field("maxLength", num("200")))),
 		device,
 	)
 	rn.members = replaceMember(rn.members, "required", strs([]string{"action"}))

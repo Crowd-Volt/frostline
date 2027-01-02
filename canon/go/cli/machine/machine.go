@@ -512,9 +512,23 @@ func rnArgv(box string, args map[string]any) ([]string, *Refusal) {
 			return nil, r
 		}
 		return []string{"rn", action}, nil
+	case "tree":
+		if r := known(args, "text"); r != nil {
+			return nil, r
+		}
+		thing, given, r := text(args, "text")
+		switch {
+		case r != nil:
+			return nil, r
+		case !given:
+			return []string{"rn", action}, nil
+		case !labelRE.MatchString(thing) || strings.HasPrefix(thing, "--"):
+			return nil, refuse(arguments(), "text is what the screen shows of one thing, up to 200 characters")
+		}
+		return []string{"rn", action, thing}, nil
 	case "up":
 	default:
-		return nil, refuse(arguments(), `rn action is up, down, status, reload or devmenu`)
+		return nil, refuse(arguments(), `rn action is up, down, status, reload, devmenu or tree`)
 	}
 	if r := known(args, "app", "port", "forward", "waitFor"); r != nil {
 		return nil, r
