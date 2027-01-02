@@ -14920,11 +14920,25 @@ def shot_join(state: dict, rows: list | None) -> dict | None:
     return None
 
 
+NOT_REACHED, NOT_REACHED_S = "nothing serves this device's observer socket", 5.0   # the core's words (readFailure in observe.go)
+
+
+def flow_front(words: list[str]) -> subprocess.CompletedProcess[str]:
+    """the `frostline` command WORDS, which the Go core serves. For a moment after a phone or its app was started the core does not reach it yet,
+    and a flow's next step comes within that moment: nothing was done then, so it is asked again for a short time."""
+    until = time.monotonic() + NOT_REACHED_S
+    while True:
+        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], words), capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        if not p.returncode or NOT_REACHED not in p.stdout + p.stderr or time.monotonic() > until:
+            return p
+        time.sleep(0.05)
+
+
 def flow_posture(state: str, *, motion: bool) -> dict[str, Any]:
     """`device posture` through the Go core that serves it: its answer comes when the app stands on the screen that is lit"""
-    argv = via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', 'posture', state, *(['--motion'] if motion else []), '--json'])
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        p = flow_front(['device', 'posture', state, *(['--motion'] if motion else []), '--json'])
     except subprocess.TimeoutExpired as e:   # a slowed phone (--time-scale) whose app hangs
         raise StepFailed(f'devicePosture {state} failed: no answer in {e.timeout:.0f} s. The app hangs, or the phone is busy.') from None
     try:
@@ -14945,8 +14959,7 @@ def _first_start(state: dict[str, Any]) -> bool:
 
 def flow_scene(verb):
     """`device home` or `device foreground` through the Go core that serves them: a flow's device buttons"""
-    p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', verb]), capture_output=True,
-                       text=True, timeout=60, stdin=subprocess.DEVNULL)
+    p = flow_front(['device', verb])
     if p.returncode:
         raise StepFailed('device %s failed: %s' % (verb, ' '.join((p.stdout + p.stderr).split())[-300:]))
 
@@ -14954,8 +14967,7 @@ def flow_scene(verb):
 def flow_verb(words: list[str]) -> tuple[bool, dict[str, Any], str]:
     """(whether it went well, its answer, what it said) of the `frostline` command WORDS, which the Go core serves"""
     try:
-        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], words), capture_output=True, text=True, timeout=60,
-                           stdin=subprocess.DEVNULL)
+        p = flow_front(words)
     except subprocess.TimeoutExpired:
         return False, {}, 'no answer in 60 s. The app hangs, or the phone is busy.'
     try:
