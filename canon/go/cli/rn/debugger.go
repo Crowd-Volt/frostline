@@ -238,8 +238,8 @@ func (f *Front) dialDebugger(ctx context.Context, path string) (*debugDoor, erro
 	if err != nil {
 		return nil, err
 	}
-	if until, bounded := ctx.Deadline(); bounded {
-		_ = conn.SetDeadline(until)
+	if until, bounded := ctx.Deadline(); bounded { // one read may take as long as the whole question: the app says nothing while it works
+		conn.timeout = max(conn.timeout, time.Until(until))
 	}
 	nonce := make([]byte, 16)
 	if _, err = io.ReadFull(f.random, nonce); err == nil {
