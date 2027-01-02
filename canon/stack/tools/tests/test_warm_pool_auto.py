@@ -54,6 +54,7 @@ NAMES = {
     "_pool_decision_why",
     "_pool_evict_for_capacity",
     "_session_bound_end",
+    "pool_minutes",
     "_claim_bound_check",
     "_standby_variant_refused",
     "_pool_epoch",
@@ -108,6 +109,7 @@ CONSTS = {
     "RAM_RESERVE_GB",
     "POOL_REQUEST_TTL_S",
     "WARM_POOL_IDLE_MAX_MIN",
+    "UP_MINUTES_MAX",
 }
 
 
@@ -561,9 +563,30 @@ class Mismatch(unittest.TestCase):
             "--no-warm", self.ns["_warm_mismatch"](up_args(no_warm=True), self.s)
         )
         self.assertIn(
-            "--minutes", self.ns["_warm_mismatch"](up_args(minutes=61), self.s)
+            "--minutes 481 is longer than a claim serves (480)",
+            self.ns["_warm_mismatch"](up_args(minutes=481), self.s),
         )
         self.assertIsNone(self.ns["_warm_mismatch"](up_args(time_scale=1), self.s))
+
+    def test_a_long_session_takes_the_started_device(self) -> None:
+        """the hint of an ended session says `up APP --minutes 240`: that is a claim, as long as the standby lives that long"""
+        minutes = self.ns["pool_minutes"]
+        self.assertEqual(
+            [minutes(m) for m in (10, 9.2, 30, 960, 961, 1380)],
+            [490, 490, 510, 1440, 1440, 1440],
+        )
+        for asked in (61, 240, 480):
+            s = dict(self.s, t_up=time.time(), app_seconds=60 * minutes(10))
+            self.assertIsNone(
+                self.ns["_warm_mismatch"](up_args(minutes=asked), s), asked
+            )
+        s = dict(
+            self.s, t_up=time.time(), app_seconds=60 * 70
+        )  # booted by an older kit, or by hand with fewer minutes
+        self.assertIn(
+            "min left, the claim asks for 240",
+            self.ns["_warm_mismatch"](up_args(minutes=240), s),
+        )
 
     def test_the_apps_arguments_go_with_the_claim(self) -> None:
         secret = self.ns["_SecretRef"]
@@ -1158,9 +1181,9 @@ class Refill(unittest.TestCase):
         self.assertTrue(res["refilled"])
         argv = booted[0].argv
         self.assertEqual(argv[:4], ["up", "--standby", "--app", str(self.box.app)])
-        self.assertEqual(  # the core's idle minutes, 5 + the 60 a claim may ask for
+        self.assertEqual(  # the core's idle minutes, 5 + the 480 a claim may ask for
             (argv[argv.index("--minutes") + 1], argv[argv.index("--standby-idle") + 1]),
-            ("65", "5.0"),
+            ("485", "5.0"),
         )
         self.assertEqual(booted[0]._pool["token"], out["requested"])
         # whose localhost it has: test_up_own_localhost
