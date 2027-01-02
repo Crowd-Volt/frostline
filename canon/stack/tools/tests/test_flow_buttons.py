@@ -123,6 +123,46 @@ class Parse(unittest.TestCase):
                 parse(key)
 
 
+class JustStarted(unittest.TestCase):
+    """the step after a start of the phone: for a moment the core does not reach it"""
+
+    def run_verb(self, answers: list[tuple[int, dict]]) -> tuple[bool, str, int]:
+        """whether `device home` went well, what it said, and how often it was asked; ANSWERS in order, the last one for ever"""
+        left, clock = list(answers), iter(range(100))
+
+        def front(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            code, said = left.pop(0) if len(left) > 1 else left[0]
+            return subprocess.CompletedProcess(argv, code, json.dumps(said) + "\n", "")
+
+        with (
+            mock.patch.object(F.subprocess, "run", side_effect=front) as run,
+            mock.patch.object(F.time, "sleep"),
+            mock.patch.object(F.time, "monotonic", lambda: next(clock)),
+        ):
+            ok, _, message = F.flow_verb(["device", "home", "--json"])
+        return ok, message, run.call_count
+
+    def test_it_is_asked_again_until_the_core_reaches_the_phone(self) -> None:
+        early = (1, {"ok": False, "message": F.NOT_REACHED + " (an older kit)"})
+        self.assertEqual(
+            self.run_verb([early, early, (0, {"ok": True})])[::2], (True, 3)
+        )
+        ok, message, asked = self.run_verb([early])
+        self.assertFalse(ok)
+        self.assertIn(F.NOT_REACHED, message)
+        self.assertLess(asked, 10)
+
+    def test_any_other_failure_is_said_at_once(self) -> None:
+        for code, message in ((1, "no current device session"), (0, F.NOT_REACHED)):
+            said = {"ok": not code, "message": message}
+            self.assertEqual(self.run_verb([(code, said)])[2], 1)
+
+    def test_these_are_the_words_of_the_core(self) -> None:
+        core = Path(F.__file__).resolve().parents[2]
+        said = (core / "go/service/verbs/observe/observe.go").read_text()
+        self.assertIn(F.NOT_REACHED, said)
+
+
 class Scene(unittest.TestCase):
     def run_scene(self, stdout: str, code: int = 0) -> mock._Call:
         done = subprocess.CompletedProcess([], code, stdout=stdout, stderr="")

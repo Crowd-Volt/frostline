@@ -21,6 +21,26 @@ func TestARunBecomesAFlow(t *testing.T) {
 	}
 }
 
+// A launchApp without permissions allows everything: a question that was answered by hand would not come when the flow is played.
+func TestAQuestionThatWasAnsweredIsAskedAgain(t *testing.T) {
+	cleared := `{"argv":["relaunch","--clear-state"],"result":{"ok":true}}`
+	shown := `{"argv":["look"],"result":{"ok":true,"labels":[` + row("OK", "", 210, 500, 130, 40) + `],"system_alert":{"title":"?","buttons":["OK"]}}}`
+	for name, tc := range map[string]struct {
+		want  string
+		lines []string
+	}{
+		"a word of iOS":      {lines: []string{started, tapped("Allow", 275, 520)}, want: "- launchApp:\n    permissions: {all: unset}\n- tapOn: \"Allow\"\n"},
+		"a button it showed": {lines: []string{started, shown, tapped("OK", 275, 520)}, want: "- launchApp:\n    permissions: {all: unset}\n- tapOn: \"OK\"\n"},
+		"with cleared data":  {lines: []string{cleared, tapped("Allow", 275, 520)}, want: "- launchApp:\n    clearState: true\n    permissions: {all: unset}\n- tapOn: \"Allow\"\n"},
+		"no question":        {lines: []string{started, tapped("OK", 275, 520)}, want: "- launchApp\n- tapOn: \"OK\"\n"},
+	} {
+		got := Write("dev.example.app", []byte(strings.Join(tc.lines, "\n")+"\n"), false)
+		if !strings.Contains(string(got.YAML), "---\n"+tc.want) {
+			t.Errorf("%s:\n%s", name, got.YAML)
+		}
+	}
+}
+
 func look(rows ...string) string {
 	return `{"argv":["look"],"result":{"ok":true,"labels":[` + strings.Join(rows, ",") + `]}}`
 }

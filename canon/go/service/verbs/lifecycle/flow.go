@@ -200,7 +200,7 @@ func (h *Flow) folder(c *service.Request, args *schema.TestFlowArgs, size int64)
 	if why != "" {
 		return nil, nil, nil, why
 	}
-	cut, _, err := held.cut(plan, state.Step, false)
+	cut, err := held.cut(plan, state.Step)
 	if err != nil {
 		return nil, nil, nil, "--until: " + err.Error()
 	}

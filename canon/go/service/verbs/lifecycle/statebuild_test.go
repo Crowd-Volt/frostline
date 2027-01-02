@@ -257,10 +257,10 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 		want             string // reached.newer_build
 		variant          string // what the device was started with
 		needs            string // the iOS that the build needs
-		started, dropped bool   // the new build was started; the flow is run without its own launch
+		started          bool   // the new build was started
 		script           bool   // a script's call
 	}{
-		"built again":                    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, started: true, dropped: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
+		"built again":                    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, started: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"a launch with words of its own": {flow: cleared, filed: mine.Bundle, sig: sigNow, started: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"the flow starts nothing":        {flow: noLaunch, filed: mine.Bundle, sig: sigNow, want: runs + "; to start that one, take the device down if you started it, then give this up again"},
 		"the same with --dev":            {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "instantnav+device", want: runs + "; to start that one, if this device is yours: relaunch --app Runner"},
@@ -276,7 +276,7 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 			"); to start that one: d.down(), then this up again with --runtime " + later},
 		"for a later iOS, starts nothing": {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", needs: later, want: runs + "; to start that one, take the device down if you started it, then give this up again with --runtime " + later},
 		"for an iOS nothing here runs":    {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", needs: notSetUp, want: runs + "; to start that one: " + rebuildLower},
-		"for the iOS of the device":       {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device+runtime." + later, needs: later, started: true, dropped: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
+		"for the iOS of the device":       {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device+runtime." + later, needs: later, started: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"the new build does not start":    {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "the app crashed", class: "launch-failed", want: "build bbbbbbbbbbbb of Runner, which is filed now, did not start on mia-1: the app crashed"},
 		"the same build, filed once more": {flow: parityFlow, filed: mine.Bundle, sig: sigThen},
 		"another app has the name":        {flow: parityFlow, filed: "dev.test.other", sig: sigNow},
@@ -338,8 +338,8 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 			if (str(r, "other_build") != "") != tc.started {
 				t.Fatalf("the run's build: %v", r)
 			}
-			if ran := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(ran, "- launchApp") == (tc.dropped || tc.flow == noLaunch) {
-				t.Fatalf("the flow that ran: %s", ran)
+			if told := w.engine.got.Env[flowStarted] == "1"; told != tc.started {
+				t.Fatalf("the engine was told of a start: %v", told)
 			}
 			if len(store.let) != store.held {
 				t.Fatalf("let go: %v", store.let)

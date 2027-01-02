@@ -131,13 +131,8 @@ func (t *flowTree) with(text string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// cut is the folder with the flow file cut after step n (dropLaunch: and its leading plain launchApp left out), and whether the
-// launch was left out.
-func (t *flowTree) cut(plan *flowplan.Plan, n int, dropLaunch bool) ([]byte, bool, error) {
-	text, dropped := plan.Cut(n, dropLaunch)
-	out, err := t.with(text)
-	return out, dropped, err
-}
+// cut is the folder with the flow file cut after step n.
+func (t *flowTree) cut(plan *flowplan.Plan, n int) ([]byte, error) { return t.with(plan.Cut(n)) }
 
 // copier hands a held tar to the engine's folder as the caller's descriptor would.
 func copier(tree []byte) func(io.Writer, int64) (int64, error) {

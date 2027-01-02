@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/bits"
 	"path/filepath"
 	"regexp"
@@ -72,6 +73,8 @@ const (
 	thawRecheck = 300 * time.Millisecond
 	// replayWall bounds a replay of the run's flow.
 	replayWall = 10 * time.Minute
+	// turnWait is how long a replay waits after its flow for a call that came in between: a launch or a down ends within it.
+	turnWait = time.Minute
 )
 
 // atState is a device's `at_state` note: the state of the kept run it was brought to, and for a copy, the screen it was paused on.
@@ -771,15 +774,23 @@ func movedIn(doc map[string]any, device string) bool {
 	return device != "" && folder != "" && filepath.Base(folder) != device
 }
 
-// replay runs the run's flow on the caller's device up to step n (dropLaunch: less its leading plain launchApp, the app having
-// just been started), answering why it failed ("" when every step passed).
-func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, plan *flowplan.Plan, n int, dropLaunch bool) string {
-	cut, dropped, err := run.tree.cut(plan, n, dropLaunch)
+// flowStarted tells the flow's engine that the app was started for this flow a moment ago: a first launchApp with nothing of its own and nothing
+// to allow goes on with that start.
+const flowStarted = "FROSTLINE_FLOW_STARTED"
+
+// replay runs the run's flow on the caller's device up to step n (fresh: the app has just been started for it), answering why it
+// failed ("" when every step passed).
+func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, plan *flowplan.Plan, n int, fresh bool) string {
+	cut, err := run.tree.cut(plan, n)
 	if err != nil {
 		return err.Error()
 	}
-	if dropped && n == 1 {
-		return "" // the step is the launch itself, which the up made
+	env := maps.Clone(c.Env)
+	if fresh {
+		if env == nil {
+			env = map[string]string{}
+		}
+		env[flowStarted] = "1"
 	}
 	words := map[string]any{"action": "flow", "file": run.File, "flow_root": run.Root}
 	if run.App != "" && run.Build.Bundle == "" { // else the device was judged by its bundle id, and the name may be another app's by now
@@ -796,7 +807,12 @@ func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, 
 	var out bytes.Buffer
 	runCtx, stop := context.WithTimeout(ctx, replayWall)
 	defer stop()
-	ran, err := u.Flows.Run(runCtx, &ports.FlowStep{Env: c.Env, Stdout: &out, Stderr: io.Discard, Output: string(wire.OutputJSON),
+	// A step that is a call on the device itself (pressKey home, setDarkMode, addMedia) would wait for this one's turn for ever.
+	back := func() <-chan struct{} { return nil }
+	if c.StandAside != nil {
+		back = c.StandAside()
+	}
+	ran, err := u.Flows.Run(runCtx, &ports.FlowStep{Env: env, Stdout: &out, Stderr: io.Discard, Output: string(wire.OutputJSON),
 		Device: string(c.Device), Args: args.Argv(), RunOwnerOnly: c.RunOwnerOnly, Tree: copier(cut)})
 	var report struct {
 		Failure struct {
@@ -808,20 +824,27 @@ func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, 
 		OK      bool   `json:"ok"`
 	}
 	_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &report)
+	again := true // the device is this call's again: what comes now looks at its screen and may pause it
+	if resumed := back(); resumed != nil {
+		limit := time.NewTimer(turnWait)
+		defer limit.Stop()
+		select {
+		case <-resumed:
+		case <-ctx.Done():
+			again = false
+		case <-limit.C:
+			again = false
+		}
+	}
 	switch {
 	case err != nil && !ran.Started:
 		return "the flow did not start (" + err.Error() + ")"
+	case ran.Code == 0 && report.OK && !again:
+		return "another call had the device when the flow had ended"
 	case ran.Code == 0 && report.OK:
 		return ""
 	case report.Failure.Cmd != "":
-		step := fmt.Sprint(report.Failure.Step)
-		if dropped { // the engine numbered the steps of the flow without its launch
-			var k int
-			if _, scanErr := fmt.Sscan(step, &k); scanErr == nil {
-				step = fmt.Sprint(k + 1)
-			}
-		}
-		return "step " + step + " (" + report.Failure.Cmd + "): " + report.Failure.Error
+		return "step " + fmt.Sprint(report.Failure.Step) + " (" + report.Failure.Cmd + "): " + report.Failure.Error
 	}
 	return cmp.Or(report.Message, fmt.Sprintf("the flow ended with status %d", ran.Code))
 }

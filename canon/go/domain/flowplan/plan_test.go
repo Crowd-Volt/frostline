@@ -70,10 +70,7 @@ func TestFindTakesAStateOrAStepNumber(t *testing.T) {
 
 func TestCutKeepsTheHeaderAndTheFirstNSteps(t *testing.T) {
 	p := read(t, "ignite.yaml")
-	cut, dropped := p.Cut(8, false)
-	if dropped {
-		t.Fatal("dropped a launch it was not asked to")
-	}
+	cut := p.Cut(8)
 	q, err := Read(cut)
 	if err != nil {
 		t.Fatal(err)
@@ -81,23 +78,9 @@ func TestCutKeepsTheHeaderAndTheFirstNSteps(t *testing.T) {
 	if len(q.Steps) != 8 || q.Steps[7].Shot != "login-error" || !strings.HasPrefix(cut, "# Review states") || !strings.Contains(cut, "appId: com.helloworld\n") {
 		t.Fatalf("cut:\n%s", cut)
 	}
-	whole, _ := p.Cut(len(p.Steps), false)
+	whole := p.Cut(len(p.Steps))
 	if r, err := Read(whole); err != nil || r == nil || len(r.Steps) != 19 {
 		t.Fatalf("the whole flow lost steps: %v %+v", err, r)
-	}
-}
-
-func TestCutDropsOnlyAPlainLeadingLaunch(t *testing.T) {
-	plain := read(t, "paritylab.yaml")
-	cut, dropped := plain.Cut(4, true)
-	q, err := Read(cut)
-	if err != nil || !dropped || len(q.Steps) != 3 || q.Steps[0].Cmd != "openLink" {
-		t.Fatalf("dropped %v err %v cut:\n%s", dropped, err, cut)
-	}
-	cleared := read(t, "ignite.yaml") // launchApp with clearState: never dropped
-	cut, dropped = cleared.Cut(3, true)
-	if q, err := Read(cut); err != nil || q == nil || dropped || len(q.Steps) != 3 {
-		t.Fatalf("dropped a launch with options:\n%s", cut)
 	}
 }
 
@@ -199,7 +182,7 @@ func FuzzRead(f *testing.F) {
 		if n < 0 || n > len(p.Steps) {
 			return
 		}
-		cut, _ := p.Cut(n, n%2 == 0)
+		cut := p.Cut(n)
 		if n > 0 {
 			if q, err := Read(cut); err == nil && len(q.Steps) > n {
 				t.Fatalf("cut to %d has %d steps", n, len(q.Steps))
@@ -235,8 +218,8 @@ func TestAReviewFlowsCheckpointsAreItsStates(t *testing.T) {
 	if got := p.States(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("\n got %+v\nwant %+v", got, want)
 	}
-	cut, dropped := p.Cut(8, true)
-	if q, err := Read(cut); err != nil || q == nil || !dropped || len(q.Steps) != 7 || q.Steps[2].Cmd != "tapOn" {
+	cut := p.Cut(8)
+	if q, err := Read(cut); err != nil || q == nil || len(q.Steps) != 8 || q.Steps[3].Cmd != "tapOn" {
 		t.Fatalf("cut (%v):\n%s", err, cut)
 	}
 }

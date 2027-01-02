@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import plistlib
 import subprocess
 import unittest
 from pathlib import Path
@@ -146,12 +147,27 @@ class Question(unittest.TestCase):
 
 class Starts(unittest.TestCase):
     def run_flow(
-        self, step: str, *, runs: bool = True, answers: dict[str, dict] | None = None
+        self,
+        *steps: str,
+        runs: bool = True,
+        answers: dict[str, dict] | None = None,
+        asks: tuple[str, ...] = (),
+        chosen: bool = False,
     ) -> tuple[list[str], dict[str, Any]]:
-        """what the phone is asked for a flow of this one launchApp, in order, and the step's own words; RUNS: the app is up"""
-        flow = Path(scratch_dir(self.addCleanup)) / "flow.yaml"
-        flow.write_text(f"appId: {APP}\n---\n- launchApp: {step}\n")
-        session = {"id": "s1", "state": "ready", "app": {"bundle_id": APP}}
+        """what the phone is asked for a flow of these launchApps, in order, and the last step's own words; RUNS: the app is up; ASKS: what its
+        Info.plist says it may ask for; CHOSEN: the app is given with --app"""
+        folder = Path(scratch_dir(self.addCleanup))
+        flow = folder / "flow.yaml"
+        flow.write_text(
+            f"appId: {APP}\n---\n" + "".join(f"- launchApp: {s}\n" for s in steps)
+        )
+        app = folder / "slot" / "expanded" / "Mine.app"
+        app.mkdir(parents=True)
+        keys = {f"NS{name}UsageDescription": "We ask." for name in asks}
+        (app / "Info.plist").write_bytes(plistlib.dumps(keys))
+        where = {"dir": str(folder / "slot"), "app_name": "Mine.app"}
+        where["source"] = str(app)
+        session = {"id": "s1", "state": "ready", "app": {"bundle_id": APP, **where}}
         did: list[str] = []
         up = [runs]
 
@@ -190,8 +206,90 @@ class Starts(unittest.TestCase):
             ),
             mock.patch.object(F.subprocess, "run", front),
         ):
-            said = F.flow_step(session, F.flow_load(flow)[1][0], flow.parent, {})
+            state: dict[str, Any] = {}
+            if chosen:
+                state["launch_selection"] = {"bundle_id": APP, "app": str(app)}
+            for step in F.flow_load(flow)[1]:
+                said = F.flow_step(session, step, flow.parent, state)
+        self.state = state
         return did, said
+
+    def setUp(self) -> None:
+        now = {"answer": None, "default": False, "said": [], "tapped": set()}
+        self.addCleanup(F.FLOW_NOTIFICATIONS.update, now)
+        F.FLOW_NOTIFICATIONS.update(now)
+
+    def test_without_permissions_all_that_the_app_asks_for_is_allowed(self) -> None:
+        asks = ("Camera", "CalendarsFullAccess", "FaceID")
+        did, said = self.run_flow("{}", asks=asks)
+        self.assertEqual(did, ["grant calendar", "grant camera", "start []"])
+        self.assertEqual(said["permissions"], ["grant calendar", "grant camera"])
+        self.assertEqual(said["permissions_by"], "default: allow")
+        self.assertEqual(said["permissions_left"], ["faceid"])
+        self.assertEqual(F.FLOW_NOTIFICATIONS["answer"], "allow")
+        self.assertEqual(self.run_flow("{}", asks=asks, chosen=True), (did, said))
+
+    def test_an_app_that_asks_for_nothing_starts_as_before(self) -> None:
+        for step in ("{}", "{clearState: true}"):
+            did, said = self.run_flow(step)
+            self.assertEqual(did[0], "prepared phone")
+            self.assertNotIn("permissions", said)
+            self.assertEqual(F.FLOW_NOTIFICATIONS["answer"], "allow")
+
+    def test_what_is_allowed_is_not_set_again(self) -> None:
+        set_once = ["grant camera", "start []"]
+        did, said = self.run_flow("{}", "{}", asks=("Camera",))
+        self.assertEqual(did, [*set_once, "prepared phone", "start []"])
+        self.assertNotIn("permissions", said)
+        did, _ = self.run_flow("{}", "{clearState: true}", asks=("Camera",))
+        again = ["reset all", "grant camera", "start cleared, keeps permissions []"]
+        self.assertEqual(did, [*set_once, *again])
+        did, _ = self.run_flow("{permissions: {camera: deny}}", "{}", asks=("Camera",))
+        self.assertEqual(did, ["revoke camera", "start []", *set_once])
+
+    def test_what_the_flow_names_wins_over_the_default(self) -> None:
+        for asked, did in (
+            ("{all: unset}", "reset camera"),
+            ("{camera: deny}", "revoke camera"),
+        ):
+            done, said = self.run_flow(f"{{permissions: {asked}}}", asks=("Camera",))
+            self.assertIn(did, done)
+            self.assertNotIn("grant camera", done)
+            self.assertNotIn("permissions_by", said)
+            self.assertIsNone(F.FLOW_NOTIFICATIONS["answer"])
+
+    def test_a_default_that_cannot_be_set_is_told_and_fails_nothing(self) -> None:
+        broken = {"ok": False, "error": "device-failed", "message": "broken"}
+        _, said = self.run_flow(
+            "{}", asks=("Camera", "Siri"), answers={"camera": broken}
+        )
+        self.assertEqual(said["permissions"], ["grant siri"])
+        self.assertEqual(said["permissions_left"], ["camera"])
+
+    def test_up_state_started_the_app_for_this_flow(self) -> None:
+        with mock.patch.dict(F.os.environ, {"FROSTLINE_FLOW_STARTED": "1"}):
+            self.assertEqual(self.run_flow("{}")[0], [])
+            self.assertEqual(
+                self.run_flow("{}", "{}")[0], ["prepared phone", "start []"]
+            )
+            did, _ = self.run_flow("{}", asks=("Camera",))
+            self.assertEqual(did, ["grant camera", "start []"])
+            did, _ = self.run_flow("{clearState: true}")
+            self.assertEqual(did[-1], "start cleared []")
+
+    def test_a_missed_question_says_why_it_did_not_come(self) -> None:
+        self.run_flow("{}", asks=("Camera",))
+        for text in ("Allow", "Allow While Using App", "Ask App Not to Track"):
+            self.assertIn(
+                "{permissions: {all: unset}}",
+                F.flow_no_question(self.state, {"text": text}),
+            )
+        for sought in ({"text": "Log in"}, {"id": "allow"}):
+            self.assertEqual(F.flow_no_question(self.state, sought), "")
+        self.run_flow("{}")
+        self.assertEqual(F.flow_no_question(self.state, {"text": "Allow"}), "")
+        self.run_flow("{permissions: {camera: allow}}", asks=("Camera",))
+        self.assertEqual(F.flow_no_question(self.state, {"text": "Allow"}), "")
 
     def test_the_arguments_are_of_this_start(self) -> None:
         did, said = self.run_flow("{arguments: {isTest: '1'}}")

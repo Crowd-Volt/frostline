@@ -192,13 +192,18 @@ func (w *stateWorld) copyAt(key, id, state string, step int, by string, picture 
 
 func stateCall(t *testing.T, h *Up, device, raw string, edit func(*service.Request)) (map[string]any, service.Reply) {
 	t.Helper()
+	return stateCallIn(t.Context(), t, h, device, raw, edit)
+}
+
+func stateCallIn(ctx context.Context, t *testing.T, h *Up, device, raw string, edit func(*service.Request)) (map[string]any, service.Reply) {
+	t.Helper()
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001}}, Args: addArgs0(t, "up", raw),
 		Stdout: &out, Stderr: io.Discard, Output: wire.OutputJSON, Device: wire.DeviceID(device)}
 	if edit != nil {
 		edit(c)
 	}
-	reply, err := h.Handle(t.Context(), c)
+	reply, err := h.Handle(ctx, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,8 +382,8 @@ func TestUpStatePausedLeavesACopy(t *testing.T) {
 	}
 }
 
-// A device that runs nothing is started with the run's app, and the flow replays without its own launch.
-func TestUpStateStartsTheRunsAppAndDropsTheFlowsLaunch(t *testing.T) {
+// A device that runs nothing is started with the run's app, and the flow's engine knows of that start.
+func TestUpStateStartsTheRunsAppAndTellsTheFlow(t *testing.T) {
 	w := newStateWorld(t)
 	h := w.up()
 	w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
@@ -394,8 +399,51 @@ func TestUpStateStartsTheRunsAppAndDropsTheFlowsLaunch(t *testing.T) {
 	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" {
 		t.Fatalf("ups %q answer %v", upped, answer)
 	}
-	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
-		t.Fatalf("the launch was replayed:\n%s", cut)
+	if w.engine.got.Env[flowStarted] != "1" {
+		t.Fatalf("the engine is not told of the start: %v", w.engine.got.Env)
+	}
+}
+
+// A flow's step may be a call on the device itself (pressKey home): while the flow runs the up stands aside for it, and it has its turn
+// again before it looks at the screen.
+func TestUpStateStandsAsideWhileTheFlowRuns(t *testing.T) {
+	for name, ends := range map[string]bool{"the turn comes back": false, "the call ends first": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newStateWorld(t)
+			h := w.up()
+			screen := &fakeScreen{labels: []string{"Trail running shoes"}}
+			h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(*ports.BootSpec) {
+				w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3"}))
+			}}
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			did := []string{}
+			_, reply := stateCallIn(ctx, t, h, "mia-3", `{"state":"0123456789ab:success"}`, func(c *service.Request) {
+				c.StandAside = func() func() <-chan struct{} {
+					if w.engine.got != nil {
+						t.Error("it stood aside after the flow")
+					}
+					did = append(did, "aside")
+					return func() <-chan struct{} {
+						if w.engine.got == nil {
+							t.Error("it asked for its turn before the flow ran")
+						}
+						did = append(did, "back")
+						if ends {
+							end()
+							return make(chan struct{})
+						}
+						w.screens["mia-3"] = screen // nothing reads the screen before the turn is back
+						resumed := make(chan struct{})
+						close(resumed)
+						return resumed
+					}
+				}
+			})
+			if !slices.Equal(did, []string{"aside", "back"}) || (reply.Err != nil) != ends {
+				t.Fatalf("%q, %+v", did, reply.Err)
+			}
+		})
 	}
 }
 
@@ -427,8 +475,8 @@ func TestUpStateReplaysOntoATakenDeviceFromAFreshLaunch(t *testing.T) {
 	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" || answer["session"] != "fresh" {
 		t.Fatalf("ups %q answer %v", upped, answer)
 	}
-	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
-		t.Fatalf("the launch was replayed:\n%s", cut)
+	if w.engine.got.Env[flowStarted] != "1" {
+		t.Fatalf("the engine is not told of the start: %v", w.engine.got.Env)
 	}
 }
 
