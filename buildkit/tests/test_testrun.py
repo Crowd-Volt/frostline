@@ -261,8 +261,38 @@ class Runs(Case):
             for runs, words in ((1, []), (4, asked)):
                 self.runs = runs
                 self.ran(self.bundle(kind, tests=('testOne',)), [('testOne', 'passed')], junit=passed)
+                words = words if kind == 'hosted' else []                           # `test xctest --headless` refuses them: nothing would run
                 self.assertEqual([self.words()[at:at + 3] for at, one in enumerate(self.words()) if one == asked[0]], [words] if words else [])
                 self.assertEqual('--test-iterations' in self.words(), bool(words))
+
+    def test_failed_tests_without_an_app_run_again_one_by_one(self):
+        def junit(**tests): return '<testsuites>%s</testsuites>' % ''.join('<testcase classname="ShopTests.ShopTests" name="%s" time="0.1">%s</testcase>' % one for one in tests.items())
+        red, died = '<failure>ShopTests/ShopTests.swift:%d: planted</failure>', '<error/>'
+        names, self.runs = ('testOne', 'testTwo', 'testThree'), 3
+        whole = junit(testOne=red % 4, testTwo=red % 5, testThree='')
+        answer = {'ok': False, 'finished': None, 'message': 'exit status 1'}
+        results, lacking = self.ran(self.bundle('logic', tests=names), junit=[whole, junit(testOne=''), junit(testTwo=red % 6), junit(testTwo=died)], answer=answer)
+        self.assertEqual([(one.name.rpartition('/')[2], one.state, [each[0] for each in one.tries]) for one in results],
+                         [('testOne', 'flaky', ['failed', 'passed']), ('testTwo', 'failed', ['failed', 'failed', 'crashed']), ('testThree', 'passed', [])])
+        self.assertEqual([one.failures[0][1:] for one in results[:2]], [('4', 'planted'), ('5', 'planted')], 'what the first run said stays')
+        self.assertEqual(lacking, [])
+        self.assertEqual([[words[at + 1] for at, one in enumerate(words) if one == '--only'] for words in self.said(self.frostline)], [[], ['ShopTests/testOne'], ['ShopTests/testTwo'], ['ShopTests/testTwo']])
+
+    def test_a_run_without_an_answer_leaves_the_first_one(self):
+        self.runs = 3
+        first = '<testsuites><testcase classname="ShopTests.ShopTests" name="testOne" time="0.1"><failure>ShopTests/ShopTests.swift:4: planted</failure></testcase></testsuites>'
+        phone, asked = self.phone(), []
+        once = phone.once
+
+        def one_answer(*words):
+            asked.append(words)
+            if len(asked) > 1:
+                raise testrun.Unproved('nothing ran')
+            return once(*words)
+        phone.once = one_answer
+        self.file('answer.json', json.dumps({'said': {'ok': False}, 'log': {'headless': []}, 'app': {}, 'junit': first}))
+        results, _ = phone.run(self.bundle('logic', tests=('testOne',)))
+        self.assertEqual(([(one.state, one.tries) for one in results], len(asked)), ([('failed', [])], 2))
 
     def test_a_test_that_passes_when_it_runs_again(self):
         """It is right, and what it said the first time stays: in an app from summary.json, without one from JUnit's file"""
@@ -299,6 +329,15 @@ class Runs(Case):
             self.assertEqual(out.getvalue().splitlines()[-1], last)
             self.assertIn('/a/B.swift:4: warning: ShopTests/ShopTests/testOne: failed at first and passed when it ran again: planted\n', out.getvalue())
             self.assertIn('flaky    ShopTests/ShopTests/testOne (0.500 s)\n', out.getvalue())
+
+    def test_a_person_is_told_that_a_failed_test_ran_again(self):
+        """Without it nobody can tell a test that fails each time from one that was not run again"""
+        command, red = load('swb/commands/test.py'), testrun.Result('T/S/red', 'failed', 0.5, [('', '', 'planted')])
+        for tries, line in ([], 'failed   T/S/red (0.500 s)'), ([('failed', 0.5, []), ('failed', 0.1, []), ('crashed', None, [])], 'failed   T/S/red (0.500 s), it ran 3 times and never passed'):
+            red.tries = tries
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(command.tell([(self.bundle(), [red], [])], 1.0, ''), 1)
+            self.assertIn(line, out.getvalue().splitlines())
 
     def test_a_class_that_ends_in_its_setup(self):
         said = {'ok': False, 'finished': True, 'skipped_classes': ['ShopTests.ShopTests']}

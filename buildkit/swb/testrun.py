@@ -205,13 +205,35 @@ class Phone:
             now, lacking = self.once(rest, kept / 'after-a-crash', int(end - time.monotonic()))
             results = [one for one in results if one.state != 'missing'] + now
             kept = kept / 'after-a-crash'
+        if bundle.kind == 'logic' and self.runs > 1:
+            self.again(bundle, results, end)
         return results, lacking
+
+    def again(self, bundle, results, end):
+        """Run the tests of BUNDLE, which has no app, that failed or crashed again, each alone in a program of its own, as often as RUNS says. In an app Frostline does it; `test xctest --headless` has no word for it."""
+        for at, one in enumerate(results):
+            if one.state not in ('failed', 'crashed') or not one.test:
+                continue
+            alone, tries = copy.copy(bundle), [(one.state, one.seconds, one.failures)]
+            alone.chosen = [one.test]
+            while len(tries) < self.runs and one.state != 'flaky' and end - time.monotonic() > 10:
+                try:
+                    now, _ = self.once(alone, self.folder(bundle) / 'again' / ('%d-%d' % (at + 1, len(tries) + 1)), int(end - time.monotonic()))
+                except Unproved:                                                    # the first run stands: this one says nothing
+                    break
+                found = next((each for each in now if each.test is one.test), None)
+                if not found:
+                    break
+                tries.append((found.state, found.seconds, found.failures))
+                if found.state in ('passed', 'expected_failure'):
+                    one.state = 'flaky'
+            one.tries = tries if len(tries) > 1 else []
 
     def once(self, bundle, kept, seconds):
         kept.mkdir(parents=True)
         hang = self.hang or (600 if bundle.kind == 'ui' else 150)
         words = ['--target', bundle.name, '--junit', kept / 'junit.xml', '--test-hang', hang, *(word for one in bundle.shown for word in ('--same-path', one))]
-        words += ['--retry-tests-on-failure', '--test-iterations', self.runs] if self.runs > 1 else []
+        words += ['--retry-tests-on-failure', '--test-iterations', self.runs] if self.runs > 1 and bundle.kind != 'logic' else []
         if bundle.kind == 'logic':                                                  # the phone stays up after them, for the next of this kind
             only = [word for test in bundle.chosen or () for word in ('--only', test.identifier)]
             said = self.ask(['--headless', *words, *only, '--timeout', seconds, '--up=settings', *flb.KIND], kept / 'test.log', self.minutes + 15)

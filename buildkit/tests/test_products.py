@@ -115,7 +115,7 @@ class Products(Stands):
         again = ['-retry-tests-on-failure', '-test-iterations', '5']
         for action in ('test-without-building', 'test'):
             self.assertEqual((self.runs(action, *LINE), self.runs(action, *LINE, *again)), ({None}, {'5'}), action)
-        self.assertEqual(self.runs('test-without-building', '-xctestrun', self.folder / names[1], '-retry-tests-on-failure'), {'3'})
+        self.assertEqual(self.runs('test-without-building', '-xctestrun', self.folder / names[1], '-retry-tests-on-failure'), {'3', None}, 'None: the target without an app, whose tests flb runs again by itself')
         self.line('build-for-testing', *LINE, '-testPlan', 'Few')
         self.assertEqual(self.made(), names, 'the file of the other plan stays as it is')
         self.assertIn('has no test plan No', self.line('build-for-testing', *LINE, '-testPlan', 'No', code=65).stderr)
@@ -325,7 +325,12 @@ class Products(Stands):
         self.assertIn('passed   Kit/KitTests/testA', self.line('test-without-building', '-xctestrun', self.dir / 'elsewhere/Kit-Package_iphonesimulator27.3-arm64.xctestrun', cwd='.').stdout)
         self.assertNotIn('--same-path', self.said(self.frostline)[-2], 'no folder of the machine that built it')
         self.assertIn('passed   Kit/KitTests/testA', self.line('test', *line, cwd='Kit').stdout)
-        self.assertEqual(self.runs('test', *line, '-retry-tests-on-failure', cwd='Kit'), {'3'})
+        self.assertEqual(self.runs('test', *line, '-retry-tests-on-failure', cwd='Kit'), {None}, 'Frostline refuses these words without an app')
+        self.tests['Kit']['KitTests/testA'] = 'failed'
+        for words, times in ((), 1), (('-retry-tests-on-failure',), 3):
+            before = len(self.said(self.frostline))
+            self.line('test', *line, *words, code=65, cwd='Kit')
+            self.assertEqual(len([one for one in self.said(self.frostline)[before:] if '--junit' in one]), times)
         self.assertIn('does not contain a scheme named "No"', self.line('build-for-testing', '-scheme', 'No', '-sdk', 'iphonesimulator', code=65, cwd='Kit').stderr)
         self.assertIn('there is no test target Nope; there are: KitTests', self.line('build-for-testing', *line, '-only-testing:Nope', code=65, cwd='Kit').stderr)
 
