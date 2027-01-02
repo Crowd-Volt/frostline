@@ -52,7 +52,7 @@ static void mDNS_Deregister(mDNS *m, AuthRecord *r) { for (int k = 0; k < 16; k+
 @FUNCTIONS@
 int main(void)
 {
-    NetworkInterfaceInfo six = {0, "eth0", {mDNSAddrType_IPv6}}, other = {&six, "docker0", {mDNSAddrType_IPv4, {{{172, 17, 0, 1}}}}}, eth = {&other, "eth0", {mDNSAddrType_IPv4, {{{10, 0, 0, 5}}}}};
+    NetworkInterfaceInfo six = {0, "eth0", {mDNSAddrType_IPv6}}, other = {&six, "docker0", {mDNSAddrType_IPv4, {{{198, 51, 100, 1}}}}}, eth = {&other, "eth0", {mDNSAddrType_IPv4, {{{192, 0, 2, 5}}}}};
     mDNS m = {&eth, {"box.local."}};
     for (int turn = 0; turn < 2; turn++) {
         SetupOwnAddresses(&m);
@@ -110,10 +110,10 @@ class OwnName(unittest.TestCase):
                 [program], capture_output=True, text=True, timeout=30, check=True
             )
         once = [
-            "box.local. eth0 10.0.0.5",
-            "box.local. any 10.0.0.5",
-            "box.local. docker0 172.17.0.1",
-            "box.local. any 172.17.0.1",
+            "box.local. eth0 192.0.2.5",
+            "box.local. any 192.0.2.5",
+            "box.local. docker0 198.51.100.1",
+            "box.local. any 198.51.100.1",
             "left 0",
         ]
         self.assertEqual(done.stdout.splitlines(), once * 2)
