@@ -2272,7 +2272,7 @@ GO_PIN_SCRIPT = 'canon/stack/kit/go-pins.sh'
 GORU_TOOLS = 'canon/stack/tools/'
 GORU_BROKER = ('canon/go/codemode/run/', 'canon/go/cli/coderun/')
 # the scripts of a flow run in the same worker; flow_script_linux_test.go runs their Python tests with it
-GORU_FLOWS = ('canon/stack/tools/frostline_flow_script.py', 'canon/stack/tools/tests/test_flow_script.py')
+GORU_FLOWS = ('canon/stack/tools/frostline_flow_script.py', 'canon/stack/tools/tests/flow_script_worker.py')
 
 
 def goru_input(path):

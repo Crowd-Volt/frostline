@@ -19,11 +19,11 @@ func TestAFlowsScriptsInTheRealWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(t.Context(), "python3", "-B", "-W", "ignore", "-m", "unittest", "discover", "-s", "tests", "-p", "test_flow_script.py") //nolint:gosec // the repository's own test
+	command := exec.CommandContext(t.Context(), "python3", "-B", "-W", "ignore", "-m", "unittest", "discover", "-s", "tests", "-p", "flow_script_worker.py") //nolint:gosec // the repository's own test
 	command.Dir = tools
 	command.Env = append(os.Environ(), "FROSTLINE_TEST_GORU="+goru)
 	out, err := command.CombinedOutput()
-	if err != nil || strings.Contains(string(out), "skipped") {
+	if err != nil || !strings.Contains(string(out), "\nOK\n") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }

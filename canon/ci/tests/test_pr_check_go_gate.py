@@ -157,7 +157,7 @@ class Plan(Tree):
     def test_the_jails_go_suite_runs_for_the_worker_the_broker_and_the_run_front_and_for_a_release(self):
         for path in ('canon/stack/tools/goru-worker/goru_containment_test.go', 'canon/stack/tools/goru-worker/main.go',
                      'canon/stack/tools/prelude.js', 'canon/go/codemode/run/broker_linux.go', 'canon/go/cli/coderun/coderun_linux.go',
-                     'canon/stack/tools/frostline_flow_script.py', 'canon/stack/tools/tests/test_flow_script.py'):
+                     'canon/stack/tools/frostline_flow_script.py', 'canon/stack/tools/tests/flow_script_worker.py'):
             argv, env = self.plan([path])
             self.assertEqual((argv[-1], env['FROSTLINE_GORU_TESTS']), ('all', '1'), path)
         for path in ('canon/go/domain/x.go', 'canon/stack/tools/verbs.json', 'canon/ci/pr_check.py'):
