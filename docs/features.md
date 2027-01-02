@@ -476,10 +476,10 @@ Frostline runs a subset of Maestro:
 | **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `inputRandomText` and the like, `copyTextFrom`, `pressKey`, `back` |
 | **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd` |
 | **Fold an iPhone Duo** | `devicePosture`, a step of Frostline's own |
-| **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values |
+| **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values, `runScript`, `evalScript` (JavaScript with `output` and `json()`, in a closed worker: no network, no files) |
 | **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
 | **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
-| **Not supported** | `runScript`, `evalScript`, airplane mode, the AI commands |
+| **Not supported** | `http` and `faker` in a script, airplane mode, the AI commands |
 
 A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
 what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
