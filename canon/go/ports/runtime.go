@@ -129,6 +129,7 @@ type BootSpec struct {
 	TimeScale       *int64   `json:"time_scale,omitempty"`
 	Timeout         *float64 `json:"timeout,omitempty"`
 	Timezone        *string  `json:"timezone,omitempty"`
+	Date            *string  `json:"date,omitempty"`
 	UITimeout       *float64 `json:"ui_timeout,omitempty"`
 	Variant         *string  `json:"variant,omitempty"`
 	// Runtime is the setup key of the opt-in runtime `up --runtime` admitted (the launch's runtime.<key> token); nil: the default.

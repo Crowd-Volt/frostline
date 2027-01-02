@@ -212,6 +212,12 @@ class UpArgs:
         metavar="ZONE",
         help="the device time zone, e.g. America/New_York (default: your TZ, else this machine's zone, as a simulator follows its Mac); the status bar clock and the app's dates follow it",
     )
+    date: str | None = flag(
+        None,
+        "--date",
+        metavar="DATE",
+        help='start the phone on another date: 2027-12-31, "2027-12-31 23:58" in the phone\'s time zone, or +3d (m, h, d, w; earlier is --date=-3d). Its clock runs on from there, for the app, iOS and the status bar. This launch only; servers and their certificates keep the real date, so an https call can fail on a date far away',
+    )
     status_bar_941: bool = flag(
         False,
         "--status-bar-941",
