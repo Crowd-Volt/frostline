@@ -949,6 +949,10 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		_ = conn.SetDeadline(time.Now().Add(symbolicateWait + 5*time.Second))
 		return s.placeReply(ctx, frames)
 	}
+	if ask, asked := strings.CutPrefix(line, "tree "); asked {
+		_ = conn.SetDeadline(time.Now().Add(treeAll + 5*time.Second))
+		return s.treeReply(ctx, ask)
+	}
 	switch line {
 	case "errors":
 		return s.errorsReply(ctx)
