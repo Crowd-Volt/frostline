@@ -5,6 +5,8 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
+#include <sys/resource.h>
+#include "windowless.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -1241,6 +1243,21 @@ static int fl_engine_drawing(UIViewController *vc, unsigned depth, int *seen) {
     if (vc.presentedViewController) if (!fl_engine_drawing(vc.presentedViewController, depth + 1, seen)) ok = 0;
     return ok;
 }
+/* an active app with no window of its own (windowless.h). Our status bar (linux-ui-observer/status_bar.m) is a window in the app's scene, there from the
+ * app's first window on: it is not the app's (MEASURED: an engine whose launch window had gone was never called windowless). */
+static void fl_windowless_check(UIApplication *app) {
+    static fl_windowless w;
+    if (w.said) return;
+    int has = 0; Class bar = NSClassFromString(@"FSBBandWindow");
+    for (UIScene *sc in app.connectedScenes) if ([sc isKindOfClass:[UIWindowScene class]]) for (UIWindow *own in ((UIWindowScene *)sc).windows) if (!own.hidden && ![own isKindOfClass:bar]) has = 1;
+    struct rusage u; double cpu = getrusage(RUSAGE_SELF, &u) ? 0 : u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
+    if (fl_windowless_look(&w, has, fl_now_s(), cpu)) {
+        char d[96]; snprintf(d, sizeof d, "looks=%u idle=%u armed_s=%.1f", w.all, w.idle, fl_ready_arm_s ? fl_now_s() - fl_ready_arm_s : -1.0);
+        fl_milestone("no-window", d); return;
+    }
+    static BOOL due; if (due || has) return;   /* a still app has no pass of its own: one waking at a time */
+    due = YES; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FL_WINDOWLESS_LOOK_S * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ due = NO; });
+}
 static void fl_ready_check(void) {
     fl_ready_n++;
     if (!fl_ready_first_s) fl_ready_first_s = fl_now_s();
@@ -1252,7 +1269,7 @@ static void fl_ready_check(void) {
         for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow && !w.hidden) { key = w; sceneClass = NSStringFromClass([sc class]); }
     }
     UIViewController *root = key.rootViewController;
-    if (!key) { fl_ready_held[1]++; return; }
+    if (!key) { fl_ready_held[1]++; fl_windowless_check(app); return; }
     if (!root || !root.isViewLoaded || root.view.window != key) { fl_ready_held[2]++; return; }
     if (key.layer.needsLayout || root.view.layer.needsLayout) { fl_ready_held[3]++; return; }
     { int seen = 0;

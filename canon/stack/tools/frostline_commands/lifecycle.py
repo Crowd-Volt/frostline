@@ -1177,7 +1177,11 @@ def _relaunch(
     )  # REVIEW-1586 S2: inside the caller's limit
     while True:
         ctx = host.context_id(fr)
-        if ctx or host.time.time() >= ctx_end:
+        if (
+            ctx
+            or getattr(watch, "by", None) == "no-window"
+            or host.time.time() >= ctx_end
+        ):
             break
         host.time.sleep(0.25)
     phase.update(home=round(home - t0, 2))
@@ -1192,8 +1196,10 @@ def _relaunch(
         )
         if watch.ready_wait_ms is not None:
             phase["ready_wait_ms"] = watch.ready_wait_ms
-            if watch.reason:
-                phase["ready_reason"] = watch.reason
+        if watch.reason and (
+            watch.ready_wait_ms is not None or watch.by == "no-window"
+        ):
+            phase["ready_reason"] = watch.reason
     rec = {
         "generation": host._generation(fr),
         "t0": t0,
@@ -1221,9 +1227,17 @@ def _relaunch(
         context=ctx or cur.get("context"),
         **names,
     )
+    # `look` goes by the record: the app of this launch has no window of its own, or has one again
+    by = getattr(watch, "by", None)
+    now = (
+        {"ready_by": by, "ready_reason": watch.reason}
+        if "no-window" in (by, cur.get("ready_by"))
+        else {}
+    )
+    cur.update(now)
     rows = relaunch_rows(cur, rec)
     cur.update(rows)
-    fields = ("state", "generation", "context", *rows, *names)
+    fields = ("state", "generation", "context", *now, *rows, *names)
     _record_relaunch(host, cur, fields, t0)
     services_are_from(build)
     host.counter_set(cur, "reload", home)

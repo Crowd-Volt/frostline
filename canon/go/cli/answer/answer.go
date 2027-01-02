@@ -51,7 +51,7 @@ var (
 
 // newsOfReady are the values of ready_by with which the app's own first screen is not what stands there. The short form then keeps ready_reason,
 // the one field that says so.
-var newsOfReady = []string{`"js-error"`, `"system-alert"`} //nolint:gochecknoglobals // a fixed table
+var newsOfReady = []string{`"js-error"`, `"no-window"`, `"system-alert"`} //nolint:gochecknoglobals // a fixed table
 
 // Writer passes on what one of those commands prints, line by line as it comes (`rn up --attach` answers and goes on), each
 // answer in its form.

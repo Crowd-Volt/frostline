@@ -963,6 +963,9 @@ def _milestone_lines(path, offset):
         os.close(fd)
 
 
+NO_WINDOW = b'frostline-milestone name=no-window '   # the app's own main thread: it has none (runtime/app-runner/windowless.h)
+
+
 class ReadyWatch:
     """canon4.11 H13 (causal readiness, audit rank 13): a generic app is ready when it says so: the observer's ui-ready
     milestone (P115: active, a foreground-active scene's visible key window with its root view loaded and laid out, the main
@@ -984,7 +987,10 @@ class ReadyWatch:
     (id add-warm-) of a held app with no embedded script (a dev client) is ready at its quiet first UI, or CAP_S after it.
     12-24: an app that shows a JavaScript error of its own will not mount the content that ui-ready waits for (MEASURED, a
     project whose first import throws: its red page stood at 8 s, `up` waited until 85 s and called it ready without a word). Ready
-    once the error is in the app's console log and its text on the screen (ready_by "js-error", the error in ready_reason)."""
+    once the error is in the app's console log and its text on the screen (ready_by "js-error", the error in ready_reason).
+    01-02: an app that opens no window of its own draws no first picture (MEASURED, a game engine started without a game: `up` never
+    answered, 3 of 3). The app's own main thread says so once it has stood still like that long enough (app-runner/windowless.h, which
+    also says how a slow app is told from it): ready_by "no-window"."""
     try:   # lab 3 v166: a caller's value now crosses sudo; one that is not a number keeps the default
         ALERT_S = float(os.environ.get('FROSTLINE_READY_ALERT_S', '0.5'))
     except ValueError:
@@ -1342,6 +1348,11 @@ class ReadyWatch:
                 al = re.search(rb'frostline-system-alert show [^\n]*?title="([^"\n]*)"', data)
                 if al:
                     self.alert = (now, al.group(1).decode(errors='replace')[:120])
+            if NO_WINDOW in data and not self.s.get('xct') and self.ready() is None and b'name=ui-ready ' not in data:
+                self.pixel, self.by = now, 'no-window'
+                self.reason = ('the app runs and has not opened a window of its own, so its screen is black, as it would be on an '
+                               'iPhone. If it should show something, read what it says: frostline logs')
+                return
             m = re.search(rb'frostline-milestone name=ui-ready ([^\n]*)', data)
             if m and self.hold_detail is None and self.deferred_candidate is None:
                 if self.hold_config and re.search(rb'(?:^| )content=timeout(?: |$)', m.group(1)):
@@ -1430,6 +1441,31 @@ class ReadyWatch:
     def awaits_word(self) -> bool:
         """the app's own line is awaited: a look at the screen, when one is due, keeps its own pace (deferred_sample_at)"""
         return self.path is not None and self.hold_detail is None and self.deferred_candidate is None and (self.deferred or self.interval() < 0.25)
+
+
+class StartWords:
+    """What the app of a start has said before its first picture. look() records where the app writes as soon as that is known, so that
+    `logs` answers while `up` still waits, and is true once the app has no window of its own (ReadyWatch says the same to the record):
+    such an app draws no first picture, and the wait for one ended after 300 s."""
+    LOOK_S = 0.5
+
+    def __init__(self, s: dict, update: Callable[..., None]) -> None:
+        self.s, self.update, self.next, self.offset = s, update, 0.0, 0
+        self.path: Path | None = None
+
+    def look(self) -> bool:
+        now = time.time()
+        if now < self.next:
+            return False
+        self.next = now + self.LOOK_S
+        if self.path is None:
+            run = own_app_run(self.s)
+            if run is None:
+                return False
+            self.path = run / 'stderr.log'
+            self.update(app_run=str(run))
+        data, self.offset = _milestone_lines(self.path, self.offset)
+        return NO_WINDOW in data
 
 
 class AppEnded:
@@ -6054,7 +6090,7 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
         return supervise_tail(s, proc, stop_file, update, run, None)
     ctx = None
     for _ in range(40):   # lab 2 wave 1b (H13): as the fixture path, wait up to 10 s for the context id
-        if claim_deadline != math.inf and (time.time() >= limit or stop_file.exists()):
+        if watch.by == 'no-window' or claim_deadline != math.inf and (time.time() >= limit or stop_file.exists()):
             break
         ctx = context_id(Path(s['frames']))
         if ctx:
@@ -6195,6 +6231,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         env['APP_MATCH'] = '%s/%s' % (app['app_name'], app['executable'])
     tl_path = run / 'run' / 'timeline.jsonl'
     first_ui = None
+    windowless, words = False, StartWords(s, update)
     deadline = (_claim_ui_deadline(s, time.time()) if (s.get('standby') or {}).get('claimed_at')   # lab 3 v198 (P2-9)
                 else time.time() + (s.get('ui_timeout') or 300))
     boost = LaunchBoost(s)
@@ -6205,6 +6242,9 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         ev = timeline(run / 'run')
         if 'first-ui-frame' in ev:
             first_ui = ev['first-ui-frame']
+            break
+        if app and not s.get('xct') and words.look():
+            windowless = True
             break
         if 'marker:kit-row' in ev:   # a row of this kit is wrong for this iOS and a check refused it: no picture comes
             break
@@ -6225,7 +6265,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
                 break
         news.rest()
     news.close()
-    if first_ui is None:
+    if first_ui is None and not windowless:
         _trace_abort(s)
     if overlay_source is not None:
         try:
@@ -6245,7 +6285,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
             return 8
         update(dev_overlay={'requested': requested, 'applied': applied})
     _claim_bound_check(s, stop_file, update)
-    if first_ui is None and app and proc.poll() is None and not stop_file.exists():
+    if first_ui is None and app and not windowless and proc.poll() is None and not stop_file.exists():
         # lab 2 wave 1 (H11): a generic app without UI keeps its session (screenshots, logs, snapshot, doctor) to the bound
         boost.end()
         s = read_session() or s
@@ -6260,7 +6300,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
                              stdout=open(run / 'readahead-record.json', 'wb'), stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True)
         return supervise_tail(s, proc, stop_file, update, run, None)
-    if first_ui is None:
+    if first_ui is None and not (windowless and proc.poll() is None and not stop_file.exists()):
         reason = (s.get('reason') or 'stop requested') if stop_file.exists() else 'no first UI frame within 300 s' if proc.poll() is None else 'run.sh exited before first UI'
         if reason.startswith('run.sh exited'):
             # tooling lane (wishlist 11-18, lab 5 and tooling): the launcher's own last line is the cause (an option it does not
@@ -6273,15 +6313,15 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         update(state='failed', ended=time.time())
         return 8
     import frostline_runs as FRU
-    deaf = FRU.deaf_app(s) if app else None
-    if not deaf:   # `wait --for first-ui` goes by either of the two: the picture of a deaf app comes into the record with the failed start
+    deaf = FRU.deaf_app(s) if app and first_ui is not None else None
+    if not deaf and first_ui is not None:   # `wait --for first-ui` goes by either of the two: the picture of a deaf app comes into the record with the failed start
         update(state='first-ui', first_ui=first_ui)
     if s.get('readahead_trace_stop'):   # lab 4 L4-0081: the first-touch tracer stops TAIL s after first UI
         try:
             Path(s['readahead_trace_stop']).touch()
         except OSError:
             pass
-    if deaf:
+    if deaf and first_ui is not None:
         boost.end()
         return _app_deaf_at_start(s, proc, stop_file, update, run, deaf['what'], first_ui)
     if app:
