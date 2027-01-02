@@ -183,6 +183,19 @@ static NSAttributedString *sa_text(NSString *s, CGFloat size, BOOL bold, CGColor
     return sa_text_aligned(s, size, bold, color, kCTTextAlignmentCenter, 0);
 }
 
+/* A button's title is of medium weight on the Mac ("Don't Allow" is 88.7 pt wide there; regular: 86). */
+static NSAttributedString *sa_button_text(NSString *s, CGColorRef color) {
+    NSMutableAttributedString *a = [sa_text(s, 17, NO, color) mutableCopy];
+    if (!a.length) return a;
+    CTFontRef font = (__bridge CTFontRef)[a attribute:(__bridge id)kCTFontAttributeName atIndex:0 effectiveRange:NULL];
+    NSDictionary *medium = @{ (__bridge id)kCTFontTraitsAttribute: @{ (__bridge id)kCTFontWeightTrait: @0.23 } };
+    CTFontDescriptorRef d = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)medium);
+    CTFontRef m = CTFontCreateCopyWithAttributes(font, 17, NULL, d);
+    if (m) { [a addAttribute:(__bridge id)kCTFontAttributeName value:(__bridge id)m range:NSMakeRange(0, a.length)]; CFRelease(m); }
+    CFRelease(d);
+    return a;
+}
+
 static CGFloat sa_height(NSAttributedString *a, CGFloat width) {
     if (!a.length) return 0;
     CTFramesetterRef fs = CTFramesetterCreateWithAttributedString((__bridge CFAttributedStringRef)a);
@@ -209,7 +222,7 @@ static int sa_lines(NSAttributedString *a, CGFloat width, CGFloat *first_baselin
 
 static CATextLayer *sa_text_layer(NSAttributedString *a, CGRect frame) {
     CATextLayer *t = [CATextLayer layer];
-    t.string = a; t.wrapped = YES; t.alignmentMode = kCAAlignmentCenter; t.contentsScale = 1; t.frame = frame;
+    t.string = a; t.wrapped = YES; t.alignmentMode = kCAAlignmentCenter; t.contentsScale = fl_screen_is_pad() ? 2 : 3; t.frame = frame;   /* the screen's own pixels, not one a point */
     return t;
 }
 
@@ -279,6 +292,39 @@ static id sa_filter(NSString *type, NSDictionary *values) {
  * (fg_blur_level) it is 8 pt wide in the middle of the platter and 4.4 near its edge, 6.0 over its height (test_glass_blur.py). The Mac's picture of
  * a notification prompt over its own page says the same: of all Gaussians 6 fits best (1.16 of 255 left, 3.9 with the 18 used here until now). */
 #define SA_BLUR_PT 6.0
+/* The platter's colour, MEASURED on Apple's simulator (iOS 26.5) over six pages in light and five in dark (test_system_alert_face.py has them): its luma
+ * is `bias` + `luma` of the (dimmed) page's, its colour `chroma` of the page's. One matrix: as a saturation and a tint over it, a strong colour was cut
+ * off at 0 before the tint came, and a light platter over a yellow page had 158 of blue where the Mac has 104; the dark one was one grey over all. */
+typedef struct { float bias, luma, chroma; } sa_face;
+#define SA_FACE_LIGHT {0.710f, 0.290f, 0.760f}
+#define SA_FACE_DARK {0.063f, 0.353f, 0.732f}
+typedef struct { float m[20]; } sa_matrix;   /* CAColorMatrix: rows r g b a, columns r g b a bias */
+static sa_matrix sa_face_matrix(BOOL dark) {
+    static const float w[3] = {0.2126f, 0.7152f, 0.0722f};
+    static const sa_face faces[2] = {SA_FACE_LIGHT, SA_FACE_DARK};
+    const sa_face a = faces[dark ? 1 : 0];
+    sa_matrix f = {{0}};
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < 3; k++) f.m[i * 5 + k] = (a.luma - a.chroma) * w[k] + (i == k ? a.chroma : 0);
+        f.m[i * 5 + 4] = a.bias;
+    }
+    f.m[18] = 1;
+    return f;
+}
+/* The platter's shadow on the page, MEASURED beside and under it at 1 to 29 pt: black, 6 in 100 (dark: 10), SA_SHADOW_PT soft, 8 pt down. It lies around the
+ * platter only: under it, it would darken what the glass takes its colour from. */
+#define SA_SHADOW_PT 16
+static CALayer *sa_shadow(CGRect plat, CGFloat radius, BOOL dark) {
+    CALayer *s = [CALayer layer]; s.frame = CGRectInset(plat, -64, -64);
+    CGRect in = CGRectInset(s.bounds, 64, 64);
+    CGPathRef shape = CGPathCreateWithRoundedRect(in, radius, radius, NULL);
+    s.shadowPath = shape; s.shadowColor = sa_rgba(0, 0, 0, 1); s.shadowOpacity = dark ? 0.10f : 0.06f; s.shadowRadius = SA_SHADOW_PT; s.shadowOffset = CGSizeMake(0, 8);
+    CAShapeLayer *around = [CAShapeLayer layer]; around.frame = s.bounds; around.fillRule = kCAFillRuleEvenOdd;
+    CGMutablePathRef ring = CGPathCreateMutable(); CGPathAddRect(ring, NULL, s.bounds); CGPathAddPath(ring, NULL, shape);
+    around.path = ring; s.mask = around;
+    CGPathRelease(ring); CGPathRelease(shape);
+    return s;
+}
 static CALayer *sa_glass_backdrop(BOOL dark) {
     const char *on = getenv("LINUX_DISPLAY_ALERT_GLASS");
     Class bc = NSClassFromString(@"CABackdropLayer");
@@ -286,14 +332,14 @@ static CALayer *sa_glass_backdrop(BOOL dark) {
     CALayer *g = [CALayer layer];
     CALayer *b = [bc layer];
     id blur = sa_filter(@"gaussianBlur", @{@"inputRadius": @(SA_BLUR_PT), @"inputNormalizeEdges": @YES}),
-       sat = sa_filter(@"colorSaturate", @{@"inputAmount": @1.8});
-    if (!blur || !sat) return nil;
-    b.filters = @[blur, sat];
+       color = nil;
+    sa_matrix face = sa_face_matrix(dark);
+    color = sa_filter(@"colorMatrix", @{@"inputColorMatrix": [NSValue valueWithBytes:&face objCType:"{CAColorMatrix=ffffffffffffffffffff}"]});
+    if (!blur || !color) return nil;
+    b.filters = @[blur, color];
     [b setValue:@0.5 forKey:@"scale"];
-    CALayer *tint = [CALayer layer];
-    tint.backgroundColor = dark ? sa_rgba(0.11, 0.11, 0.12, 0.62) : sa_rgba(1, 1, 1, 0.62);
-    b.frame = tint.frame = CGRectMake(0, 0, 1, 1);
-    [g addSublayer:b]; [g addSublayer:tint];
+    b.frame = CGRectMake(0, 0, 1, 1);
+    [g addSublayer:b];
     return g;
 }
 
@@ -313,12 +359,13 @@ static void sa_draw(void) {
     CALayer *ov = cv_system_overlay_layer();
     CALayer *root = sa_alert_root;
     BOOL dark = sa_dark();
-    CGColorRef label = dark ? sa_rgba(1, 1, 1, 1) : sa_rgba(0, 0, 0, 1);
+    CGColorRef label = dark ? sa_rgba(1, 1, 1, 1) : sa_rgba(0, 0, 0, 1), heading = dark ? sa_rgba(1, 1, 1, 0.95) : label;
     /* lab 2 t119: the message's secondary label is 85 % opaque on the glass (MEASURED Overland, Apple's darkest message pixel
      * (88,95,92) on the platter, ours (128,128,132) at 60 %) */
-    CGColorRef secondary = dark ? sa_rgba(0.922, 0.922, 0.961, 0.85) : sa_rgba(0.235, 0.235, 0.263, 0.85);
+    CGColorRef secondary = dark ? sa_rgba(1, 1, 1, 0.6)   /* dark: white (MEASURED over black, grey, white, yellow and purple pages, each to 1 of 255) */
+                                : sa_rgba(0, 0, 0, 0.55);   /* light: black, so that it takes the platter's colour (MEASURED over yellow: 115,104,47 on 255,230,104) */
     const CGFloat W = 320, tin = 30, tw = W - 2 * tin, bin = 16, bw = W - 2 * bin, bh = 48, gap = 8, icon = 64;
-    NSAttributedString *title = sa_text_aligned(sa_cur.title, 17, YES, label, kCTTextAlignmentNatural, 0),
+    NSAttributedString *title = sa_text_aligned(sa_cur.title, 17, YES, heading, kCTTextAlignmentNatural, 0),
                        *msg = sa_text_aligned(sa_cur.message, 15, NO, secondary, kCTTextAlignmentNatural, 0);
     CGFloat tb0, mb0;
     int tl = sa_lines(title, tw, &tb0), ml = sa_lines(msg, tw, &mb0);
@@ -333,8 +380,8 @@ static void sa_draw(void) {
     /* lab 2 t119: iOS 26's alert platter is glass: what is beneath shows through, blurred (MEASURED Overland: Apple's platter
      * takes the map's blue, (212,237,246) over the map against (229,233,232) over the grey header; ours was a flat 235).
      * The render server's classic backdrop path, which DisplayHost's CPU renderer composites (as glass_shim.m does for
-     * UIGlassEffect): a backdrop sampling the screen beneath at half resolution, gaussianBlur + colorSaturate, then a light
-     * tint. LINUX_DISPLAY_ALERT_GLASS=0 = the opaque platter, as before. */
+     * UIGlassEffect): a backdrop sampling the screen beneath at half resolution, a gaussianBlur, then one colour
+     * matrix (sa_face_matrix). LINUX_DISPLAY_ALERT_GLASS=0 = the opaque platter, as before. */
     CALayer *glass = sa_glass_backdrop(dark);
     if (glass) { plat.backgroundColor = NULL; [plat addSublayer:glass]; }
     CALayer *content = [CALayer layer];
@@ -360,7 +407,7 @@ static void sa_draw(void) {
     BOOL row = sa_cur.nbuttons == 2;
     if (row) {   /* side by side only when both titles fit on one line, as UIKit's alert does */
         for (int i = 0; i < 2; i++) {
-            NSAttributedString *bt = sa_text(sa_cur.buttons[i].title, 17, NO, label);
+            NSAttributedString *bt = sa_button_text(sa_cur.buttons[i].title, label);
             CGFloat fb; if (sa_lines(bt, (bw - gap) / 2 - 16, &fb) > 1) row = NO;
         }
     }
@@ -380,9 +427,9 @@ static void sa_draw(void) {
         l.frame = plat.bounds; for (CALayer *c in l.sublayers) c.frame = l.bounds; }
     for (int i = 0; i < sa_cur.nbuttons; i++) {
         CALayer *b = [CALayer layer]; b.frame = local[i]; b.cornerRadius = bh / 2;
-        b.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.12) : sa_rgba(0, 0, 0, 0.12);
+        b.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.11) : sa_rgba(0, 0, 0, 0.12);
         [content addSublayer:b];
-        NSAttributedString *bt = sa_text(sa_cur.buttons[i].title, 17, NO, label);
+        NSAttributedString *bt = sa_button_text(sa_cur.buttons[i].title, label);
         CGFloat h = sa_height(bt, local[i].size.width - 16);
         [content addSublayer:sa_text_layer(bt, CGRectMake(local[i].origin.x + 8, local[i].origin.y + floor((bh - h) / 2), local[i].size.width - 16, h))];
         sa_cur.buttons[i].frame = CGRectOffset(local[i], pf.origin.x, pf.origin.y);
@@ -391,6 +438,7 @@ static void sa_draw(void) {
     sa_cur.frames[1] = CGRectIsEmpty(tf) ? CGRectZero : CGRectOffset(tf, pf.origin.x, pf.origin.y);
     sa_cur.frames[2] = CGRectIsEmpty(mf) ? CGRectZero : CGRectOffset(mf, pf.origin.x, pf.origin.y);
     [plat addSublayer:content];
+    if (glass) [root addSublayer:sa_shadow(pf, plat.cornerRadius, dark)];
     [root addSublayer:plat];
     ov.hidden = NO;
     [CATransaction commit];
