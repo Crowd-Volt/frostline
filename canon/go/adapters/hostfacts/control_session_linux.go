@@ -60,6 +60,8 @@ type ControlSession struct {
 	RunShPID  int64
 	TimeScale model.TimeScale
 	AppScale  uint8
+	// NoWindow: the app of this start had opened no window of its own when it was called ready (the record's ready_by).
+	NoWindow bool
 }
 
 // ErrNoControlSession means the host does not have a ready session for the requested device.
@@ -240,6 +242,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		Lineage       json.RawMessage `json:"continues_sessions"`
 		FixtureRoutes json.RawMessage `json:"fixture_routes"`
 		AppExit       json.RawMessage `json:"app_exit"`
+		ReadyBy       string          `json:"ready_by"`
 		RunShPID      json.RawMessage `json:"runsh_pid"`
 		Abandoned     json.RawMessage `json:"relaunch_abandoned"`
 		RelaunchStart json.RawMessage `json:"relaunch_t0"`
@@ -310,7 +313,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if !strings.HasPrefix(appExit, "{") {
 		appExit = ""
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, UnderTest: underTest(session.App.UnderTest.Name, session.App.UnderTest.Executable), Variant: session.Variant,
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, NoWindow: session.ReadyBy == "no-window", AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, UnderTest: underTest(session.App.UnderTest.Name, session.App.UnderTest.Executable), Variant: session.Variant,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, Screens: session.Device.Screens, TimeScale: scale, DeviceType: session.Device.ID,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID, Ino: session.Ino}}, nil
 }

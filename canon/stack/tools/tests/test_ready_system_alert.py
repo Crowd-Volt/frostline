@@ -80,6 +80,32 @@ class Watch(unittest.TestCase):
         w, took = self.watch()
         self.assertEqual(w.by, 'ui-ready')
 
+    def test_an_app_without_a_window_of_its_own_is_ready_with_that_reason_and_no_picture(self) -> None:
+        self.log.write_bytes(BOOT + b'frostline-milestone name=no-window looks=41 idle=40 armed_s=10.4 mono_us=3\n')
+        self.frame = b''
+        w, took = self.watch(limit=5.0)
+        self.assertEqual(w.by, 'no-window')
+        self.assertLess(took, 1.0)
+        self.assertIn('has not opened a window of its own', w.reason)
+        self.assertIsNone(w.sha)
+
+    def test_a_start_records_where_the_app_writes_before_its_first_picture_and_hears_that_it_has_no_window(self) -> None:
+        said, run = [], [None]
+        with mock.patch.object(F, 'own_app_run', lambda s: run[0]):
+            words = F.StartWords({}, lambda **kw: said.append(kw))
+            self.assertFalse(words.look())
+            self.assertEqual(said, [])
+            run[0] = self.run
+            self.now[0] += 1
+            self.assertFalse(words.look())
+            self.assertEqual(said, [{'app_run': str(self.run)}])
+            with self.log.open('ab') as log:
+                log.write(b'frostline-milestone name=no-window looks=41 idle=40 armed_s=10.4 mono_us=3\n')
+            self.assertFalse(words.look())   # not twice in the same half second
+            self.now[0] += 1
+            self.assertTrue(words.look())
+            self.assertEqual(len(said), 1)
+
     def test_no_first_ui_no_alert_readiness(self):
         self.log.write_bytes(BOOT + ALERT)
         self.frame = b''

@@ -276,7 +276,20 @@ func (s *ObservationSession) Capture(ctx context.Context, opts ctrl.CaptureOptio
 			opts.Held = true
 		}
 	}
+	if s.session.NoWindow && opts.Native { // the native lane draws no screen that never was: ask for the one that is, first
+		native := take
+		take = func(ctx context.Context) (ctrl.Capture, error) {
+			_, err := ctrl.CaptureFrame(ctx, s.control.AttachmentExchange(ReceiveControlAttachment), s.identity, model.DeviceID(s.session.ID), ctrl.CaptureOptions{TimeoutMS: opts.TimeoutMS})
+			if neverDrawn(err) {
+				return ctrl.Capture{}, err //nolint:wrapcheck // the caller wraps it
+			}
+			return native(ctx)
+		}
+	}
 	capture, err := take(ctx)
+	if s.session.NoWindow && neverDrawn(err) {
+		capture, err = s.blackScreen(ctx, opts)
+	}
 	if err != nil {
 		return ctrl.Capture{}, fmt.Errorf("capture resident framebuffer: %w", err)
 	}
