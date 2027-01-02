@@ -70,8 +70,11 @@ class RelativeSelectors(unittest.TestCase):
         nodes = [below, target, above]
         for index in (0, '0'):
             self.assertEqual(F.flow_matches(nodes, {'id': 'target', 'below': {'id': 'anchor', 'index': index}}), [target])
-        for index in (1, '1', -1, 2, True, 0.5, 'bad'):
+        for index in (1, '1', -1, 2):
             self.assertEqual(F.flow_matches(nodes, {'id': 'target', 'below': {'id': 'anchor', 'index': index}}), [])
+        for index in (True, 0.5, 'bad'):
+            with self.assertRaisesRegex(F.StepFailed, 'whole number'):
+                F.flow_matches(nodes, {'id': 'target', 'below': {'id': 'anchor', 'index': index}})
         # Ties on y are resolved by x, not input order.
         right = node(4, 'anchor', [200, 0, 10, 10])
         nodes = [right, target, above]

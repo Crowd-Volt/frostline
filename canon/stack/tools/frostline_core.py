@@ -12240,6 +12240,11 @@ def _selector(cmd, value, where, depth: int = 0):
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
         if rel in out:
             out[rel] = _selector(cmd, out[rel], '%s %s' % (where, rel), depth + 1)
+    if 'index' in out and '${' not in str(out['index']):
+        try:
+            flow_index(out)
+        except StepFailed as error:
+            raise FlowSpecError(f'{where}: {cmd} {error}') from error
     if not ({'text', 'id', 'point'} & set(out)) and not (set(MAE.RELATIONS) & set(out)):
         raise FlowSpecError('%s: %s selector needs text, id, point or a relative selector' % (where, cmd))
     return out
@@ -12585,7 +12590,7 @@ def _flow_key(x):   # L4-0135 for a flow: quotes and case fold; no-break spaces 
 def _name_matches(pattern, name):
     if name is None:
         return False
-    names = [name]
+    names = [name, name.replace('\n', ' ')] if '\n' in name else [name]   # Maestro: a line break is a space too
     if ATTACHMENT_CHAR in name and ATTACHMENT_CHAR not in pattern:
         names.append(name.replace(ATTACHMENT_CHAR, '').rstrip(' \u00a0'))   # the attachment and the space before it
     for n in names:
@@ -12599,6 +12604,47 @@ def _name_matches(pattern, name):
     return False
 
 
+def ids_of(nd: dict[str, Any]) -> list[str]:
+    """the names an `id` may mean: the identifier, and what stands behind its last slash, as in Maestro"""
+    ident = nd.get('id')
+    return [] if ident is None else [ident, ident.rpartition('/')[2]] if '/' in ident else [ident]
+
+
+def flow_order(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """HITS as `index` counts them, as in Maestro: from the top of the screen down, in one row from the left, in whole points"""
+    return sorted(hits, key=lambda nd: (int(nd['f'][1]), int(nd['f'][0])) if nd.get('f') else (1 << 31, 0))
+
+
+def flow_at(hits: list[dict[str, Any]], sel: dict[str, Any]) -> dict[str, Any] | None:
+    """the element of HITS (flow_matches' order) that SEL's index means, the first one without an index; below 0 counts from the end"""
+    k = flow_index(sel)
+    return hits[k] if -len(hits) <= k < len(hits) else None
+
+
+def flow_index(sel: dict[str, Any]) -> int:
+    """SEL's index, 0 without one. Maestro reads 1.0 as 1"""
+    value = sel.get('index', 0)
+    try:
+        if not isinstance(value, bool) and float(value).is_integer():
+            return int(float(value))
+    except (TypeError, ValueError):
+        pass
+    raise StepFailed(f'index takes a whole number, not {value!r}')
+
+
+def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
+    element and one of the same name inside it Maestro takes the inner one"""
+    hits, parent = _grouping_dropped(hits, nodes), {n.get('i'): n.get('p', -1) for n in nodes}
+    around = set()
+    for hit in hits:
+        up, steps = parent.get(hit.get('i'), -1), 0
+        while up is not None and up >= 0 and steps < 256:
+            around.add(up)
+            up, steps = parent.get(up, -1), steps + 1
+    return [hit for hit in hits if hit.get('i') not in around]
+
+
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
@@ -12610,15 +12656,8 @@ def flow_matches(nodes, sel):
             found = flow_matches(nodes, sel[rel])
             if rel != 'childOf' and 'index' in sel[rel]:
                 # An indexed anchor is one match, not the entire anchor pool.
-                value = sel[rel]['index']
-                if isinstance(value, bool) or not isinstance(value, (int, str)):
-                    return []
-                try:
-                    index = int(value)
-                except ValueError:
-                    return []
-                found = sorted((a for a in found if a.get('f')), key=lambda a: (a['f'][1], a['f'][0]))
-                found = found[index:index+1] if index >= 0 else []
+                one = flow_at(found, sel[rel])
+                found = [] if one is None else [one]
             if not found:
                 return []
             # Directional membership accepts any matching anchor, per relation; childOf keeps its first-parent behavior.
@@ -12633,7 +12672,7 @@ def flow_matches(nodes, sel):
                     continue
             elif not any(_name_matches(want_text, nd.get(k)) for k in ('label', 'text')):
                 continue
-        if 'id' in sel and not _name_matches(str(sel['id']), nd.get('id')):
+        if 'id' in sel and not any(_name_matches(str(sel['id']), x) for x in ids_of(nd)):
             continue
         # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's UIAccessibilityTraitNotEnabled). View-walk
         # nodes carry no state, so `enabled: false` cannot be proven and stays unchecked (a settings screen asserts a disabled Continue).
@@ -12644,7 +12683,7 @@ def flow_matches(nodes, sel):
             continue
         hits.append(nd)
     if 'index' in sel:
-        return hits
+        return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
     # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
@@ -12958,9 +12997,8 @@ def _broad_redraw(record, size):
 
 def _refind(nodes, sel, fallback):
     """the selector's element in a newer tree (it may have moved while the screen settled), else FALLBACK"""
-    hits = flow_matches(nodes, sel)
-    k = int(sel.get('index', 0))
-    return hits[k] if k < len(hits) and hits[k].get('c') else fallback
+    hit = flow_at(flow_matches(nodes, sel), sel)
+    return hit if hit and hit.get('c') else fallback
 
 
 def _screen_unchanged(before, after, size=None):
@@ -13048,11 +13086,10 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
     t0 = time.time()
     deadline = t0 + FLOW_UNCOVER_S * session_time_scale(s)
     tw = TreeWait(s, 0.3)
-    k = int(sel.get('index', 0))
     while True:
         nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
         hits = _enabled_hits(s, flow_matches(nodes, sel), sel, nodes)
-        cur = hits[k] if k < len(hits) else None
+        cur = flow_at(hits, sel)
         if cur is not None:
             why = _covered(nodes, cur, occluders(nodes, size=size)) or None
             if not why:
@@ -13086,9 +13123,9 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
             m = sorted(m, key=lambda nd: nd.get('hit') is False)
         hits = _enabled_hits(s, m, sel, nodes)
         if hits:
-            k = int(sel.get('index', 0))
-            if 0 <= k < len(hits) or -len(hits) <= k < 0 and not H.unread(tree):   # the last one may be in a part that was not read
-                return hits[k], nodes
+            hit = flow_at(hits, sel)
+            if hit is not None and not (flow_index(sel) < 0 and H.unread(tree)):   # the last one may be in a part that was not read
+                return hit, nodes
         if time.time() >= deadline:
             if not tw.goes_on() or late and not is_rest(tree) or time.time() >= deadline + FLOW_REST_S:
                 return None, tw.top.get('nodes', [])
@@ -13122,7 +13159,7 @@ def flow_wait_detail(s, sel, trace):
         by_i, strict = {n.get('i'): n for n in snap}, flow_matches(snap, sel)
         covered = _covered_ids(snap) if flow_ax_tree_on() and any(h.get('hit') is False for h in strict) else set()
         hits = _enabled_hits(s, _grouping_dropped([h for h in strict if h.get('i') not in covered], snap) if covered else strict, sel, snap)
-        counted = {h.get('i') for h in (hits[int(sel['index']):int(sel['index']) + 1] if 'index' in sel else hits)}
+        counted = {h.get('i') for h in ([flow_at(hits, sel) or {}] if 'index' in sel else hits)}
         loose = [by_i[m['i']] for m in flow_matches([dict(n, vis=True, c=n.get('c') or [0, 0]) for n in snap],
                                                     {k: v for k, v in sel.items() if k not in ('index', 'enabled')})]
         rows = []
@@ -14361,7 +14398,8 @@ def _flow_step(s, st, out_dir, state):
             hits, nodes = flow_visible_hits(s, nodes, sel)   # lab 4 t127: opt-in view of a presented sheet, one snapshot
             hits = _enabled_hits(s, hits, sel, nodes)
             if 'index' in sel:
-                hits = hits[int(sel['index']):int(sel['index']) + 1]
+                one = flow_at(hits, sel)
+                hits = [] if one is None else [one]
             key, trace['reads'] = [len(hits)] + [[h.get('i'), h.get('f')] for h in hits[:1]], trace['reads'] + 1
             if key != trace['last']:   # p-flow-tap-2: when the matches changed (app s; the first 7 and the latest), for a failure's detail
                 trace['changes'][7:], trace['last'] = [dict(describe(hits[0]) if hits else {}, t=round((time.time() - started) / scale, 2), n=len(hits))], key
