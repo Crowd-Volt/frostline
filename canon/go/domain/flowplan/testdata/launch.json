@@ -27,7 +27,7 @@
   {"step": "- waitForAnimationToEnd", "engine": false, "plan": false},
   {"step": "- launchApp:\n    stopApp: True", "engine": true, "plan": false},
   {"step": "- launchApp:\n    stopApp: yes", "engine": true, "plan": false},
-  {"step": "- launchApp:\n    stopApp: 'false'", "engine": true, "plan": false},
+  {"step": "- launchApp:\n    stopApp: 'false'", "engine": false, "plan": false},
   {"step": "- launchApp: {clearState: true}", "engine": true, "plan": false},
   {"step": "- launchApp:\n    arguments:\n      stopApp: false", "engine": true, "plan": false}
 ]

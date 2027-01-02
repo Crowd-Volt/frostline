@@ -135,8 +135,8 @@ class EnabledViaTraits(unittest.TestCase):
             self.assertIsNone(F._node_disabled({'variant': ''}, dict(btn(), i=1)))
             hits = [dict(btn(), i=1), dict(btn(), i=2)]
             self.assertEqual([h['i'] for h in F._enabled_hits(diag, hits, {'enabled': True})], [2])
-            self.assertEqual(len(F._enabled_hits(diag, hits, {'enabled': False})), 2)
-        self.assertEqual(calls, ['N:1 accessibilityTraits', 'N:2 accessibilityTraits', 'N:1 accessibilityTraits', 'N:2 accessibilityTraits'])
+            self.assertEqual([h['i'] for h in F._enabled_hits(diag, hits, {'enabled': False})], [1])
+        self.assertEqual(calls, ['N:1 accessibilityTraits', 'N:2 accessibilityTraits'] * 3)
 
 
 if __name__ == '__main__':

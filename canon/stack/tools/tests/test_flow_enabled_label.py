@@ -32,10 +32,16 @@ class LabelInsideButton(unittest.TestCase):
         with patch.object(F, 'text_cmd', side_effect=traits({115})):
             self.assertEqual(F._enabled_hits(DIAG, [OTHER], SEL, [BUTTON, OTHER]), [OTHER])
 
-    def test_enabled_false_and_unset_are_unchanged(self):
-        with patch.object(F, 'text_cmd', side_effect=traits({115})):
+    def test_without_enabled_nothing_is_asked(self) -> None:
+        with patch.object(F, 'text_cmd', side_effect=AssertionError):
             self.assertEqual(F._enabled_hits(DIAG, [LABEL], {'text': 'Continue to delivery'}, [BUTTON, LABEL]), [LABEL])
-            self.assertEqual(F._enabled_hits(DIAG, [LABEL], dict(SEL, enabled=False), [BUTTON, LABEL]), [LABEL])
+
+    def test_enabled_false_takes_only_what_is_disabled(self) -> None:
+        """An assertion that a button is disabled passed while it was enabled"""
+        off, no = dict(BUTTON, disabled=True), dict(SEL, enabled=False)
+        for button, hits in ((BUTTON, []), (off, [off, LABEL])):
+            self.assertEqual(F._enabled_hits({'variant': ''}, [button, LABEL], no, [button, LABEL]), hits)
+        self.assertEqual(F._enabled_hits({'variant': ''}, [OTHER], no, [off, OTHER]), [], 'outside of the button it has its own state')
 
     def test_smallest_containing_button_wins(self):
         outer = dict(i=50, label='sheet', f=[0, 400, 402, 474], c=[201, 637], vis=True, button=True)
@@ -61,6 +67,14 @@ class LabelInsideButton(unittest.TestCase):
 
     def test_without_diag_verbs_nothing_changes(self):
         self.assertEqual(F._enabled_hits({'variant': ''}, [LABEL], SEL, [BUTTON, LABEL]), [LABEL])
+
+    def test_a_scroll_and_a_condition_ask_it_too(self) -> None:
+        off = dict(BUTTON, disabled=True)
+        for button, found in ((BUTTON, False), (off, True)):
+            tree = {'nodes': [button, LABEL]}
+            with patch.object(F, 'get_tree', return_value=tree), patch.object(F, 'hit_annotate'), patch.object(F, 'FLOW_WHEN_S', 0), patch.object(F, 'session_time_scale', return_value=1):
+                self.assertEqual(bool(F.flow_pass({}, dict(SEL, enabled=False))[0]), found)
+                self.assertEqual(F._flow_when({'variant': ''}, {'visible': dict(SEL, enabled=False)}, F.MAE.Env({}), {})[0], found)
 
 
 if __name__ == '__main__':

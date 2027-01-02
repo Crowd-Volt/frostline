@@ -1,5 +1,6 @@
 import argparse
 from contextlib import AbstractContextManager
+import collections
 import json
 import os
 import subprocess
@@ -110,8 +111,7 @@ class ResidentPlan(unittest.TestCase):
             ('[' * 65 + 'null' + ']' * 65, 'nesting'),
             ('[' + 'null,' * 50_000 + ']', 'node limit'),
             ('--- null\n--- null\n--- null', 'two YAML documents'),
-            ('- .inf', 'finite numbers'),
-            ('- {4: a}', 'keys must be strings'),
+            ('- !!float .inf', 'finite numbers'),
             ('- !!binary U0VDUkVU', 'unsupported YAML tag'),
             ('- !!timestamp 2026-11-24', 'unsupported YAML tag'),
             ('- !!set {secret: null}', 'unsupported YAML tag'),
@@ -127,12 +127,33 @@ class ResidentPlan(unittest.TestCase):
                          [[{'assertTrue': True}]])
 
     def test_plan_resolves_maestro_plain_scalars_as_strings(self) -> None:
-        for scalar in ('2026-11-24', '=', '1:1:1', '12:30.5'):
-            with self.subTest(scalar=scalar):
-                self.assertEqual(
-                    F._flow_yaml_documents(f'- inputText: {scalar}', Path('/fixture.yml'), bounded=True),
-                    [[{'inputText': scalar}]],
-                )
+        # 0123 was typed as 83, 1.10 as 1.1 and yes as True
+        for scalar in ('2026-11-24', '=', '1:1:1', '12:30.5', '0123', '007', '1.10', '1_000', '0x1F', '+4915', '.5', '.inf', 'yes', 'No', 'on', 'OFF', 'y'):
+            for bounded in (True, False):
+                with self.subTest(scalar=scalar, bounded=bounded):
+                    self.assertEqual(
+                        F._flow_yaml_documents(f'- inputText: {scalar}', Path('/fixture.yml'), bounded=bounded),
+                        [[{'inputText': scalar}]],
+                    )
+
+    def test_plain_numbers_and_true_and_false_are_what_they_were(self) -> None:
+        self.assertEqual(F._flow_yaml_documents('[5, -5, 0, 1.5, true, False, TRUE, null, ~]', Path('/fixture.yml'), bounded=True),
+                         [[5, -5, 0, 1.5, True, False, True, None, None]])
+
+    def test_a_key_is_its_text(self) -> None:
+        """Maestro's own way to write a condition was refused: its key was read as a boolean"""
+        for bounded in (True, False):
+            self.assertEqual(F._flow_yaml_documents('{true: a, on: b, no: c, 4: d}', Path('/fixture.yml'), bounded=bounded), [{'true': 'a', 'on': 'b', 'no': 'c', '4': 'd'}])
+
+    def test_switches_are_booleans_whatever_word_they_have(self) -> None:
+        def step(text: str) -> object:
+            raw = F._flow_yaml_documents(text, Path('/fixture.yml'), bounded=True)[0]
+            return F.flow_parse(raw, Path('/fixture.yml'), [], {}, {'files': 1, 'commands': collections.Counter()}, {})[0]['arg']
+        self.assertEqual(step('- launchApp: {stopApp: no, clearState: "yes", arguments: {clearState: no, on: yes}}'),
+                         {'stopApp': False, 'clearState': True, 'arguments': {'clearState': 'no', 'on': 'yes'}})
+        self.assertEqual(step('- tapOn: {text: Yes, enabled: "false", below: {text: No, enabled: on}}'), {'text': 'Yes', 'enabled': False, 'below': {'text': 'No', 'enabled': True}})
+        self.assertEqual(step('- assertVisible: On'), {'text': 'On'})
+        self.assertEqual(F.flow_switches({'optional': '${X}'}), {'optional': '${X}'}, 'known when it runs')
 
     def test_regex_literal_has_unambiguous_bracket_parsing(self) -> None:
         for literal in (r'/[a-z]+/g', r'/a\/b/', r'/[/]/'):
