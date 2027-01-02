@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -322,6 +323,9 @@ func awaitFrame(fr string, until time.Time, cancelled func() bool) (uint64, uint
 	}
 }
 
+// frameRoom keeps copyFrame's buffer for the next frame of this device: a tap looks at several.
+var frameRoom = sync.Pool{New: func() any { return new([1 << 20]byte) }}
+
 // copyFrame copies exactly size bytes of fr/name (a guest file: openRegular's rules) into a new sealed, rewound memfd and
 // returns it with the bytes' SHA-256. The file must not change while it is read (VERIFY-1436 F2): no byte past size
 // (growth) and the same size, mtime, ctime, owner and link count after the copy as before it.
@@ -350,7 +354,9 @@ func copyFrame(fr, name string, size int) (int, [32]byte, error) {
 		return -1, sum, ce
 	}
 	h := sha256.New()
-	buf := make([]byte, 1<<20)
+	room := frameRoom.Get().(*[1 << 20]byte) //nolint:forcetypeassert // New makes nothing else
+	defer frameRoom.Put(room)
+	buf := room[:]
 	for off := 0; off < size; {
 		n, err := preadFull(src, buf[:min(len(buf), size-off)], int64(off))
 		if err != nil || n == 0 {
