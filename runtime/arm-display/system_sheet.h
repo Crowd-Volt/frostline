@@ -45,6 +45,7 @@ extern int linux_display_job_asks_for_sheets(long pid) __attribute__((weak));
 extern long linux_display_job_open_view_service(const char *bundle_id, int wait_ms) __attribute__((weak));
 static void sa_overlay_show(void), sa_scene_deactivation_for(int reason, int on);   /* system_alert.m */
 static CALayer *sa_sheet_root;
+static void sa_change(void), sa_changed(void);   /* a change of what is in the overlay, begin and end */
 
 /* FrontBoard's settings answer to a scene extension's properties by signature only (they have no method for them) */
 static BOOL sh_can(id o, SEL q) { return o && ([o respondsToSelector:q] || [o methodSignatureForSelector:q]); }
@@ -317,7 +318,7 @@ static void sh_grant(id to, id from) {
     NSArray *order = [({ NSMutableArray *a = [NSMutableArray array]; for (NSUInteger i = 0; i < n; i++) [a addObject:@(i)]; a; })
         sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
             double x = r[a.unsignedIntegerValue].level, y = r[b.unsignedIntegerValue].level; return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame; }];
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_change();
     CGRect screen = CGRectMake(0, 0, FL_SCREEN_PT_W, FL_SCREEN_PT_H);
     if (!s.layer) { s.layer = [CALayer layer]; [sa_sheet_root addSublayer:s.layer]; }
     s.layer.frame = screen;   /* on a turned phone too: UIKit turns its windows inside their context, as the app's are */
@@ -332,7 +333,7 @@ static void sh_grant(id to, id from) {
         if (!base || c.level < low) { base = c.context_id; low = c.level; }
     }
     s.layer.sublayers = layers;
-    [CATransaction commit];
+    sa_changed();
     BOOL first = !s.active && layers.count;
     s.baseContext = base;
     if (layers.count) { atomic_store(&sh_up_pid, s.pid); atomic_store(&sh_up_context, base);
@@ -355,7 +356,7 @@ static void sh_grant(id to, id from) {
         if (s.gone) return;
         s.gone = YES; was = s.active; s.active = NO; [self.sheets removeObject:s];
         if (s.created) { remote = sh_send0(self.workspaces[@(s.pid)].connection, @"remoteTarget"); identity = s.identity; }
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; [s.layer removeFromSuperlayer]; [CATransaction commit];
+        sa_change(); [s.layer removeFromSuperlayer]; sa_changed();
         FrostlineSheet *next = nil; for (FrostlineSheet *o in self.sheets) if (o.active) next = o;
         atomic_store(&sh_up_pid, next ? next.pid : 0); atomic_store(&sh_up_context, next ? next.baseContext : 0);
         if (linux_display_keyboard_focus) linux_display_keyboard_focus(next ? next.pid : 0, next ? next.baseContext : 0);
