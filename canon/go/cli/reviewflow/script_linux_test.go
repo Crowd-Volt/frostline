@@ -3,6 +3,11 @@
 package reviewflow
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +45,40 @@ func TestTheWrapperLeavesRoomForTheSteps(t *testing.T) {
 	text, _, line = script(&Steps{Body: "STEPS", Flow: true}, [2]float64{402, 874}, plan{})
 	if lines := strings.Split(text, "\n"); lines[line-1] != "STEPS" || !strings.HasPrefix(text, "// @ts-nocheck\n") || strings.Contains(text, "{{") || !strings.Contains(text, "const __press") {
 		t.Errorf("a flow's script:\n%s", text)
+	}
+}
+
+// An app that names everything that runs, again after every input, must not push the play's own answer out of what a run may print.
+func TestWhatRanNeverCrowdsOutTheAnswer(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node runs the wrapper here")
+	}
+	text, mark, _ := script(&Steps{Body: "(d) => { for (let i = 0; i < 30; i++) d.tap('Cart') }"}, [2]float64{402, 874}, plan{})
+	play := func(names int) (out told, size int) {
+		t.Helper()
+		phone := fmt.Sprintf(`const fl = new Proxy(function () {}, { get: (_t, k) => k === "logs" ? () => ({ lines: [{ message: "frostline-ran: " + Array.from({ length: %d }, (_, i) => "p" + i).join(" ") }] }) :
+  k === "record" ? (o) => o.during() : k === "then" ? undefined : k === Symbol.iterator ? [][Symbol.iterator] : k === "frame" ? [0, 0, 40, 40] : k === "x" || k === "y" ? 9 : fl, apply: () => fl });
+globalThis.d = fl;
+`, names)
+		file := filepath.Join(t.TempDir(), "play.mjs")
+		if err := os.WriteFile(file, []byte(phone+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		said, err := exec.CommandContext(t.Context(), node, file).CombinedOutput() // #nosec G204 -- this test's own file
+		_, line, found := strings.Cut(string(said), mark)
+		if err != nil || !found || json.Unmarshal([]byte(line), &out) != nil {
+			t.Fatalf("%v %.2000s", err, said)
+		}
+		return out, len(line)
+	}
+	few, _ := play(3)
+	if got := few.ran(); len(got) != 1 || strings.Join(got[0], " ") != "p0 p1 p2" {
+		t.Errorf("each name once, where it was heard first: %v", got)
+	}
+	many, size := play(9000)
+	if got := many.ran()[0]; size > answerBytes || got[len(got)-1] != "..." || len(got) < 1500 {
+		t.Errorf("%d bytes, %d names, the last %q", size, len(got), got[len(got)-1])
 	}
 }
 

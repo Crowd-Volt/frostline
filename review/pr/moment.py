@@ -209,6 +209,10 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
     flows, aside = [Flow(a, prefix) for a in answers], []
     sign = (marks or {}).get('sign')   # what the app says all the time: where that was not heard, "it never ran" is not known
     deaf = bool(sign) and not any(sign in names for f in flows for names in f.ran)
+    full = any('...' in names for f in flows for names in f.ran)   # the app named more than an answer holds: a name that is missing says nothing
+    if full and marks:
+        named = {n for f in flows for names in f.ran for n in names}
+        marks = {**marks, 'whole': False, 'marks': [m for m in marks['marks'] if m.get('id') in named]}
     marks = None if deaf else marks
     for f in flows:
         f.ran = [[n for n in names if n != sign] for names in f.ran]
@@ -224,6 +228,7 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
         m.pop('screens')
     left = [answer.text(x, 300) for x in came.get('not_looked') or [] if isinstance(x, str)]
     left += ['which changed places ran: nothing was heard from the app'] if deaf else []
+    left += ['which changed places ran: the app named more than an answer holds'] if full else []
     left += list(dict.fromkeys(x for a in answers for x in a['not_looked'] if all(x in b['not_looked'] for b in answers)))
     left += list(dict.fromkeys(x for a in answers for x in a['unsure']))
     return {'format': FORMAT, 'state': state, 'reached': there, 'changes': found, 'set_aside': aside, 'not_checked': left, 'flows': {'played': len(answers), 'through': through}}

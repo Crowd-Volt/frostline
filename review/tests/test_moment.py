@@ -51,6 +51,11 @@ class Moment(Folder):
         self.assertEqual([x['in'] for x in got['reached']['never']], ['Pay', 'Empty'])
         self.assertEqual(got['set_aside'][0]['why'], 'nothing that the change wrote had run before it')
 
+    def test_a_name_that_did_not_fit_is_not_one_that_never_ran(self) -> None:
+        got = self.one({**shop(difference()), 'ran': [['x1', 'x2', '...'], [], []]}, marks=MARKS)
+        self.assertEqual((got['state'], got['reached']['known'], len(got['changes'])), ('changed', False, 1))
+        self.assertIn('which changed places ran: the app named more than an answer holds', got['not_checked'])
+
     def test_an_app_that_nobody_hears_has_not_said_that_nothing_ran(self) -> None:
         deaf, heard = {**shop(difference()), 'ran': [[], [], []]}, {**shop(difference()), 'ran': [['on'], ['on'], ['on']]}
         got = self.one(deaf, marks={**MARKS, 'sign': 'on'})

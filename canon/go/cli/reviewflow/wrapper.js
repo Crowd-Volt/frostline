@@ -40,14 +40,21 @@ const __tap = (...a{{ANY}}) => {
   return expect ? __phone.expect(expect) : { ok: true };
 };
 // What the app wrote down, as it goes: a line "frostline-ran: NAME NAME" says which parts of it ran, and belongs to the input before it.
-const __errors{{ANY}} = [], __ran{{ANY}} = [];
+// A part runs again and again, and the whole answer of a run has one limit: each name is kept where it was heard first, and "..." says that more came than fits.
+const __errors{{ANY}} = [], __ran{{ANY}} = [], __heard = new Set();
+let __room = {{ROOM}};
+const __hear = (name{{ANY}}) => {
+  if (!name || __heard.has(name) || __room < 0) return;
+  __heard.add(name); __room -= name.length + 1;
+  (__ran[__did.length] ??= []).push(__room < 0 ? "..." : name);
+};
 // A build with its symbols has the line in its JavaScript log; a release build hands it to the system's, which the phone was started with.
 const __listen = () => {
   const from{{ANY}} = [{ source: "js" }, { source: "native", grep: "frostline-ran: " }];
   for (const f of from) try {
     for (const l of __phone.logs({ ...f, sinceLast: true }).lines) {
       const says = String(l.message ?? l.text ?? l.line ?? l), at = says.indexOf("frostline-ran: ");
-      if (at >= 0) (__ran[__did.length] ??= []).push(...says.slice(at + 15).trim().split(/\s+/));
+      if (at >= 0) says.slice(at + 15).split(/\s+/).forEach(__hear);
       else if (l.level === "error" || l.level === "fatal") __errors.push(says.split("\n")[0].slice(0, 300));
     }
   } catch { /* an app without JavaScript has none */ }
@@ -102,5 +109,5 @@ if (!__short) {
   __listen();
   for (const says of __errors) __troubles.push({ kind: "error", says });
 }
-console.log("{{MARK}}" + JSON.stringify({ short: __short, at: __at, did: __did, effect: __effect, plain: __plain, ran: Array.from(__ran, (names{{ANY}}) => [...new Set(names ?? [])].slice(0, 4000)), troubles: __troubles.filter((t{{ANY}}) => t.says).slice(0, 10) }));
+console.log("{{MARK}}" + JSON.stringify({ short: __short, at: __at, did: __did, effect: __effect, plain: __plain, ran: Array.from(__ran, (names{{ANY}}) => (names ?? []).join(" ")), troubles: __troubles.filter((t{{ANY}}) => t.says).slice(0, 10) }));
 if (__wrong) throw __wrong.e;

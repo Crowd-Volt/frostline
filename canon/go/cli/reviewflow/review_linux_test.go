@@ -374,12 +374,12 @@ func TestASurpriseIsHeldAgainstTwoMorePlaysOfTheOldVersion(t *testing.T) {
 
 // An app may say which parts of it ran. The answer has it by the screen it ran on the way to, and it is made again from the plays.
 func TestWhatTheNewAppSaysRanIsInTheAnswer(t *testing.T) {
-	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears"), smooth: true}, "New": {second: cart("Two pears"), smooth: true, ran: `[["p1"],["p2","p1","p2"],["beyond"]]`}})
+	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears"), smooth: true}, "New": {second: cart("Two pears"), smooth: true, ran: `["p1","p2 p3","beyond"]`}})
 	a, folder, err := b.review(request())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(a.Ran); got != "[[p1] [p2 p1]]" {
+	if got := fmt.Sprint(a.Ran); got != "[[p1] [p2 p3]]" {
 		t.Errorf("%s", got)
 	}
 	if held, err := check(folder, nil); err != nil || !held.OK {

@@ -141,7 +141,7 @@ change reached, the one step where the two versions part, what else differs in o
 ## What an app can say about itself
 
 - **What ran.** A line `frostline-ran: NAME NAME` in the app's JavaScript log (`nativeLoggingHook('frostline-ran: a', 2)`, or `console.warn` where the build keeps it; less than a warning is not kept) or in its system log is no error. `review.json` has it as `ran`: for each screen the
-  names that ran on the way to it, in any play of the new version. `--marks MARKS.json` (`{"marks": [{"id", "file", "line", "in", "code"}], "whole": true}`) says what the names stand for; `whole` says that every line of
+  names that ran on the way to it, in any play of the new version; a play has each name once, where it was heard first, and `...` as the last when there were more than fit, so that a missing one says nothing. `--marks MARKS.json` (`{"marks": [{"id", "file", "line", "in", "code"}], "whole": true}`) says what the names stand for; `whole` says that every line of
   the change that can run has a mark. `"sign": "on"` names a word that the app logs every few seconds: when it was never heard, `reached.known` is false and nothing is called unreached. With `whole`, a difference that shows before any of them ran is not the change's doing.
 - **Where it is.** An element whose label begins with the `--place` prefix names the page: `place:/cart`.
 

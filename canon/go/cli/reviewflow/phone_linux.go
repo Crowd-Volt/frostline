@@ -38,7 +38,10 @@ const (
 	steppedSeconds = 90
 	normalSeconds  = 40
 	playSeconds    = 420
-	maxReply       = 8 << 20
+	// The run's whole answer has answerBytes, the most there is. What ran has ranBytes of it, so that how the play went always fits.
+	answerBytes = 20000
+	ranBytes    = 11000
+	maxReply    = 8 << 20
 )
 
 // Front runs one Frostline command as the caller and answers its last line, its exit code, and an error only when it could not run.
@@ -299,7 +302,7 @@ type told struct {
 	Effect   []float64         `json:"effect"`
 	Plain    []int             `json:"plain"` // the inputs that were to go frame by frame and did not
 	Troubles []review.Trouble  `json:"troubles"`
-	Ran      [][]string        `json:"ran"` // what the app says ran, before the first input and after each
+	Ran      []string          `json:"ran"` // the names of what the app says ran, before the first input and after each, each where it was heard first
 	Short    bool              `json:"short"`
 }
 
@@ -321,7 +324,7 @@ func (t *told) ran() [][]string {
 	out := make([][]string, min(len(t.Ran), len(t.Did)+1))
 	for i := range out {
 		out[i] = []string{}
-		for _, name := range t.Ran[i] {
+		for _, name := range strings.Fields(t.Ran[i]) {
 			if name = review.Plain(name, 80); name != "" {
 				out[i], some = append(out[i], name), true
 			}
@@ -403,7 +406,7 @@ func script(steps *Steps, size [2]float64, how plan) (text, mark string, line in
 	}
 	text = strings.ReplaceAll(wrapper, "{{FLOW}}", helpers)
 	text = strings.NewReplacer(append(types, "{{POINTS}}", places, "{{UNTIL}}", until, "{{SECONDS}}", strconv.Itoa(seconds), "{{INPUTS}}", list(inputs()), "{{DEVICE}}", list(deviceInputs()),
-		"{{SIZE}}", list(size), "{{MARK}}", mark)...).Replace(text)
+		"{{SIZE}}", list(size), "{{ROOM}}", strconv.Itoa(ranBytes), "{{MARK}}", mark)...).Replace(text)
 	// The steps share a script with this wrapper. A name nobody can guess keeps the bare phone out of their reach.
 	text = strings.ReplaceAll(text, "__phone", "__phone_"+secret[:12])
 	if !steps.Typed {
@@ -437,7 +440,7 @@ type runReply struct {
 // play runs the steps once. A side that stops before the end is an answer; what went wrong with the review itself is an error.
 func (p *phone) play(ctx context.Context, steps *Steps, size [2]float64, how plan) (*played, error) {
 	text, mark, line := script(steps, size, how)
-	last, code, err := p.front(ctx, text, "--device", p.name, "run", "-", "--lang", map[bool]string{true: "ts", false: "js"}[steps.Typed], "--timeout", strconv.Itoa(playSeconds), "--out-tokens", "8000", "--json")
+	last, code, err := p.front(ctx, text, "--device", p.name, "run", "-", "--lang", map[bool]string{true: "ts", false: "js"}[steps.Typed], "--timeout", strconv.Itoa(playSeconds), "--out-tokens", strconv.Itoa(answerBytes), "--json")
 	if err != nil {
 		return nil, err
 	}
