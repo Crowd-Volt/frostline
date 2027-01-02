@@ -1,6 +1,6 @@
-# Frostline 0.6.1: known issues and limits
+# Frostline 0.6.2: known issues and limits
 
-Release 0.6.1 is build 4.42.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.6.2 is build 4.43.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -63,6 +63,9 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
 - **Only arm64 builds run.** An iOS simulator build runs as it is. A device build (`.ipa`, `.xcarchive` or device `.app`;
   development, ad hoc or enterprise) is converted for the simulator when it is added
   (INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
+- **An app that stays without a window of its own** (for example a game engine started without a game) shows a black screen, as on
+  Apple's simulator, but `frostline up` keeps waiting for its first picture and does not come to an end. Until then `look` and `logs`
+  answer that the start is not done yet. `frostline down` ends it.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, step it: `frostline frame freeze`, the input, `frostline frame step 60 --out DIR`.
 - **The first device of its kind shows grey squares in Settings in place of the icons for about ten seconds** (its iOS, screen, language, and
@@ -136,6 +139,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   before (`frostline relaunch` ends them), connections to an address or to localhost, or UDP; the answer names them. A server
   at a port other than 80 and 443 needs `--port N`, unless the app was already using it.
   "Old phone" is so many times slower than normal here, not a named iPhone (`docs/CONDITIONS.md`).
+- **An app finds a Bonjour service, but cannot connect to it by its name:** the connection stays in preparation (`NWConnection`:
+  `preparing`). A connection to the machine's address and the service's port works.
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
 - Apps that link MapKit, Metal, SceneKit or RealityKit draw through the software Metal layer. To try one without it:
   `frostline up MyApp --variant noindiummetal`.
@@ -161,8 +166,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   not with a copy a browser downloaded.
 - If MCP `execute` is refused, a box admin may have turned Code Mode off (`/etc/frostline/run` contains `off`).
 - **The agent-device adapter is narrow:** it lets an agent-device client drive one device from the machine your
-  agent runs on (127.0.0.1 only). It serves devices, open, close, snapshot, press/click, fill, type, scroll, back and
-  screenshot; every other agent-device command is refused and runs nothing. Its help page: frostline help agent-device.
+  agent runs on (127.0.0.1 only). Its help page, `frostline help agent-device`, names
+  the commands it serves; every other one is refused and runs nothing.
 - **`frostline appium` serves one app per run:** WebDriverAgent (which you download from Appium) can launch only the
   `--app` it was started with; installing, listing or removing apps, shake and permissions fail. It is refused on a team
   box. Its help page: frostline help appium; the guide: APPIUM.md.
@@ -253,7 +258,9 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   `--scale` and `--zoom`; a phone that an older Frostline started has held frames at 1x only. Commands that read the screen to act (`tap LABEL`,
   `type`, `key back`) are refused. The box's own copies of
   stepped frames are temporary: pass `--out DIR` to keep them, and `--scale native` for the app's own resolution
-  (about 0.2 s per frame). A frame that has no sharp picture says why in `unsaved`; it is never replaced by the small one. `record` and `d.record` capture animations
+  (about 0.2 s per frame). A frame that has no sharp picture says why in `unsaved`; it is never replaced by the small one. The same
+  movement can come out in two ways: the glass of a sheet can turn white some frames earlier in one run than in another.
+  `record` and `d.record` capture animations
   without freezing (real time; frames can drop). `frostline record analyze DIR` reads a take's layer export
   (`record DIR --layers`) on your own machine (what moved, `--element LABEL` curve fits, `--stutter`, `--timeline`);
   `d.record({layers: true, analyze: {elements: [LABEL]}, during})` returns the same fits for at most 5 elements within 2 s;
@@ -303,6 +310,9 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   `--max-tests-per-session auto` sizes each part to end before that bound. `--devices N` runs it on several devices at once, and
   `--shard K/N` on several machines (TESTING.md, "Several devices, several machines"). All shards need the same release of Frostline.
 - Code coverage and the answers to `simctl` were not tried on iOS 27.2 yet.
+- `twoFingerTap()` of XCUITest fails: it finds no element at its point.
+- A `test xctest` run without `--headless` starts only some of iOS's services. The notification centre for Darwin notifications, LaunchServices and the
+  service of background downloads are not among them, so a test that sends or waits for a Darwin notification fails.
 
 ## Team boxes and isolation
 
