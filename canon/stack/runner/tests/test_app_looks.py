@@ -86,6 +86,20 @@ class WhileTheThreadsStand(unittest.TestCase):
         self.assertIn('LONGEST_MS', guard)
         self.assertIn('letGo()', guard)
 
+    def test_the_time_is_linuxs_own(self):
+        """`frame freeze` holds the app's clock and its sleeps: a guard that waits by them would never let the app go."""
+        for source in (PROFILE, MEMORY):
+            self.assertNotRegex(source, r'\b(?:u|nano)sleep\(|\bclock_gettime|\bgettimeofday|\bmach_\w*_time\(|\bsleep\(|CFAbsoluteTime|NSDate')
+            self.assertIn('#include "linux_time.h"', source)
+
+    def test_a_large_block_is_left_when_the_time_is_over(self):
+        """Once the guard lets the app go it may give back what is being read; one block can take longer than HANDS_OFF_MS."""
+        for name in ('readWeak', 'follow', 'from', 'openOwners', 'goOwners', 'packed', 'look'):
+            self.assertRegex(body(MEMORY, name), r'\bover(?:At|Now)\(', name)
+
+    def test_a_stop_without_rounds_does_not_stop_the_app(self):
+        command = body(MEMORY, 'fl_memory_command')
+        self.assertLess(command.index('if (o[@"rounds"] && !rounds)'), command.index('answer('))
 
     def test_no_pointer_of_its_stack_is_followed(self):
         """A thread that ends has given its stack back while Linux still says that it runs, and a frame pointer may hold any number: to follow one would
@@ -109,9 +123,9 @@ class Wiring(unittest.TestCase):
             self.assertNotRegex(source, r'@\([^@;?]*(?:[<>]=?|==|!=|&&|\|\|)[^@;?]*\)[,}]')
 
     def test_built_and_called(self):
-        for name, call in (('cpu_profile.m', 'fl_profile_command'), ('app_memory.m', 'fl_memory_command')):
+        for name, command in (('cpu_profile.m', 'fl_profile_command'), ('app_memory.m', 'fl_memory_command')):
             self.assertEqual(RUN.count(f"'{name}')"), 1)
-            self.assertIn(call, TEXT_INPUT)
+            self.assertIn(f'{command}(verb, argument, result)', TEXT_INPUT)
         self.assertRegex(TEXT_INPUT, r'hasPrefix:@"profile-"\] \|\| \[verb hasPrefix:@"memory-"\]\)')
 
 

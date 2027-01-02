@@ -4489,7 +4489,11 @@ static void run_net_command(int n, NSString *verb, NSString *argument, ti_claim_
         double queued = ms_since(claimed.at);
         mark_started(n, queued);
         NSMutableDictionary *result = [@{@"n": @(n), @"verb": verb, @"queued_ms": @(queued)} mutableCopy];
-        @try { ([verb hasPrefix:@"net-"] ? fl_net_command : [verb hasPrefix:@"memory-"] ? fl_memory_command : fl_profile_command)(verb, argument, result); } @catch (NSException *e) { result[@"status"] = @"exception"; }
+        @try {
+            if ([verb hasPrefix:@"net-"]) fl_net_command(verb, argument, result);
+            else if ([verb hasPrefix:@"memory-"]) fl_memory_command(verb, argument, result);
+            else fl_profile_command(verb, argument, result);
+        } @catch (NSException *e) { result[@"status"] = @"exception"; }
         fprintf(stderr, "frostline-text-cmd n=%d verb=%s status=%s\n", n, verb.UTF8String, [result[@"status"] UTF8String]);   /* no address */
         write_claimed_result(n, result);   /* an answer nobody waits for does not stay in /frames */
     }
