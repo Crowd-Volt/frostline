@@ -25,7 +25,7 @@ func bytesEach(f func()) uint64 {
 // A tap reads several answers and looks at a frame or two. Each answer took a cleared buffer of the limit's 4 MB, and each frame one of 1 MB.
 func TestATapDoesNotTakeALargeBuffer(t *testing.T) {
 	dir := t.TempDir()
-	answer, frame := filepath.Join(dir, "answer.json"), filepath.Join(dir, "display.rgba")
+	answer, frame := filepath.Join(dir, "answer.json"), filepath.Join(dir, "frame")
 	if err := os.WriteFile(answer, []byte(`{"text":"`+strings.Repeat("a", 4000)+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestATapDoesNotTakeALargeBuffer(t *testing.T) {
 		t.Errorf("an answer of 4 KB takes %d bytes", n)
 	}
 	if n := bytesEach(func() {
-		fd, _, err := copyFrame(dir, "display.rgba", 3<<20)
+		fd, _, err := copyFrame(dir, "frame", 3<<20)
 		if err != nil {
 			t.Fatal(err)
 		}
