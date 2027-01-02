@@ -43,7 +43,7 @@ our own [build tools](buildkit/README.md), which are new. Everything after that 
 ### Run your app
 
 React Native, Expo, SwiftUI and UIKit apps. The arm64 code runs directly on the CPU, with no emulation. On a warm machine a
-new device shows your app in 8.4 s. [Getting started](docs/getting-started.md)
+new device shows your app in about 2 s. [Getting started](docs/getting-started.md)
 
 ```sh
 frostline up ./MyApp.app
@@ -63,8 +63,8 @@ frostline rn down
 ### Drive it from an agent
 
 One MCP server with two tools: `execute` runs a script of typed calls, and `search` finds the calls. A tap can check its own
-result, and a failed check says what was on screen. An agent call takes 6.5 ms for a script the session already ran and 64 ms for a new one; a verified
-tap takes 291 ms ([numbers](docs/numbers.md#agent-calls)). [Agents](docs/agents.md)
+result, and a failed check says what was on screen. An agent call takes 6 ms, or 8 ms
+with a script the session has not seen yet; a verified tap takes 200 ms ([numbers](docs/numbers.md#agent-calls)). [Agents](docs/agents.md)
 
 ```ts
 d.tap("Sign in", {expect: {visible: "Welcome"}});
@@ -95,25 +95,27 @@ frostline frame step 10 --out frames/
 ### Review a run
 
 The action can pack a flow as named states (*Empty*, *Error*, *Success*), each with its picture, its accessibility tree and a
-clip of how it got there: set `review: true`. The browser page that opens a run, and takes over any state live, is a preview
-and is not in a release yet. [Review](docs/review.md)
+clip of how it got there: set `review: true`. To ask what a change did to the app, give both builds to `frostline review`.
+[Review](docs/review.md)
 
 ### Run many devices at once
 
-32 busy iPhones, not one failed tap: on one 8-vCPU, 32 GiB Arm VM (Azure `Standard_D8ps_v6`, $0.281 an hour at list
-price), Frostline 0.1.0, a small sample app, 20 verified taps per device, two rounds, every device at once: 0 of 1,280 verified taps
+47 busy iPhones, not one failed tap: on one 8-vCPU, 32 GiB Arm VM (Azure `Standard_D8ps_v6`, $0.281 an hour at list
+price), Frostline 0.6.1, our small sample app, 20 verified taps per device on one button,
+two rounds, every device at once: 0 of 1,880 verified taps
 failed. The CPU is full from about 12 devices; past that, taps queue and each waits longer instead of failing. Measured
-2026-12-18:
+2027-01-02:
 
 | Busy devices | Verified taps failed | Tap p50 | Host CPU |
 |---|---|---|---|
-| 1 | 0 of 40 | 0.30 s | 23% |
-| 8 | 0 of 320 | 0.57 s | 89% |
-| 12 | 0 of 480 | 0.90 s | 97% |
-| 16 | 0 of 640 | 1.32 s | 97% |
-| 32 | 0 of 1,280 | 2.62 s | 98% |
+| 1 | 0 of 40 | 0.59 s | 14% |
+| 8 | 0 of 320 | 0.65 s | 84% |
+| 12 | 0 of 480 | 0.74 s | 95% |
+| 16 | 0 of 640 | 0.87 s | 98% |
+| 32 | 0 of 1,280 | 1.64 s | 99% |
+| 47 | 0 of 1,880 | 2.39 s | 99% |
 
-An idle device uses 0.017 cores. [Numbers](docs/numbers.md#density-on-frostline-010)
+An idle device uses about 0.01 cores. [Numbers](docs/numbers.md#density-on-frostline-061)
 
 ```sh
 frostline --device two up MyApp
@@ -173,7 +175,7 @@ Then try the sample app the installer unpacked: `cd ~/frostline/frostline-sample
 If Claude Code, Codex or Cursor is set up on this machine, `frostline mcp install` adds Frostline to it. With none of
 them set up, it says so and exits with code 2; nothing is wrong with the install.
 
-`frostline --version` prints the build, not the release name: release 0.6.0 is build 4.41.0. `frostline doctor`'s
+`frostline --version` prints the build, not the release name: release 0.6.1 is build 4.42.0. `frostline doctor`'s
 "kit 4.12.0" is the kit's file format, not a version of Frostline.
 
 Or let your agent do the setup. Paste this into Claude Code, or another coding agent, on the machine:
@@ -185,7 +187,7 @@ Install this: https://raw.githubusercontent.com/crowd-volt/frostline/main/SKILL.
 In CI, on GitHub's arm64 runners ([a complete workflow](docs/ci.md)):
 
 ```yaml
-      - uses: crowd-volt/frostline@v0.6.0
+      - uses: crowd-volt/frostline@v0.6.1
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows
@@ -228,14 +230,14 @@ Read it top to bottom: each layer runs on the one below it.
 |---|---|
 | **React Native, Expo, SwiftUI, UIKit** | Work, and are the focus. Screens do not always match Apple's Simulator exactly |
 | **Web and hybrid apps** (Capacitor, Ionic, Tauri) | Most work. WebGL is off until an app asks for it |
-| **Flutter** | Work in progress |
+| **Flutter** | Partial |
 | **Kotlin Multiplatform, .NET** | Partial |
 | **3D, Metal, games, maps** | Partial: everything is drawn on the CPU, and some of these apps draw wrongly or crash |
 | **Camera** | Shows a still picture, a QR code or a test pattern (`frostline device camera set`), not video or a webcam |
 | **Motion sensors, Bluetooth LE** | Work, with values and peripherals you set. Bluetooth LE is the central role only: an app cannot advertise as a peripheral |
 | **Appium, WebdriverIO** | Work through `frostline appium`, one app per run. Installing or removing apps, shake and permissions fail through it, and it is refused on a team box |
-| **Building** | Xcode projects build on Linux with our [build tools](buildkit/README.md), also those of React Native, Expo, Flutter and CocoaPods: alpha, and you bring Apple's SDK. Builds for a real iPhone need Xcode for now |
-| **Shipping** | Not here: you need Xcode to send your app to the App Store |
+| **Building** | Xcode projects build on Linux with our [build tools](buildkit/README.md), also those of React Native, Expo, Flutter and CocoaPods: alpha, and you bring Apple's SDK. They also make [an `.ipa` for a real iPhone](buildkit/docs/iphone.md), which we have not yet installed on one |
+| **Shipping** | Plan with Xcode: we have not yet sent an app to Apple from Linux |
 | **App Store downloads** | Do not run: they are encrypted |
 | **Isolation** | Frostline is not a sandbox: run apps you trust, on a machine that holds no secrets ([SECURITY.md](SECURITY.md)) |
 
@@ -244,7 +246,8 @@ App by app, compared with a Mac: [docs/compatibility.md](docs/compatibility.md).
 
 ## Devices, and where iOS comes from
 
-**Devices:** iPhone 17 (the default), 17 Pro Max, Air, 16 and 16 Plus. No iPad. **iOS version:** 26.5, and
+**Devices:** iPhone 17 (the default), 17 Pro Max, Air, 16 and 16 Plus, [one iPad](docs/compatibility.md#ipad), and the
+[iPhone Duo](docs/compatibility.md#iphone-duo), which folds. **iOS version:** 26.5, and
 [27.2, early](docs/compatibility.md#ios-272-early), if you ask for it.
 [All device types](docs/compatibility.md#devices-and-ios-version)
 
