@@ -38,6 +38,7 @@ enum {
 };
 #define HELD (1ull << 63)     // in a look: the thread did not run, it held the main loop up
 #define LINK (1ull << 63)     // in a place: the link register, which is the caller only when the function has not saved it yet
+#define ADDRESS ((1ull << 47) - 1)     // of a pointer, the bits that are its place: the rest is a signature
 
 // ---------- Linux, without the app's libraries
 enum { L_OPENAT = 56, L_CLOSE = 57, L_GETDENTS64 = 61, L_PREAD64 = 67, L_NANOSLEEP = 101, L_CLOCK_GETTIME = 113, L_GETTID = 178 };
@@ -196,7 +197,7 @@ static BOOL look_at(Thread *t, double when, uint64_t how) {
         for (uintptr_t f = __darwin_arm_thread_state64_get_fp(s); n < DEEP && f >= t->low && f + 16 <= t->high && !(f & 7);) {
             uintptr_t *p = (uintptr_t *)f;
             if (!p[1]) break;
-            w[n++] = p[1] & 0x7fffffffffffull;
+            w[n++] = p[1] & ADDRESS;
             if (p[0] <= f) break;
             f = p[0];
         }
@@ -362,7 +363,7 @@ static NSDictionary *result_of_book(void) {
         NSMutableArray *stack = [NSMutableArray new];
         NSNumber *own = function_at(w[0]), *link = nil;
         for (uint64_t k = 2; k < n; k++) [stack addObject:function_at(w[k] - 1)];      // an address to come back to belongs to the call before it
-        if (n > 1 && w[1] & ~LINK) link = function_at((w[1] & 0x7fffffffffffull) - 1);
+        if (n > 1 && w[1] & ~LINK) link = function_at((w[1] & ADDRESS) - 1);
         if (link && ![link isEqual:own] && ![link isEqual:stack.firstObject]) [stack insertObject:link atIndex:0];
         [stack insertObject:own atIndex:0];
         BOOL held = (book[i + 1] & HELD) != 0;
