@@ -53,7 +53,7 @@ STEPS: dict[str, list[Any]] = {
 # no finger and no key of ours in them: they start, end or fold the phone, look, or wait
 NO_INPUT = {
     "launchApp", "stopApp", "killApp", "openLink", "clearState", "clearKeychain", "devicePosture", "assertVisible", "assertNotVisible",
-    "assertPixel", "assertTrue", "extendedWaitUntil", "waitForAnimationToEnd", "takeScreenshot", "startRecording", "stopRecording",
+    "assertPixel", "assertTrue", "extendedWaitUntil", "waitForAnimationToEnd", "takeScreenshot", "assertScreenshot", "startRecording", "stopRecording",
     "copyTextFrom", "runFlow", "retry", "repeat", "assertDarkMode", "assertLightMode", "setDarkMode", "toggleDarkMode", "setClipboard",
     "setLocation", "travel", "setOrientation", "setPermissions", "hideKeyboard", "addMedia", "runScript",
     "evalScript",

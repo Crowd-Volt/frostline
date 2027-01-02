@@ -12210,7 +12210,8 @@ COMMAND_KEYS = {
     'assertVisible': SELECTOR_KEYS,
     'assertNotVisible': SELECTOR_KEYS,
     'waitForAnimationToEnd': {'timeout', 'label', 'optional'},
-    'takeScreenshot': {'path', 'label', 'optional'},
+    'takeScreenshot': {'path', 'cropOn', 'label', 'optional'},
+    'assertScreenshot': {'path', 'thresholdPercentage', 'cropOn', 'label', 'optional'},
     # lab 5 r7, a Frostline extension: a colour test for screens without labels (frostline expect --pixel), usable in retry
     'assertPixel': {'pixel', 'timeout', 'label', 'optional'},
     'extendedWaitUntil': {'visible', 'notVisible', 'timeout', 'appearWithin', 'allowUnread', 'label', 'optional'},
@@ -12247,7 +12248,7 @@ FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and i
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
 FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long after the flow's last action, as Maestro does, and once at least
-FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
+FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'assertScreenshot', 'startRecording',
                         'stopRecording', 'runFlow', 'retry', 'repeat', 'runScript', 'evalScript', *FD.LOOKS))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
 FLOW_MEDIA_MAX = 12       # the files of one addMedia: one `frostline device media add`
@@ -12521,6 +12522,24 @@ def flow_media(base: Path, name: str, where: str, cmd: str = 'addMedia') -> Path
     return p
 
 
+def flow_picture_spec(cmd: str, arg: object, path: Path, where: str) -> object:
+    """takeScreenshot and assertScreenshot, checked. A saved picture that is not there is no fault yet: the flow may take it itself"""
+    import frostline_flow_picture as FP  # only a flow with pictures pays for it
+    a = arg if isinstance(arg, dict) else {'path': arg}
+    if not isinstance(a.get('path'), (str, int, float)) or isinstance(a['path'], bool) or not str(a['path']).strip():
+        raise FlowSpecError(f'{where}: {cmd} needs path, the name of the picture')
+    if cmd == 'assertScreenshot' and '${' not in str(a['path']):
+        saved = (path.parent / FP.file_name(str(a['path']))).resolve()
+        if FLOW_CORE_TREE is not None and not saved.is_relative_to(FLOW_CORE_TREE):
+            raise FlowSpecError(f"{where}: assertScreenshot picture {a['path']} is outside the flow's folder (--flow-root FOLDER names one that holds both)")
+    if '${' not in str(a.get('thresholdPercentage', '')) and 'thresholdPercentage' in a:
+        try:
+            FP.threshold(a['thresholdPercentage'])
+        except ValueError as e:
+            raise FlowSpecError(f'{where}: {cmd} {e}') from None
+    return dict(a, cropOn=_selector(cmd, a['cropOn'], f'{where} cropOn')) if 'cropOn' in a else arg
+
+
 def flow_when_spec(cmd: str, when: object, where: str) -> dict[str, Any]:
     if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
         raise FlowSpecError(f'{where}: {cmd} when takes visible, notVisible (with allowUnread), platform and true')
@@ -12603,6 +12622,9 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             for name in files:
                 if '${' not in name:
                     flow_media(path, name, where)
+        if cmd in ('takeScreenshot', 'assertScreenshot'):
+            arg = flow_picture_spec(cmd, arg, path, where)
+            st['base'] = path
         if cmd in ('runScript', 'evalScript'):
             arg = flow_script_spec(cmd, arg, path, where)
             st['base'] = path
@@ -14306,7 +14328,7 @@ def _note_field_cls(out, state):
 
 # hid-typing: steps that cannot move focus or change the screen; every other step forgets the field a secret went into
 FOCUS_KEEPING_STEPS = frozenset(('inputText', 'eraseText', 'assertVisible', 'assertNotVisible', 'assertTrue', 'assertPixel',
-                                 'extendedWaitUntil', 'waitForAnimationToEnd', 'takeScreenshot', 'copyTextFrom'))
+                                 'extendedWaitUntil', 'waitForAnimationToEnd', 'takeScreenshot', 'assertScreenshot', 'copyTextFrom'))
 
 
 def flow_step(s, st, out_dir, state):
@@ -14868,22 +14890,110 @@ def _flow_step(s, st, out_dir, state):
             if time.time() >= deadline:
                 raise StepFailed('assertPixel %s: %s' % (spec['text'], seen))
             time.sleep(0.1)
-    if cmd == 'takeScreenshot':   # Maestro writes the shot at device pixels (3x: 1206x2622), upright; -e FROSTLINE_FLOW_SHOT_SCALE=1: the presented frame
-        name = str(a.get('path') if isinstance(arg, dict) else arg)
-        name = re.sub(r'[^0-9A-Za-z._-]', '_', name)
-        if (want := state.get('_shot_scale') or 'native') not in ('native', '1'):
-            raise StepFailed('FROSTLINE_FLOW_SHOT_SCALE is native (the default: the app\'s own pixels, as Maestro writes them) or 1 (the presented frame), not %r' % want)
-        raw, sw, sh = (frame_bytes(s), *screen_size(s)) if want == '1' else native_frame(s, timeout=10.0 + 2.0 * session_time_scale(s))[:3]
-        if not raw:
-            raise StepFailed('no framebuffer')
-        path, o = out_dir / (name if name.endswith('.png') else name + '.png'), scene_orientation(s)
-        shot_later(state, path, raw, sw, sh, o)   # made beside the next steps, joined before the report
+    if cmd == 'takeScreenshot':
+        path = out_dir / flow_shot_name(str(a.get('path') if isinstance(arg, dict) else arg))
+        raw, sw, sh, o, box = flow_shot(s, a, state)
+        shot_later(state, path, raw, sw, sh, o, box)   # made beside the next steps, joined before the report
+        state.setdefault('_shots', {})[path.name] = path
         sw, sh = (sh, sw) if o in (3, 4) else (sw, sh)   # rotate_upright's size
-        return {'path': str(path), 'scale': round(max(sw, sh) / max(screen_size(s))), 'width': sw, 'height': sh}
+        scale = round(max(sw, sh) / max(screen_size(s)))
+        return {'path': str(path), 'scale': scale, 'width': box[2] if box else sw, 'height': box[3] if box else sh}
+    if cmd == 'assertScreenshot':
+        return flow_assert_shot(s, a if isinstance(arg, dict) else {'path': arg}, st['base'], out_dir, state)
     raise StepFailed('internal: no handler for %s' % cmd)
 
 
-def shot_later(state: dict, path: Path, raw: bytes, w: int, h: int, o: int) -> None:
+def flow_shot_name(path: str) -> str:
+    """the file in the flow's output folder of the picture that a flow calls PATH"""
+    name = re.sub(r'[^0-9A-Za-z._-]', '_', path)
+    return name if name.endswith('.png') else name + '.png'
+
+
+def flow_shot(s: dict[str, Any], a: dict[str, Any], state: dict[str, Any]) -> tuple[bytes, int, int, int, tuple[int, int, int, int] | None]:
+    """the screen now, its width and height, how the phone is held, and the part that cropOn asks for. Maestro writes device pixels (3x: 1206x2622),
+    upright; -e FROSTLINE_FLOW_SHOT_SCALE=1: the presented frame"""
+    import frostline_flow_picture as FP  # only a flow with pictures pays for it
+    if (want := state.get('_shot_scale') or 'native') not in ('native', '1'):
+        raise StepFailed('FROSTLINE_FLOW_SHOT_SCALE is native (the default: the app\'s own pixels, as Maestro writes them) or 1 (the presented frame), not %r' % want)
+    nd = None
+    if a.get('cropOn'):
+        nd, _ = flow_find(s, a['cropOn'], FLOW_LOOKUP_S)
+        if not nd:
+            raise StepFailed(f"cropOn: no visible element matches {flow_diagnostic(state, a['cropOn'])}")
+    raw, sw, sh = (frame_bytes(s), *screen_size(s)) if want == '1' else native_frame(s, timeout=10.0 + 2.0 * session_time_scale(s))[:3]
+    if not raw:
+        raise StepFailed('no framebuffer')
+    o = scene_orientation(s)
+    if nd is None:
+        return raw, sw, sh, o, None
+    try:
+        size = screen_size(s)
+        frame = nodes_to_interface(o, [nd], size=size)[0]['f']   # the tree's frames are the panel's, and the picture is upright
+        return raw, sw, sh, o, FP.crop_box(frame, max(sw, sh) / max(size), *interface_size(o, (sw, sh)))
+    except ValueError as e:
+        raise StepFailed(f"cropOn {flow_diagnostic(state, a['cropOn'])}: {e}") from None
+
+
+def flow_shot_pixels(raw: bytes, w: int, h: int, o: int, box: tuple[int, int, int, int] | None) -> tuple[bytes, int, int]:
+    """flow_shot's picture, upright and cut"""
+    raw, w, h = rotate_upright(raw, w, h, o)
+    if box is None:
+        return raw, w, h
+    import frostline_flow_picture as FP  # only a flow with pictures pays for it
+    return FP.crop(raw, w, box), box[2], box[3]
+
+
+def flow_saved_picture(base: Path, name: str, state: dict[str, Any]) -> bytes:
+    """the picture NAME beside the flow BASE, else the one this run took under that name (Maestro's order)"""
+    import frostline_flow_picture as FP  # only a flow with pictures pays for it
+    beside = (base.parent / name).resolve()
+    if FLOW_CORE_TREE is None or beside.is_relative_to(FLOW_CORE_TREE):
+        with contextlib.suppress(OSError):
+            data, _ = _flow_read_file(beside, FP.MAX_BYTES + 1)
+            if len(data) > FP.MAX_BYTES:
+                raise StepFailed(f'assertScreenshot: {name} is over {FP.MAX_BYTES >> 20} MiB')
+            return data
+    if t := state.get('_shot'):   # it may still be on its way to the disk; shot_join tells what went wrong with it
+        t.join()
+    with contextlib.suppress(OSError, KeyError):
+        return state['_shots'][flow_shot_name(name)].read_bytes()
+    raise StepFailed(f'assertScreenshot: there is no picture {name}. Looked for {_flow_display_path(beside)} (a file that only its owner may read counts as '
+                     'missing), and for a takeScreenshot of that name earlier in this run. To make it, run the flow with takeScreenshot here and copy the picture there')
+
+
+def flow_assert_shot(s: dict[str, Any], a: dict[str, Any], base: Path, out_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
+    """assertScreenshot. A screen that does not match is looked at once more when it is still: the first look may have met a movement"""
+    import importlib.util
+
+    import frostline_flow_picture as FP  # only a flow with pictures pays for it
+    if miss := [pkg for module, pkg in (('PIL', 'python3-pil'), ('numpy', 'python3-numpy')) if importlib.util.find_spec(module) is None]:
+        raise StepFailed(f"assertScreenshot needs {' and '.join(miss)} on this machine: sudo apt-get install -y {' '.join(miss)}")
+    name = FP.file_name(str(a['path']))
+    try:
+        least = FP.threshold(a.get('thresholdPercentage', FP.THRESHOLD))
+    except ValueError as e:
+        raise StepFailed(f'assertScreenshot: {flow_diagnostic(state, e)}') from None
+    saved = flow_saved_picture(base, name, state)
+    for look in (1, 2):
+        pixels, w, h = flow_shot_pixels(*flow_shot(s, a, state))
+        try:
+            return {'matches': round(FP.compare(saved, pixels, w, h, least), 4), 'threshold': least, 'width': w, 'height': h, 'looks': look}
+        except FP.NoMatch as e:
+            if look == 1 and e.same is not None:
+                flow_settle(s, FLOW_ANIMATION_QUIET_MS, 3.0)
+                continue
+            kept = {'screen': out_dir / flow_shot_name(Path(name).stem + '-screen')}
+            kept['screen'].write_bytes(png_bytes(pixels, w=w, h=h))
+            if e.same is not None:
+                kept['difference'] = out_dir / flow_shot_name(Path(name).stem + '-difference')
+                kept['difference'].write_bytes(png_bytes(FP.difference(saved, pixels, w, h), w=w, h=h))
+            more = f", and what differs is red in {kept['difference'].name}" if e.same is not None else ''
+            raise StepFailed(f"assertScreenshot {name}: {e}. The screen now is {kept['screen'].name} in the flow's output folder{more}",
+                             {'width': w, 'height': h, **{k: str(p) for k, p in kept.items()}, **({} if e.same is None else {'matches': round(e.same, 4)})}) from None
+    raise AssertionError('unreachable')
+
+
+def shot_later(state: dict, path: Path, raw: bytes, w: int, h: int, o: int, box: tuple[int, int, int, int] | None = None) -> None:
     """flow-slowdown 12-17: a takeScreenshot's upright PNG (60-100 ms of Python at 3x) is made on a thread while the next steps
     run, one shot at a time; the flow joins it before its report (shot_join), so a report never names a shot that is not on disk"""
     import threading
@@ -14891,7 +15001,7 @@ def shot_later(state: dict, path: Path, raw: bytes, w: int, h: int, o: int) -> N
 
     def write() -> None:
         try:
-            path.write_bytes(png_bytes(*(u := rotate_upright(raw, w, h, o))[:1], w=u[1], h=u[2]))
+            path.write_bytes(png_bytes(*(u := flow_shot_pixels(raw, w, h, o, box))[:1], w=u[1], h=u[2]))
         except Exception as e:  # noqa: BLE001 - said by the report: a shot that is not on disk fails the flow
             state['_shot_error'] = f'{path.name} not written: {e}'
     (t := threading.Thread(target=write, name='flow-shot')).start()

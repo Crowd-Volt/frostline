@@ -196,7 +196,7 @@ def piped_flow_refusal(text: str) -> str | None:
         if not isinstance(node, dict):
             pending.extend(node)
             continue
-        for command in ("addMedia", "runScript"):
+        for command in ("addMedia", "runScript", "assertScreenshot"):
             if command not in node:
                 continue
             return (
