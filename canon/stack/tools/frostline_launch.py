@@ -245,6 +245,30 @@ class Notify:
             pass
 
 
+TAKEN_LIMIT = 5.0
+
+
+def taken(address: str) -> None:
+    """Tell systemd that this unit has started (Type=notify), and wait until it has read that. On a box whose /proc hides a process
+    that is not dumpable (hidepid=invisible, a team box) a user manager that looks for its main process after that finds none: it
+    takes the unit for dead and kills it, and the device does not start (the numbers: resident-worker/taken.go, the same in Go, whose
+    launcher hides itself within milliseconds). The manager closes the barrier's pipe when it has handled all that came before it
+    (sd_notify_barrier)."""
+    to = "\0" + address[1:] if address.startswith("@") else address
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.connect(to)
+        sock.send(b"READY=1")
+        r, w = os.pipe()
+        try:
+            socket.send_fds(sock, [b"BARRIER=1"], [w])
+        finally:
+            os.close(w)
+        try:
+            select.select([r], [], [], TAKEN_LIMIT)
+        finally:
+            os.close(r)
+
+
 def run_through_service(
     kind: str,
     argv: list[str],
@@ -252,6 +276,13 @@ def run_through_service(
     side: bool = False,
     **fields: object,
 ) -> int:
+    if kind == "supervise" and (unit := os.environ.pop("NOTIFY_SOCKET", "")):
+        try:
+            taken(unit)
+        except OSError as e:
+            raise Refused(
+                f"systemd could not be told that the unit has started: {e}"
+            ) from e
     ctypes.CDLL(None).prctl(
         4, 0, 0, 0, 0
     )  # PR_SET_DUMPABLE 0: this stand-in is in the unit's cgroup but not in its namespaces

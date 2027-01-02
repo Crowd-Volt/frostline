@@ -145,6 +145,46 @@ class StandIns(unittest.TestCase):
         _, err = p.communicate(timeout=20)
         return p.returncode, err.decode()
 
+    def test_it_hides_itself_only_once_systemd_has_taken_it(self) -> None:
+        """a user manager that finds its main process hidden (/proc with hidepid) takes it for dead and kills the unit"""
+        manager = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(manager.close)
+        manager.settimeout(20)
+        manager.bind(str(self.dir / "notify"))
+        p = subprocess.Popen(
+            self.command(START) + OPS["supervise"],
+            cwd=self.dir,
+            env={**os.environ, "NOTIFY_SOCKET": str(self.dir / "notify")},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+
+        def shown() -> (
+            bool
+        ):  # what hidepid goes by: a hidden process's files are root's
+            return os.stat(f"/proc/{p.pid}/environ").st_uid == os.getuid()
+
+        self.assertEqual(manager.recv(64), b"READY=1")
+        message, fds, _, _ = socket.recv_fds(manager, 64, 4)
+        self.assertEqual((message, len(fds)), (b"BARRIER=1", 1))
+        self.listener.settimeout(0.3)
+        with self.assertRaises(TimeoutError):  # it has asked the service for nothing
+            self.listener.accept()
+        self.assertTrue(shown())
+        os.close(fds[0])
+        self.listener.settimeout(20)
+        conn, _ = self.listener.accept()
+        self.addCleanup(conn.close)
+        conn.settimeout(20)
+        request, fds = proto.recv_frame(conn, want_fds=True, spawn=True)
+        for fd in fds:
+            os.close(fd)
+        self.assertFalse(shown())
+        self.assertNotIn("NOTIFY_SOCKET", request["env"])
+
     def test_every_stop_signal_goes_on_and_ends_nothing_here(self) -> None:
         for op in OPS:
             p, conn = self.started(op)
