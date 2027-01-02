@@ -51,6 +51,22 @@ class Moment(Folder):
         self.assertEqual([x['in'] for x in got['reached']['never']], ['Pay', 'Empty'])
         self.assertEqual(got['set_aside'][0]['why'], 'nothing that the change wrote had run before it')
 
+    def test_a_change_that_ran_in_part_is_not_called_looked_at(self) -> None:
+        got = self.one({**shop(), 'ran': RAN}, marks=MARKS)
+        self.assertEqual((got['state'], got['reached']['ran'], [x['in'] for x in got['reached']['never']]), ('part', 1, ['Empty']))
+        self.assertEqual(self.one({**shop(), 'ran': [[], ['p0', 'p1'], []]}, marks=MARKS)['state'], 'same')
+
+    def test_words_that_the_steps_miss_on_a_full_page_do_not_stop_a_person(self) -> None:
+        stop = {'side': 'after', 'step': 'openUrl shop:///pay', 'why': 'step', 'says': '“Total” is not on the screen.', 'on_screen': [], 'screen': 1}
+        def page(new: list[str], *more: dict) -> dict:
+            a = shop(difference(id='d1', screen=1, screens=[1]), *more, stopped=stop)
+            a['screens'][1]['words'] = [['at:/1', 'Total', 'Pay', 'Card'], ['at:/1', *new]]
+            return a
+        got = self.one(page(['Sum', 'Pay', 'Card']))
+        self.assertEqual((got['state'], got['changes'][0]['kind'], got['changes'][0]['says']), ('changed', 'gone', '“Total” is gone.'))
+        for broken in (page([]), page(['Sum', 'Pay', 'Card'], difference(id='d2', screen=1, screens=[1], what='Total button'))):   # an empty page; a button that is gone
+            self.assertEqual(self.one(broken)['changes'][0]['kind'], 'stuck')
+
     def test_a_name_that_did_not_fit_is_not_one_that_never_ran(self) -> None:
         got = self.one({**shop(difference()), 'ran': [['x1', 'x2', '...'], [], []]}, marks=MARKS)
         self.assertEqual((got['state'], got['reached']['known'], len(got['changes'])), ('changed', False, 1))
@@ -74,7 +90,7 @@ class Moment(Folder):
         self.assertEqual(len(self.one({**shop(first, then), 'ran': RAN}, marks={**MARKS, 'whole': False})['changes']), 2)
 
     def test_it_ran_and_nothing_differs(self) -> None:
-        self.assertEqual(self.one({**shop(), 'ran': RAN}, marks=MARKS)['state'], 'same')
+        self.assertEqual(self.one({**shop(), 'ran': [[], ['p0', 'p1'], []]}, marks=MARKS)['state'], 'same')
         self.assertEqual(self.one(shop())['reached']['known'], False)
 
     def test_the_words_of_a_flow_are_no_label(self) -> None:

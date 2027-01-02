@@ -76,6 +76,17 @@ class Flow:
             out[side] = {'place': place, 'title': called(place, s['title']), 'picture': 'flows/%s/%s' % (self.key, s[side].relative_to(s[side].parents[1]).as_posix())} if s[side] else None
         return out
 
+    def missed(self, at: int, found: list[dict]) -> str | None:
+        """What the steps looked for and a person only reads, on a page that stands there as full as the old one: then the page is another, and nobody is stuck.
+        A button that is gone is no such thing: who wanted it cannot go on."""
+        stop = self.a['stopped']
+        want = re.match(r'“(.+)” is not on the screen', stop['says'])
+        old, new = self.a['screens'][at]['words'] if at < len(self.a['screens']) else ([], [])
+        if not want or self.parts(at) or len(new) < 3 or 2 * len(new) < len(old) or want[1] not in old or want[1] in new:
+            return None
+        button = want[1] + ' button'
+        return None if any(d['what'] == button or '“%s”' % button in d['says'] for d in found) else want[1]
+
     def parts(self, at: int) -> bool:
         """whether the two versions are on different pages here, by the names the app gives them"""
         old, new = self.places[at] if at < len(self.places) else (None, None)
@@ -151,6 +162,9 @@ def moments(f: Flow, aside: list[dict], marks: dict, known: memory.Known | None)
             says = '%sthe new version goes to %s. The old one goes to %s.' % (does, side['after']['title'] if side['after'] else '?', side['before']['title'] if side['before'] else '?')
         elif here and stop['side'] == 'before':
             kind, end, says = 'only_new', True, 'The old version cannot get further than “%s”. The new one goes on.' % (label(stop['step']) or 'the start')
+        elif here and not any(KIND[d['kind']] in ('crash', 'error', 'dead') for d in found) and (lacks := f.missed(at, found)):
+            strong.sort(key=lambda d: d['kind'] != 'gone')
+            kind, end, says = 'gone', True, '“%s” is gone.' % label(lacks)
         elif here and not any(KIND[d['kind']] in ('crash', 'error', 'dead') for d in found):
             kind, end, says = 'stuck', True, 'The new version cannot get further than “%s”. The old one goes on.' % (label(stop['step']) or 'the start')
         elif not strong:
@@ -223,7 +237,7 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
         aside += [{'what': m['says'], 'why': 'the changed code never ran', 'flow': m['flow']['key'], 'step': m['step']} for m in found]
         state, found = 'not_reached', []
     else:
-        state = 'broke' if any(m['harm'] < HARM['place'] for m in found) else 'changed' if found else 'same'
+        state = 'broke' if any(m['harm'] < HARM['place'] for m in found) else 'changed' if found else 'part' if there['never'] else 'same'
     for m in found:
         m.pop('screens')
     left = [answer.text(x, 300) for x in came.get('not_looked') or [] if isinstance(x, str)]

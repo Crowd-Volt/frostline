@@ -125,11 +125,12 @@ change reached, the one step where the two versions part, what else differs in o
 ```
 
 - `state` is the first that holds: `broke` (the new version ends, shows an error, or cannot finish steps that the old one finishes), `changed` (the two part somewhere), `not_reached`
-  (the changed code ran in no play, or nothing got far enough to tell), `same` (it ran, and nothing a person sees differs), `none` (there is no evidence to read).
+  (the changed code ran in no play, or nothing got far enough to tell), `part` (nothing a person sees differs, and only some of
+  the changed places ran: nobody looked at the others, and the change may show there), `same` (all of it ran, or nobody can tell, and nothing a person sees differs), `none` (there is no evidence to read).
   A change that was not reached is `not_reached` also when something else differs: then `changes` is empty and the rest is in `set_aside`.
 - `reached.known` is false when nobody can tell: the app was not marked. `marks` are the places the change wrote and `ran` those that ran in the new version in any play; `never` names up to
   twenty of the others. `stopped` is `{"flow", "step", "label", "says", "side"}` of the nearest flow that did not get to its end.
-- `changes`, the worst first, one for each cause. `kind` is one of `crash`, `error`, `dead` (a control that does nothing), `stuck` (the steps cannot go on), `place` (another page comes), `only_new`
+- `changes`, the worst first, one for each cause. `kind` is one of `crash`, `error`, `dead` (a control that does nothing), `stuck` (the steps cannot go on; where they only miss words on a page that is as full as the old one, that is `gone`), `place` (another page comes), `only_new`
   (the old version cannot get here), `gone`, `new`, `text`, `look`, `moved`, `motion`, `slower`. `harm` is 0 for the worst and 9 for the least. `asked` is the sentence of the pull request that asks for it, or null.
 - `step` is the place of the screen in the flow's `review.json`. `act` is the input that led to it, null when it is the first screen; `way` are the inputs before, the link that opened the page first.
   `label` is the thing's own words on the screen, never an id; it is empty when it has none, and `frame` and `point` (in points) say where it is.
