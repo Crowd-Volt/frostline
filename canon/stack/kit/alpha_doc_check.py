@@ -97,7 +97,7 @@ RN_VERBS = {
     'push': ({'--project', '--shell', '--out', '--exporter', '--entry-file', '--hermesc', '--native-input'}, {'--no-warm'}),
     'stamp': ({'--project', '--native-input'}, set()),
     'reload': ({'--expect', '--settle'}, set()),
-    'down': (set(), set()), 'devmenu': (set(), set()), 'tree': (set(), {'--all'}), 'status': (set(), set()), '_rn-adapter': (set(), set()),
+    'down': (set(), set()), 'devmenu': (set(), set()), 'tree': (set(), {'--all'}), 'renders': (set(), {'--all'}), 'status': (set(), set()), '_rn-adapter': (set(), set()),
 }
 # `frostline record analyze PATH` is Go too (go/cli/recordanalyze, a take read on the caller's machine): the same two sets
 RECORD_ANALYZE = ({'--element', '--channel', '--plot', '--fields', '--every', '--top'}, {'--stutter', '--timeline'})

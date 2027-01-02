@@ -116,7 +116,7 @@ func (v *verbFlags) number(name string, high int) (int, bool, error) {
 const StepAdapter = "_rn-adapter"
 
 // Subcommands are the rn verbs a person may name.
-const Subcommands = "up, down, status, reload, devmenu, tree, push, stamp"
+const Subcommands = "up, down, status, reload, devmenu, tree, renders, push, stamp"
 
 // Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
 // nothing printed: the front prints it in its own style.
@@ -157,6 +157,8 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		return e.runReload(ctx, rest)
 	case "tree":
 		return e.runTree(ctx, rest)
+	case "renders":
+		return e.runRenders(ctx, rest)
 	case "devmenu":
 		if err := noArguments(verb, rest); err != nil {
 			return 0, err

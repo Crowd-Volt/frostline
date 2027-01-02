@@ -953,6 +953,10 @@ func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn
 		_ = conn.SetDeadline(time.Now().Add(treeAll + 5*time.Second))
 		return s.treeReply(ctx, ask)
 	}
+	if ask, asked := strings.CutPrefix(line, "renders "); asked {
+		_ = conn.SetDeadline(time.Now().Add(treeAll + 5*time.Second))
+		return s.rendersReply(ctx, ask)
+	}
 	switch line {
 	case "errors":
 		return s.errorsReply(ctx)

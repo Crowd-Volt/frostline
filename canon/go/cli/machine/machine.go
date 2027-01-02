@@ -512,6 +512,20 @@ func rnArgv(box string, args map[string]any) ([]string, *Refusal) {
 			return nil, r
 		}
 		return []string{"rn", action}, nil
+	case "renders":
+		if r := known(args, "text"); r != nil {
+			return nil, r
+		}
+		word, given, r := text(args, "text")
+		switch {
+		case r != nil:
+			return nil, r
+		case !given:
+			return []string{"rn", action}, nil
+		case word != "start" && word != "stop":
+			return nil, refuse(arguments(), `text is "start" or "stop"; without it: what was counted so far`)
+		}
+		return []string{"rn", action, word}, nil
 	case "tree":
 		if r := known(args, "text"); r != nil {
 			return nil, r
@@ -528,7 +542,7 @@ func rnArgv(box string, args map[string]any) ([]string, *Refusal) {
 		return []string{"rn", action, thing}, nil
 	case "up":
 	default:
-		return nil, refuse(arguments(), `rn action is up, down, status, reload, devmenu or tree`)
+		return nil, refuse(arguments(), `rn action is up, down, status, reload, devmenu, tree or renders`)
 	}
 	if r := known(args, "app", "port", "forward", "waitFor"); r != nil {
 		return nil, r
