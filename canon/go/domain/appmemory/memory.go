@@ -358,7 +358,9 @@ func (j *judge) losses(r *Report) {
 		by[key] = one
 	}
 	for _, key := range slices.Sorted(maps.Keys(by)) {
-		r.Lost = append(r.Lost, *by[key])
+		if one := by[key]; one != nil {
+			r.Lost = append(r.Lost, *one)
+		}
 	}
 	slices.SortStableFunc(r.Lost, func(a, b Lost) int { return cmp.Compare(b.Bytes, a.Bytes) })
 	r.Lost = r.Lost[:min(len(r.Lost), shown)]
@@ -438,8 +440,13 @@ func (j *judge) ring(start int64) []hold {
 			}
 			if h.to == start {
 				out := []hold{h}
-				for at := i; at != start; at = out[len(out)-1].from {
-					out = append(out, came[at])
+				for at := i; at != start; {
+					step, known := came[at]
+					if !known {
+						return nil
+					}
+					out = append(out, step)
+					at = step.from
 				}
 				slices.Reverse(out)
 				return out
@@ -474,7 +481,7 @@ func (j *judge) calls(ways map[int]int) []string {
 			best = w
 		}
 	}
-	var out, all []string
+	out, all := []string{}, []string{}
 	for _, f := range j.Made.Ways[strconv.Itoa(best)] {
 		name := cpuprofile.Short(f, j.Program)
 		if slices.Contains(all, name) || strings.HasPrefix(name, "glue ") {
@@ -543,7 +550,9 @@ func (j *judge) holders(r *Report) {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(by)) {
-		r.Holders = append(r.Holders, *by[id])
+		if one := by[id]; one != nil {
+			r.Holders = append(r.Holders, *one)
+		}
 	}
 	slices.SortStableFunc(r.Holders, func(a, b Holder) int { return cmp.Compare(b.Count, a.Count) })
 	r.Holders = r.Holders[:min(len(r.Holders), 12)]
