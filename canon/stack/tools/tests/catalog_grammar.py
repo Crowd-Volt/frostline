@@ -149,7 +149,7 @@ REACHES = {
         "task": "none",
         "kind": "none",
         "timeout": "none",
-        "expire-after": "none",
+        "expire_after": "none",
     },
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
