@@ -1105,7 +1105,7 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def _write_video(argv, out, redact):
+def write_video(argv, out, redact):
     """ffmpeg ARGV (all but its output) into OUT/video.mp4, whole or not at all: None, or why not"""
     part = Path(out) / 'video.writing.mp4'
     try:
@@ -1140,7 +1140,7 @@ def finish_video(out, redact=lambda value: value, sound: tuple[str | Path, int, 
     of the video's start, seconds) puts the app's sound in; a sound that does not go in never costs the video. Returns the summary's video
     fields."""
     def remux(ain: Collection[str] = (), amap: Collection[str] = ()) -> str | None:
-        return _write_video([ffmpeg() or 'ffmpeg', '-v', 'error', '-y', '-i', VIDEO_UNFINISHED, *ain, *amap, '-c:v', 'copy'] + MP4_FINAL, out, redact)
+        return write_video([ffmpeg() or 'ffmpeg', '-v', 'error', '-y', '-i', VIDEO_UNFINISHED, *ain, *amap, '-c:v', 'copy'] + MP4_FINAL, out, redact)
     said, why = {}, None
     if sound:
         ain, amap, audio = _sound(out, *sound)
@@ -1183,7 +1183,7 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
     # -bf 0: B-frames cut a variable-rate MP4's last hold (3.0 s played as 2.5). -level: x264 reads framerate 1000 as fps, 6.x
     argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', concat] + ain + vf + amap + [
         '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-bf', '0', '-level:v', '5.2', '-pix_fmt', 'yuv420p'] + VIDEO_COLOUR_TAGS + MP4_FINAL
-    why = _write_video(argv, out, redact)
+    why = write_video(argv, out, redact)
     if audio_dir:
         (Path(out) / TAKE_WAV).unlink(missing_ok=True)
     res = {'video': str(Path(out) / VIDEO) if why is None else None, 'upscaled': k > 1, 'video_scale': native * k,
@@ -1873,6 +1873,7 @@ class NativeRecorder(_LiveClock):
                  authorize=lambda: None, control_out=None, clock: "Callable[[], tuple[str, Any]] | None" = None,
                  conditions: "Callable[[], dict[str, Any] | None] | None" = None):
         self.watchdog, self.conditions = watchdog, conditions
+        self.video_zero_ns: int | None = None   # the device time of the finished live video's t=0
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -2326,7 +2327,7 @@ class NativeRecorder(_LiveClock):
             summary['pixel_format'] = ('x264 %s crf %d, %s' % (FAST_VIDEO['preset'], FAST_VIDEO['crf'], FAST_VIDEO['pix_fmt'])
                                        if streamed.mode == 'fast' else 'png rgb (lossless, one file per frame)')
             if streamed.mode == 'fast' and (out / VIDEO_UNFINISHED).exists():
-                zero = streamed.video_zero_ns()
+                zero = self.video_zero_ns = streamed.video_zero_ns()
                 heard = FA.find(self.fr) if zero and self.clock_known else None
                 sound = (heard, zero, window_ms / 1e3 - (zero - origin) / 1e9) if heard and zero is not None and origin is not None else None
                 summary.update(finish_video(out, self.redact, sound), video_live=True)

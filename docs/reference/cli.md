@@ -1498,6 +1498,8 @@ Flags
   --region REGION    count changed frames in this rectangle
   --scale SCALE      native (default), 1, 2 or 3
   --video            also write video.mp4 (needs ffmpeg)
+  --touches          with --video: draw a dot wherever a finger touched the screen, at 60 frames a
+                     second
   --native           render every frame at the app's scale (slower)
   --max-mb MB        stop the take after writing this much
   --fps N            keep at most N frames per app second

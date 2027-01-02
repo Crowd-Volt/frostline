@@ -90,7 +90,7 @@ class Stream(unittest.TestCase):
         def remux(argv, out, redact) -> None:   # no ffmpeg here: the fake encoder's file stands for the finished MP4 (test_record_video.py)
             (Path(out) / REC.VIDEO).write_bytes((Path(out) / REC.VIDEO_UNFINISHED).read_bytes())
 
-        patch = mock.patch.object(REC, '_write_video', remux)
+        patch = mock.patch.object(REC, 'write_video', remux)
         patch.start()
         self.addCleanup(patch.stop)
         self.d = Path(tempfile.mkdtemp(prefix='fl-rs-'))

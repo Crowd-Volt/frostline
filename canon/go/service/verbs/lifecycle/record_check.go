@@ -114,6 +114,9 @@ func checkRecord(args *schema.RecordArgs, echo echoSet) *service.Failure {
 	if s := deref(args.Scale); s != "" && s != "native" && s != "1" && s != "2" && s != "3" {
 		return usageFailure("--scale native|1|2|3")
 	}
+	if isSet(args.Touches) && (!isSet(args.Video) || crop || deref(args.Region) != "") {
+		return usageFailure("--touches draws the fingers into the video of the whole screen: add --video, and leave out --element, --rect and --region")
+	}
 	if args.MinFrames != nil && *args.MinFrames < 1 {
 		return usageFailure("--min-frames is 1 or more (the default 1 keeps a take of a still screen; 2 fails it)")
 	}
@@ -167,7 +170,7 @@ func checkRemote(args *schema.RecordArgs) *service.Failure {
 	if len(refused) == 0 {
 		return nil
 	}
-	return usageFailure("not offered to a remote caller: " + strings.Join(refused, ", ") + " (a recording of a remote caller takes --seconds, --fps, --max-mb, --min-frames, --scale and --video)")
+	return usageFailure("not offered to a remote caller: " + strings.Join(refused, ", ") + " (a recording of a remote caller takes --seconds, --fps, --max-mb, --min-frames, --scale, --video and --touches)")
 }
 
 // TakeCaps are the most a take's folder may reach (megabytes) and hold (entries): what it is held at when its call does not bound it.
