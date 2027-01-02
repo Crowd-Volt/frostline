@@ -56,7 +56,7 @@ type buildOf struct {
 
 // box is a Frostline that keeps recordings in a real store and has no phones.
 type box struct {
-	ranAt    time.Time
+	ranAt    map[string]time.Time // when the last play on each phone began
 	t        *testing.T
 	builds   map[string]*buildOf
 	on       map[string]string // what runs on each phone
@@ -87,7 +87,7 @@ func newBox(t *testing.T, builds map[string]*buildOf) *box {
 	if err := os.MkdirAll(filepath.Join(root, "out", artifacts.Workspace), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return &box{t: t, root: root, builds: builds, on: map[string]string{}}
+	return &box{t: t, root: root, builds: builds, on: map[string]string{}, ranAt: map[string]time.Time{}}
 }
 
 type logLine struct {
@@ -168,12 +168,12 @@ func (b *box) front(_ context.Context, stdin string, argv ...string) ([]byte, in
 			"device_type": map[string]any{"name": "iPhone 17", "points": []int{reviewtest.W, reviewtest.H}}}), 0, nil
 	case "logs":
 		lines := []string{}
-		for _, l := range b.builds[b.on[device]].logs(b.ranAt) {
+		for _, l := range b.builds[b.on[device]].logs(b.ranAt[device]) {
 			lines = append(lines, l.when.UTC().Format(ranTime)+" App[7:8] [javascript] "+ranLine+l.names)
 		}
 		return said(map[string]any{"ok": true, "lines": lines, "truncated": false}), 0, nil
 	case "run":
-		b.ranAt = time.Now()
+		b.ranAt[device] = time.Now()
 		out, code := b.run(device, stdin)
 		return out, code, nil
 	}
@@ -216,7 +216,7 @@ func (b *box) run(device, script string) ([]byte, int) {
 		tap.Slide = []float64{1, 0.5, 0, 0}
 	}
 	b.keep(run, tap)
-	tale := fmt.Sprintf(`{"short":%t,"at":[[100,320]],"did":[{"verb":"tap","target":"Cart"}],"effect":[%g],"began":[%d],"ran":%s,"troubles":%s}`, short, q.effect, b.ranAt.Add(50*time.Millisecond).UnixMilli(), pick(q.ran, "[]"), pick(q.troubles, "[]"))
+	tale := fmt.Sprintf(`{"short":%t,"at":[[100,320]],"did":[{"verb":"tap","target":"Cart"}],"effect":[%g],"began":[%d],"ran":%s,"troubles":%s}`, short, q.effect, b.ranAt[device].Add(50*time.Millisecond).UnixMilli(), pick(q.ran, "[]"), pick(q.troubles, "[]"))
 	reply := map[string]any{"ok": true, "run_id": run, "stdout": "a line of the steps\n" + mark + tale + "\n"}
 	switch {
 	case q.crashes:
