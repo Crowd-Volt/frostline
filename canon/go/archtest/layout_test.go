@@ -101,7 +101,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/record_session.go":      2349,
 	"cmd/frostline-core/session_store.go":       2721, // +99: the same book for `_session mine`; +549: the lab route's Down on a tree's state (hostfacts.Stopper with no kit, no background build); +782: a stop's orphan view and the run's record copy
 	"cmd/frostline-core/status_handler.go":      1613,
-	"cmd/frostline-core/tap_linux.go":           17608, // -106: hostfacts.ControlSession.SameHost says that two reads found the same host; +134: the life of the app a call was opened on and the name it was called by (tap.Call.App, Name), one line; +212: a call without a session says why there is none (observeverbs.NoSession), four lines; -22: the session makes its own control client (hostfacts.ControlSession.Client)
+	"cmd/frostline-core/tap_linux.go":           17652, // -6: one name for the opener of screens, and the clock that --frames steps; -106: hostfacts.ControlSession.SameHost says that two reads found the same host; +134: the life of the app a call was opened on and the name it was called by (tap.Call.App, Name), one line; +212: a call without a session says why there is none (observeverbs.NoSession), four lines; -22: the session makes its own control client (hostfacts.ControlSession.Client)
 	"cmd/frostline-core/tap_locator_linux.go":   9000,
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11511,
@@ -166,7 +166,7 @@ var cmdLongLines = map[string]int{
 	"cmd/frostline-core/observe_screenshot.go": 1,
 	"cmd/frostline-core/observe_uitree.go":     1,
 	"cmd/frostline-core/record_session.go":     1,
-	"cmd/frostline-core/tap_linux.go":          5,
+	"cmd/frostline-core/tap_linux.go":          4,
 	"cmd/frostline-core/tap_other.go":          1,
 	"cmd/frostline/device.go":                  1,
 	"cmd/frostline/forward_context.go":         2,

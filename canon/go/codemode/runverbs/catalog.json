@@ -1450,6 +1450,7 @@
     "--expect-navigated": "F",
     "--expect-timeout": "W",
     "--expect-visible": "T+",
+    "--frames": "N",
     "--hold-ms": "N",
     "--index": "N",
     "--scroll": "N:50",

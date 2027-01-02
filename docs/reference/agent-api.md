@@ -106,10 +106,10 @@ Example: d.look({zoom: "General"})
 ### `d.tap`
 
 ```ts
-d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions; strict?: boolean }): FrostlineAction
+d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean }): FrostlineAction
 ```
 
-Tap a label, accessibility ID, fresh ref, visible text or screen point.
+Tap a label, accessibility ID, fresh ref, visible text or screen point. {frames: 8} also attaches one picture with 8 frames of what the tap sets off, each with its time: an animation, a flash, a page that comes in.
 Example: d.tap("General", {expect: {visible: "About"}})
 Example: d.tap({x: 200, y: 400})
 

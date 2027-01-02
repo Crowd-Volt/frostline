@@ -395,7 +395,7 @@
     "interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }",
     "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; /** up: fakes of d.net.fake that waited for this start answer the app in its server's place, whoever asked for them */ fakes?: string; state?: string; /** up({project}): the app died of it at its start */ js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; /** d.status(): whether an up of this device would start now; why_busy says why not, holders which other phones keep it out (until: when that one ends by itself, Unix seconds) */ free?: boolean; why_busy?: string; holders?: { device: string | null; app: string; until?: number; mine?: boolean; [key: string]: unknown }[]; /** the session that has ended: session is null then */ last?: { session: string; state: string; app: string | null; ended?: string }; /** who started the one that runs */ started_by?: { agent?: string; project?: string; folder?: string; shell?: boolean }; mine?: boolean; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: \"app\" | \"services\" | \"device\"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }",
     "interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }",
-    "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
+    "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout; /** tap {frames: N}: when each frame on the attached sheet is, in ms after the tap */ frames?: { sheet?: string; at_ms: number[]; still_after_ms?: number; stepped: number; note?: string; image_attached?: boolean } }",
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; hint?: string; or?: string[]; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
     "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }",
@@ -2907,6 +2907,7 @@
     "frostline tap \"Sign\" --contains --wait 5",
     "frostline tap 200 400",
     "frostline tap 200 400 --hold-ms 600   (long press)",
+    "frostline tap \"Open\" --frames 8 --out open.png   (one picture with 8 frames of what happens next)",
     "frostline tap --text \"Continue\"   (a ui-tree label first, else OCR of the frame)",
     "frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)"
    ],
@@ -3066,6 +3067,35 @@
      "reach": "none"
     },
     {
+     "name": "frames",
+     "flags": ["--frames"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "film what the tap sets off: one picture with N of the frames (2 to 24), in order, each with its time. The app is stepped frame by frame until the screen stands still (2 s at most), so none is missed on a busy machine; it takes 5 to 20 s. Needs --out",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "out",
+     "flags": ["--out"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with --frames: save the picture here (PNG)",
+     "metavar": "FILE",
+     "const": null,
+     "io_kind": "out-file",
+     "reach": "none"
+    },
+    {
      "name": "expect_visible",
      "flags": ["--expect-visible"],
      "action": "append",
@@ -3209,23 +3239,23 @@
    "cli": {
     "prog": "frostline tap",
     "description": null,
-    "epilog": "examples:\n  frostline tap \"Settings\"   (the element with that label)\n  frostline tap \"Sign\" --contains --wait 5\n  frostline tap 200 400\n  frostline tap 200 400 --hold-ms 600   (long press)\n  frostline tap --text \"Continue\"   (a ui-tree label first, else OCR of the frame)\n  frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
+    "epilog": "examples:\n  frostline tap \"Settings\"   (the element with that label)\n  frostline tap \"Sign\" --contains --wait 5\n  frostline tap 200 400\n  frostline tap 200 400 --hold-ms 600   (long press)\n  frostline tap \"Open\" --frames 8 --out open.png   (one picture with 8 frames of what happens next)\n  frostline tap --text \"Continue\"   (a ui-tree label first, else OCR of the frame)\n  frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 20]},
+     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 22]},
      {
       "title": "expect",
       "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
-      "members": [11, 12, 13, 14, 15, 16]
+      "members": [13, 14, 15, 16, 17, 18]
      },
      {
       "title": "settle",
       "description": "An action returns when it took effect; the next look or action waits for the screen to settle; --settle to wait inside the call.",
-      "members": [17, 18, 19]
+      "members": [19, 20, 21]
      }
     ],
     "mutex": []
@@ -3234,8 +3264,8 @@
     "path": "tap",
     "examples": ["d.tap(\"General\", {expect: {visible: \"About\"}})", "d.tap({x: 200, y: 400})"],
     "fanout": true,
-    "doc": "Tap a label, accessibility ID, fresh ref, visible text or screen point.",
-    "keywords": "click press touch button label double tap long press hold point coordinates ref go back navigate",
+    "doc": "Tap a label, accessibility ID, fresh ref, visible text or screen point. {frames: 8} also attaches one picture with 8 frames of what the tap sets off, each with its time: an animation, a flash, a page that comes in.",
+    "keywords": "click press touch button label double tap long press hold point coordinates ref go back navigate animation frames transition filmstrip contact sheet",
     "args": {
      "target": "TapTarget",
      "count?": "integer",
@@ -3245,13 +3275,14 @@
      "wait?": "number",
      "scroll?": "integer",
      "settle?": "boolean",
+     "frames?": "integer",
      "expect?": "Conditions",
      "strict?": "boolean"
     },
     "reply": "FrostlineAction",
     "leading": "target",
     "custom": "tap",
-    "overloads": ["target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; strict?: boolean }", "x: number, y: number"],
+    "overloads": ["target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; strict?: boolean }", "x: number, y: number"],
     "options": {
      "target": ["text"],
      "count": "count",
@@ -3261,10 +3292,11 @@
      "wait": "wait",
      "scroll": "scroll",
      "settle": "settle",
+     "frames": "frames",
      "expect": ["expect-visible", "expect-gone", "expect-change", "expect-contains", "expect-timeout"],
      "strict": "strict"
     },
-    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--step": "a script's failure already names the call and its line"}
+    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--out": "d.tap({frames}) has the sheet attached: a script has no file of the caller's to write", "--step": "a script's failure already names the call and its line"}
    },
    "routes": {
     "tap": {
@@ -3280,6 +3312,7 @@
       "--wait": "N",
       "--scroll": "N:50",
       "--settle": "F",
+      "--frames": "N",
       "--expect-visible": "T+",
       "--expect-gone": "T+",
       "--expect-change": "F",

@@ -177,7 +177,7 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 		out.SelectedHittable = true
 	}
 	out.HitMoved = moved
-	reply := Reply{Body: out, Watched: done.watched, DeviceNS: done.deviceNS, Text: "✓ Tapped " + pyJSON(firstNonEmptyPtr(out.Label))}
+	reply := Reply{Body: out, Watched: done.watched, DeviceNS: done.deviceNS, Text: "✓ Tapped " + pyJSON(firstNonEmptyPtr(out.Label)) + done.filmed.text()}
 	if err := r.o.strictly(&done, map[string]any{"label": out.Label, "tap": out.Tap}); err != nil {
 		return reply, err
 	}
