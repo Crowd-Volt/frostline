@@ -271,8 +271,8 @@
   },
   "runtime/app-runner/press_ledger.h": {
    "offset": {
-    "count": 27,
-    "digest": "719c51bdcb60510eafba13bca3cb8b9ecc67ac9fc65ebdc159afbf305124c39a"
+    "count": 29,
+    "digest": "33ba82b509eb61f0db279ce31ecaa2154c3b58e61b926c25b8f66f421bab5451"
    }
   },
   "runtime/app-runner/run.py": {
