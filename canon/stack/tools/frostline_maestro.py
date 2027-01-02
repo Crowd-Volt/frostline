@@ -1,8 +1,8 @@
 """frostline_maestro.py (lab 4 t77, L4-0220): the parts of Maestro's flow semantics that need no device, for `frostline test flow`.
 
 - Variables: `${NAME}` and `${expression}`. Lookup order (Maestro's documented precedence): the CLI's -e KEY=VAL / --env-file
-  (external parameters override the flow), then the innermost runFlow `env`, outward, then the flow header's `env`, then
-  the process environment. An unset name fails the step (it never becomes the text "undefined").
+  (external parameters override the flow), then the innermost runFlow `env`, outward, then the flow header's `env`. An unset
+  name fails the step (it never becomes the text "undefined"), but is undefined where an expression asks for it (`X || "y"`).
 - Expressions: a JavaScript subset, evaluated here without a JS engine: literals (strings, numbers, regex, true / false /
   null / undefined), names, `maestro.copiedText` / `maestro.platform` / `output.X`, member access, calls of String, Number,
   Boolean, parseInt, parseFloat, and the string methods replace (string or regex, flags g/i), toLowerCase, toUpperCase,
@@ -13,7 +13,6 @@
   the contained worker of frostline_flow_script.py.
 - Relative selectors (Maestro's below / above / leftOf / rightOf / childOf): filter view-tree nodes by their frames.
 """
-import os
 import json
 import unicodedata
 import re
@@ -21,6 +20,13 @@ import re
 
 class ExprError(Exception):
     pass
+
+
+class NotSet(ExprError):
+    """a name that nothing gives a value"""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f'variable {name} is not set (-e {name}=..., --env-file, a runFlow env, or the flow header env)')
 
 
 class Undefined:
@@ -38,11 +44,12 @@ LITERALS = {'true': True, 'false': False, 'null': None, 'undefined': UNDEFINED} 
 # ------------------------------------------------------------------------------------------------ environment
 
 class Env:
-    """scoped variables: cli (-e) > runFlow env (innermost first) > header env > process env"""
+    """scoped variables: cli (-e) > runFlow env (innermost first) > header env > what PROCESS says. This process belongs to Frostline's service, so its
+    own environment (USER, HOME) is nothing a flow may read: PROCESS is empty unless given"""
 
     def __init__(self, cli=None, process=None):
         self.cli = dict(cli or {})
-        self.process = os.environ if process is None else process
+        self.process = process or {}
         self.scopes = []   # innermost last
 
     def child(self, env):
@@ -50,11 +57,26 @@ class Env:
         e.scopes = self.scopes + [dict(env or {})]
         return e
 
+    def values(self, env: dict[str, object] | None, scope: dict[str, object]) -> dict[str, object]:
+        """the values of an `env:` map, each ${...} of them read by what stands outside of the map, as Maestro does (`USER: ${USER || "ada"}`). One
+        that needs a name which is not set is no fault until a step reads it"""
+        out: dict[str, object] = {}
+        for name, value in (env or {}).items():
+            try:
+                out[name] = substitute(value, self, scope)
+            except NotSet as e:
+                out[name] = e
+            except ExprError as e:
+                raise ExprError(f'env {name}: {e}') from None
+        return out
+
     def get(self, name):
         if name in self.cli:
             return self.cli[name]
         for scope in reversed(self.scopes):
             if name in scope:
+                if isinstance(scope[name], NotSet):
+                    raise scope[name]
                 return scope[name]
         if name in self.process:
             return self.process[name]
@@ -65,6 +87,7 @@ class Env:
         out: dict[str, object] = {}
         for scope in self.scopes:
             out.update(scope)
+        out = {k: v for k, v in out.items() if not isinstance(v, NotSet)}
         out.update((k, v) for k, v in self.cli.items() if not k.startswith('FROSTLINE_'))
         return out
 
@@ -330,7 +353,10 @@ def _js_str(v):
 
 
 def _loose_eq(a, b):
-    if type(a) is type(b) or a is None and b is UNDEFINED or a is UNDEFINED and b is None:
+    nothing = (None, UNDEFINED)
+    if any(a is x for x in nothing) or any(b is x for x in nothing):   # these two equal each other and nothing else
+        return any(a is x for x in nothing) and any(b is x for x in nothing)
+    if type(a) is type(b):
         return a == b
     if isinstance(a, (int, float, bool)) or isinstance(b, (int, float, bool)):
         return _num(a) == _num(b)
@@ -427,6 +453,16 @@ def _truthy(v):
     return True
 
 
+def _asked(node: tuple, scope: dict) -> object:
+    """the value of NODE where an expression asks whether there is one: a name that is not set is undefined, as in Maestro"""
+    try:
+        return _eval(node, scope)
+    except NotSet:
+        if node[0] == 'name':
+            return UNDEFINED
+        raise
+
+
 def _eval(node, scope):
     kind = node[0]
     if kind == 'lit':
@@ -442,8 +478,7 @@ def _eval(node, scope):
         try:
             return scope['__env__'].get(name)
         except KeyError:
-            raise ExprError('variable %s is not set (-e %s=..., --env-file, a runFlow env, the flow header env, or the '
-                            'environment)' % (name, name))
+            raise NotSet(name) from None
     if kind == 'get':
         obj, key = _eval(node[1], scope), node[2]
         if key == 'length' and isinstance(obj, (str, list)):
@@ -468,20 +503,21 @@ def _eval(node, scope):
             return fn(*args)
         raise ExprError('not a supported function')
     if kind == 'not':
-        return not _truthy(_eval(node[1], scope))
+        return not _truthy(_asked(node[1], scope))
     if kind == 'neg':
         return -_num(_eval(node[1], scope))
     if kind == '?':
-        return _eval(node[2] if _truthy(_eval(node[1], scope)) else node[3], scope)
+        return _eval(node[2] if _truthy(_asked(node[1], scope)) else node[3], scope)
     if kind == 'bin':
         op = node[1]
         if op == '&&':
-            a = _eval(node[2], scope)
+            a = _asked(node[2], scope)
             return _eval(node[3], scope) if _truthy(a) else a
         if op == '||':
-            a = _eval(node[2], scope)
+            a = _asked(node[2], scope)
             return a if _truthy(a) else _eval(node[3], scope)
-        a, b = _eval(node[2], scope), _eval(node[3], scope)
+        read = _asked if op in ('==', '!=', '===', '!==') else _eval
+        a, b = read(node[2], scope), read(node[3], scope)
         if op == '+':
             if isinstance(a, str) or isinstance(b, str):
                 return _js_str(a) + _js_str(b)
@@ -522,8 +558,7 @@ def evaluate(expr, env, scope_extra=None):
         try:
             return env.get(name)
         except KeyError:
-            raise ExprError('variable %s is not set (-e %s=..., --env-file, a runFlow env, the flow header env, or the '
-                            'environment)' % (name, name))
+            raise NotSet(name) from None
     if scope_extra and '__js__' in scope_extra:
         return scope_extra['__js__'](expr, env)
     scope = dict(scope_extra or {})
