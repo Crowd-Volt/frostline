@@ -277,6 +277,15 @@ class LiveTests(unittest.TestCase):
         self.assertIn('immutable', headers['Cache-Control'])
         self.assertEqual(self.call('GET', '/canvas/../live.py', token=None)[0], 401)   # not an app file: the API's rules
 
+    def test_a_core_too_busy_to_list_its_devices_is_not_one_without_devices(self):
+        self.assertTrue(json.loads(self.call('GET', '/v1/devices')[2])['devices'])
+        (self.tmp / 'no-list').write_text('1')
+        self.hub.listing = (0.0, [])
+        code, headers, body = self.call('GET', '/v1/devices')
+        self.assertEqual((code, headers['Retry-After'], json.loads(body)['error']), (503, '1', 'busy'))
+        (self.tmp / 'no-list').unlink()
+        self.assertTrue(json.loads(self.call('GET', '/v1/devices')[2])['devices'])
+
     def test_canvaskit_is_its_two_files_from_the_given_folder_each_under_its_pin(self):
         code, headers, body = self.call('GET', kit_url('canvaskit.wasm', b'\0asm'), token=None)
         self.assertEqual((code, headers['Content-Type'], body), (200, 'application/wasm', b'\0asm'))
@@ -2743,10 +2752,12 @@ class ReadyFileTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / 'token').write_text('t' * 32)
         os.chmod(self.tmp / 'token', 0o600)
+        (self.tmp / 'cli').write_text('#!/bin/sh\necho \'{"ok": true, "devices": []}\'\n')   # a machine without devices
+        os.chmod(self.tmp / 'cli', 0o700)
 
     def start(self, *extra):
         p = subprocess.Popen([sys.executable, str(Path(live.__file__)), '--listen', '127.0.0.1:0', '--token-file', str(self.tmp / 'token'),
-                              '--cli', 'true', *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                              '--cli', str(self.tmp / 'cli'), *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (p.poll() is None and p.terminate(), p.wait(timeout=10)))
         return p
 

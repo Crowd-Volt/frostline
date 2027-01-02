@@ -98,6 +98,14 @@ class EdgeGoTests(unittest.TestCase):
                          {'test_the_go_tests_share_%d' % (k + 1) for k in range(SHARES)})
 
 
+def no_devices(tmp: Path) -> str:
+    """a `frostline` of a machine without devices, for live.py's --cli: `true` would give no list at all, which is a 503"""
+    cli = tmp / 'cli'
+    cli.write_text('#!/bin/sh\necho \'{"ok": true, "devices": []}\'\n')
+    os.chmod(cli, 0o700)
+    return str(cli)
+
+
 @unittest.skipUnless(shutil.which('go'), 'edge is built with Go')
 class EdgeTests(unittest.TestCase):
     def go(self, *args: str) -> subprocess.CompletedProcess:
@@ -111,8 +119,8 @@ class EdgeTests(unittest.TestCase):
         (tmp / 'token').write_text('t' * 32)
         os.chmod(tmp / 'token', 0o600)
         ready = tmp / 'view' / 'ready.json'
-        live = subprocess.Popen([sys.executable, str(LIVE), '--listen', '127.0.0.1:0', '--token-file', str(tmp / 'token'), '--cli', 'true',
-                                 '--ready-file', str(ready)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        live = subprocess.Popen([sys.executable, str(LIVE), '--listen', '127.0.0.1:0', '--token-file', str(tmp / 'token'),
+                                 '--cli', no_devices(tmp), '--ready-file', str(ready)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (live.poll() is None and live.terminate(), live.wait(timeout=10)))
         for _ in range(200):
             if ready.exists() and ready.stat().st_size:
@@ -184,7 +192,7 @@ class EdgeTests(unittest.TestCase):
             tf.write_text('h' * 43)
             os.chmod(tf, 0o600)
         ready = tmp / 'view' / ('ready-%d.json' % len(list(tmp.glob('view/ready-*'))))
-        live = subprocess.Popen([sys.executable, str(LIVE), '--listen', '127.0.0.1:0', '--token-file', str(tf), '--cli', 'true',
+        live = subprocess.Popen([sys.executable, str(LIVE), '--listen', '127.0.0.1:0', '--token-file', str(tf), '--cli', no_devices(tmp),
                                  '--ready-file', str(ready), *live_args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (live.poll() is None and live.terminate(), live.wait(timeout=10)))
         for _ in range(200):
