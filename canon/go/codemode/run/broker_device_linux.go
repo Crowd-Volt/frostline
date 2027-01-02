@@ -658,6 +658,9 @@ func (b *Broker) logsReply(c *call, reply map[string]any, source string, tail in
 	if refused, told := reply["localhost_refused"].([]any); told { // the core's own words: which ports of the machine the app was refused
 		out["localhost_refused"] = refused[:min(len(refused), refusedPortsTold)]
 	}
+	if off, told := reply["logger"].(string); told { // the app's Logger lines are missing because of how it was started
+		out["logger"] = off
+	}
 	available := runLogBytes - runjson.Size(out)
 	newest := []any{}
 	for i := len(lines) - 1; i >= max(0, len(lines)-tail); i-- {

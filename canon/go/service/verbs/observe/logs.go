@@ -328,6 +328,9 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 		if f != nil {
 			return nil, f
 		}
+		if native && *a.BrokerWindow == "" {
+			rec.tellLogger(out)
+		}
 		return l.withRefused(ctx, rec, out), nil
 	}
 	source := "js"
@@ -376,6 +379,9 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 			out.set("note", literalBarNote)
 		}
 	}
+	if native && a.Cursor == nil {
+		rec.tellLogger(out)
+	}
 	if read.Hide { // DOGFOOD-1 #15 (a --cursor read is filtered here; a --tail read was filtered while reading)
 		dropped := hidden
 		if dropped != 0 {
@@ -388,6 +394,20 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 		}
 	}
 	return l.withRefused(ctx, rec, out), nil
+}
+
+// loggerOff is what the app's stderr cannot say itself: its Logger and os_log lines are missing because of how the phone was started, not
+// because the app said nothing.
+const loggerOff = "the app's Logger and os_log lines are off in this launch: start it with frostline up APP --app-logs to have them here"
+
+// tellLogger says it on the first read of the app's stderr, unless the launch asked for the app's system log (up --app-logs, the token
+// applogs of its variant). A record that names no variant says nothing about it, and neither does the answer.
+func (r *record) tellLogger(out *object) {
+	var launched struct{ Variant *string }
+	if json.Unmarshal(r.raw, &launched) != nil || launched.Variant == nil || slices.Contains(strings.Split(*launched.Variant, "+"), "applogs") {
+		return
+	}
+	out.set("logger", loggerOff)
 }
 
 const literalBarNote = `no line matched. This pattern has \| in it, which here means a literal "|": for "a or b" write a|b`
@@ -493,6 +513,10 @@ func logsHuman(reply *object) string {
 	var note string
 	if json.Unmarshal(reply.values["note"], &note) == nil && note != "" && !slices.Contains(keys, "note") {
 		text += "\n  " + shownLine(note)
+	}
+	var logger string
+	if json.Unmarshal(reply.values["logger"], &logger) == nil && logger != "" {
+		text += "\n  " + shownLine(logger)
 	}
 	return text + refusedHuman(reply)
 }

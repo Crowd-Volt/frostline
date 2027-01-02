@@ -97,6 +97,55 @@ func TestEveryLiveReadCarriesTheRefusedPorts(t *testing.T) {
 	}
 }
 
+// An app's Logger lines are missing from its stderr because of how the phone was started: the first read says so, and how to have them. A
+// launch with them, a later read, another log and a record that names no variant say nothing.
+func TestTheFirstNativeReadSaysThatLoggerLinesAreOff(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		variant any
+		args    string
+		told    bool
+	}{
+		{"warm+pwkbd", `{"native":true}`, true},
+		{"", `{"native":true}`, true},
+		{"warm+pwkbd", `{"native":true,"tail":5,"broker_window":""}`, true},
+		{"warm+applogs+pwkbd", `{"native":true}`, false},
+		{"warm+applogs", `{"native":true,"tail":5,"broker_window":""}`, false},
+		{"warm", `{"native":true,"cursor":0}`, false},
+		{"warm", `{"native":true,"tail":5,"broker_window":"0:0:0"}`, false},
+		{"warm", `{}`, false},
+		{"warm", `{"app_stdout":true}`, false},
+		{nil, `{"native":true}`, false},
+	} {
+		var w oracleWorld
+		if err := json.Unmarshal(logsOracle, &w); err != nil {
+			t.Fatal(err)
+		}
+		session := map[string]any{}
+		if err := json.Unmarshal(w.Sessions["solo-ready"], &session); err != nil {
+			t.Fatal(err)
+		}
+		delete(session, "variant")
+		if c.variant != nil {
+			session["variant"] = c.variant
+		}
+		raw, err := json.Marshal(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Sessions["solo-ready"] = raw
+		host := &worldHost{w: &w, alive: true, session: "solo-ready"}
+		_, got := servedLogsOf(t, host, &w, c.args, func(*Verbs) {})
+		if told := strings.Contains(string(got["logger"]), "frostline up APP --app-logs"); told != c.told || string(got["ok"]) != "true" {
+			t.Errorf("variant %v, %s: %v", c.variant, c.args, got)
+		}
+	}
+	human := logsHuman(newObject().set("ok", true).set("source", "native").set("lines", []string{"a line"}).set("logger", loggerOff))
+	if !strings.Contains(human, "\n  the app's Logger and os_log lines are off in this launch") {
+		t.Errorf("a person reads %q", human)
+	}
+}
+
 // missingLogs has the sessions and none of the logs.
 type missingLogs struct{ *worldHost }
 
