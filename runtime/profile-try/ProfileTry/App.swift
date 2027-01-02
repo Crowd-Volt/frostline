@@ -19,6 +19,23 @@ func now() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e6 
 @inline(never) func busyStall() { let a = now(); while now() - a < 200 { wheel(1000) } }
 @inline(never) func sleepingStall() { usleep(200_000); sink &+= 1 }      // work after it: a call that comes last leaves no frame of its caller
 
+// Threads that live for a moment: some hundred a second, each three calls deep, gone before anybody can look twice.
+nonisolated(unsafe) var short = false
+nonisolated(unsafe) var born = 0
+@inline(never) func shortInner() { wheel(unit / 8); sink &+= 1 }
+@inline(never) func shortMiddle() { shortInner(); sink &+= 1 }
+@inline(never) func shortOuter() { shortMiddle(); sink &+= 1 }
+func shortThreads() {
+  Thread.detachNewThread {
+    while short {
+      for _ in 0..<2 { Thread.detachNewThread { shortOuter() } }
+      born += 2
+      if born % 1000 == 0 { NSLog("PROFILETRY born %d", born) }
+      usleep(3000)
+    }
+  }
+}
+
 struct Wheel: View {      // the tenth part: called by SwiftUI, on the main thread
   let turn: Int
   var body: some View { Text("turn \(turn), \(ten())").monospacedDigit() }
@@ -27,6 +44,7 @@ struct Wheel: View {      // the tenth part: called by SwiftUI, on the main thre
 final class Work: ObservableObject {
   @Published var turn = 0
   @Published var on = false
+  @Published var threads = false
   private var clock: Timer?
 
   func start() {
@@ -47,6 +65,11 @@ final class Work: ObservableObject {
       VStack(spacing: 24) {
         if work.on { Wheel(turn: work.turn) } else { Text("nothing") }
         Button(work.on ? "Stop" : "Work") { work.on.toggle() }
+        Button(work.threads ? "No more threads" : "Short threads") {
+          work.threads.toggle()
+          short = work.threads
+          if short { shortThreads() }
+        }
         Button("Hold busy") { later(busyStall) }
         Button("Hold asleep") { later(sleepingStall) }
       }

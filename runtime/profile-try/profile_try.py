@@ -8,6 +8,8 @@ writes the sums to its log. Checked, each with a line and a word:
   the file       --out holds the same three, in the form that flame graph tools read
   two stalls     200 ms of computing and 200 ms of sleep on the main thread: both found, in the right function, and which one waited
   one at a time  a second start is refused, status says that one runs, a relaunch ends it
+  short threads  some hundred threads a second begin and end for a minute while it looks 250 times a second: afterwards the app is the same process
+                 and answers, and the profile names the threads' own work
   the price      how much longer the same work takes the app while it is looked at (--rounds stretches of 8 s with and without, by turns)
 Exit 0 when all hold (the price is told, not judged). It starts and ends the device NAME (profile-try), and touches no other."""
 
@@ -65,7 +67,7 @@ def main() -> int:
         return frostline(args.device, *words)
 
     try:
-        up = phone("up", args.app, "--minutes", "15")
+        up = phone("up", args.app, "--minutes", "20")
         check("the app is up", up.get("ok"), message=up.get("message"))
         rest = phone("device", "profile", "3")
         check("nothing: no function is named", rest.get("ok") and not rest["functions"], **{k: rest.get(k) for k in ("cpu_seconds", "looks", "functions", "message")})
@@ -100,6 +102,22 @@ def main() -> int:
         phone("device", "profile", "start")
         phone("relaunch")
         check("a relaunch ends it", phone("device", "profile", "stop").get("error") == "not-found")
+
+        def born() -> tuple[int, set[str]]:
+            text = json.dumps(phone("logs", "--native", "--all", "--grep", "PROFILETRY born"))
+            return max([int(x) for x in re.findall(r"PROFILETRY born (\d+)", text)] or [0]), set(re.findall(r"ProfileTry\[(\d+)", text))
+
+        phone("tap", "Short threads")
+        phone("wait", "No more threads", "--timeout", "10")
+        first = born()[0]
+        many = phone("device", "profile", "60", "--rate", "250")
+        last, processes = born()
+        phone("tap", "No more threads")
+        alive = phone("wait", "Short threads", "--timeout", "10")
+        by = {f["name"]: f["itself"] for f in many.get("functions") or []}
+        check("short threads", many.get("ok") and alive.get("ok") and len(processes) <= 1 and last - first >= 6000 and by.get("shortInner()", 0) > 50
+              and sum(by.values()) <= 100.5 and many["looks"] <= 250 * 62, threads=last - first, processes=sorted(processes),
+              itself=dict(itertools.islice(by.items(), 6)), alive=alive.get("message"), **{k: many.get(k) for k in ("looks", "cpu_seconds", "notes", "message")})
 
         phone("tap", "Work")
         phone("wait", "Stop", "--timeout", "10")

@@ -50,6 +50,21 @@ class WhileAThreadStands(unittest.TestCase):
         self.assertNotRegex(stands.split('\n', 1)[1], r'\breturn\b')      # every way out lets the thread go
 
 
+    def test_no_pointer_of_its_stack_is_followed(self):
+        """A thread that ends has given its stack back while Linux still says that it runs, and a frame pointer may hold any number: to follow one would
+        end the app. Linux reads for us, and says when nothing is there."""
+        look = body(PROFILE, 'look_at')
+        self.assertNotRegex(look, r'uint(?:ptr|64)_t \*\)\s*\(?f\b')
+        self.assertEqual(look.count('read_here('), 2)
+        self.assertIn('get_sp(s)', look)      # what lies below the stack pointer is no caller
+
+
+class WhoNobodyCameFor(unittest.TestCase):
+    def test_its_marks_leave_the_run_loop(self):
+        start = body(PROFILE, 'fl_profile_command')
+        self.assertLess(start.index('unmark();'), start.index('marks[0] = mark('))
+
+
 class Wiring(unittest.TestCase):
     def test_a_truth_value_is_sent_as_one(self):
         """a comparison is an int in C, and the core refused the whole answer for the 0 that came out (the first try on a phone)"""

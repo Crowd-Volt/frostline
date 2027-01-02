@@ -6,8 +6,9 @@
  * Looking. One thread of ours wakes some tens of times a second, never evenly (an even step would always meet the same part of a picture). It asks
  * Linux which threads of this process run at that moment, stops each for some microseconds, notes where it is and who called it (the chain of frame
  * pointers, read only inside that thread's own stack) and lets it go on. Between stop and go there is no lock, no allocation and no Objective-C: the
- * stopped thread may hold any of them. Names are looked up after the end. How much CPU time each thread had is Linux's own count; the looks only
- * divide it among the thread's functions.
+ * stopped thread may hold any of them. Its stack is read through Linux (process_vm_readv on ourselves), never by following the pointer: a thread that
+ * is ending has given its stack back, and a frame pointer may be a number of another kind. What is not there ends the chain. Names are
+ * looked up after the end. How much CPU time each thread had is Linux's own count; the looks only divide it among the thread's functions.
  *
  * Times and waits are the machine's, by raw Linux calls: the app's own clock can be slowed, moved or stand still.
  *
@@ -31,6 +32,7 @@ enum {
     DEEP = 256,          // callers of one look
     KNOWN = 1024,        // threads
     AT_ONCE = 4,         // threads looked at in one go; of more that run, these many by chance
+    PIECE = 4096,        // bytes of a stack read at once
     ROOM = 6 << 20,      // numbers of 8 bytes for all looks: 48 MB of address space, used only as far as they are written
     STALL_MS = 100, HELD_MS = 50, STALLS = 256,
     STACKS = 6000,       // different stacks in the answer
@@ -41,7 +43,7 @@ enum {
 #define ADDRESS ((1ull << 47) - 1)     // of a pointer, the bits that are its place: the rest is a signature
 
 // ---------- Linux, without the app's libraries
-enum { L_OPENAT = 56, L_CLOSE = 57, L_GETDENTS64 = 61, L_PREAD64 = 67, L_NANOSLEEP = 101, L_CLOCK_GETTIME = 113, L_GETTID = 178 };
+enum { L_OPENAT = 56, L_CLOSE = 57, L_GETDENTS64 = 61, L_PREAD64 = 67, L_NANOSLEEP = 101, L_CLOCK_GETTIME = 113, L_GETPID = 172, L_GETTID = 178, L_PROCESS_VM_READV = 270 };
 static long linux_call(long number, long a, long b, long c, long d) {
     register long x8 __asm__("x8") = number;
     register long x0 __asm__("x0") = a;
@@ -51,10 +53,28 @@ static long linux_call(long number, long a, long b, long c, long d) {
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory", "cc");
     return x0;
 }
+/* LENGTH bytes at FROM, wherever that is: how many could be read, or less than 0. Nothing faults. */
+static long read_here(long pid, uintptr_t from, void *into, size_t length) {
+    struct { uintptr_t base; size_t length; } here = {(uintptr_t)into, length}, there = {from, length};
+    register long x8 __asm__("x8") = L_PROCESS_VM_READV;
+    register long x0 __asm__("x0") = pid;
+    register long x1 __asm__("x1") = (long)&here;
+    register long x2 __asm__("x2") = 1;
+    register long x3 __asm__("x3") = (long)&there;
+    register long x4 __asm__("x4") = 1;
+    register long x5 __asm__("x5") = 0;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc");
+    return x0;
+}
 typedef struct { int64_t s, ns; } LinuxTime;
 static double host_ms(void) {
     LinuxTime t = {0};
     linux_call(L_CLOCK_GETTIME, 1, (long)&t, 0, 0);
+    return t.s * 1e3 + t.ns / 1e6;
+}
+static double cpu_ms(void) {
+    LinuxTime t = {0};
+    linux_call(L_CLOCK_GETTIME, 2 /* CLOCK_PROCESS_CPUTIME_ID */, (long)&t, 0, 0);
     return t.s * 1e3 + t.ns / 1e6;
 }
 static void host_sleep(double ms) {
@@ -124,7 +144,11 @@ static void count_threads(void) {
             int i = 0;
             while (i < counts && counted[i].tid != tid) i++;
             if (i < counts) { counted[i].here = YES; continue; }
-            if (counts == KNOWN) continue;
+            if (counts == KNOWN) {      // the place of the one that ended with the least
+                for (int k = i = 0; k < counts; k++)
+                    if (counted[k].stat < 0 && (counted[i].stat >= 0 || counted[k].last - counted[k].first < counted[i].last - counted[i].first)) i = k;
+                if (counted[i].stat >= 0) continue;
+            }
             char path[64];
             Counted c = {.tid = tid, .here = YES};
             snprintf(path, sizeof path, "/proc/self/task/%llu/stat", tid);
@@ -137,7 +161,8 @@ static void count_threads(void) {
                 continue;
             }
             c.first = c.last = cpu_ns(&c);
-            counted[counts++] = c;
+            counted[i] = c;
+            if (i == counts) counts++;
         }
     }
     linux_call(L_CLOSE, dir, 0, 0, 0);
@@ -161,7 +186,9 @@ static size_t at;
 static _Atomic int going;            // 0 nothing, 1 it looks, 2 it is to end, 3 it has ended
 static double began, ended, spent, longest;
 static long ticks, looks, missed;
+static double cpu_began, cpu_ended;      // ms of CPU time of the whole app, threads that came and went with it
 static uint64_t main_id, own_id;
+static long own_pid;
 static double rate, limit_s;
 
 static _Atomic double busy;          // since when the main loop has been busy, 0: it waits
@@ -183,9 +210,19 @@ static CFRunLoopObserverRef mark(CFRunLoopActivity when, CFIndex order) {
     });
 }
 
+static void unmark(void) {
+    for (int i = 0; i < 2; i++) {
+        if (!marks[i]) continue;
+        CFRunLoopObserverInvalidate(marks[i]);
+        CFRelease(marks[i]);
+        marks[i] = NULL;
+    }
+}
+
 /* between stop and go: no lock, no allocation, no Objective-C */
 static BOOL look_at(Thread *t, double when, uint64_t how) {
-    if (at + 3 + DEEP + 2 > ROOM || thread_suspend(t->port)) return NO;
+    if (at + 3 + DEEP + 2 > ROOM) return NO;
+    if (thread_suspend(t->port)) { t->tid = 0; return NO; }      // it has ended, and Linux may give its number to another
     arm_thread_state64_t s;
     mach_msg_type_number_t m = ARM_THREAD_STATE64_COUNT;
     kern_return_t bad = thread_get_state(t->port, ARM_THREAD_STATE64, (thread_state_t)&s, &m);
@@ -194,12 +231,23 @@ static BOOL look_at(Thread *t, double when, uint64_t how) {
     if (!bad) {
         w[n++] = __darwin_arm_thread_state64_get_pc(s);
         w[n++] = __darwin_arm_thread_state64_get_lr(s) | LINK;
-        for (uintptr_t f = __darwin_arm_thread_state64_get_fp(s); n < DEEP && f >= t->low && f + 16 <= t->high && !(f & 7);) {
-            uintptr_t *p = (uintptr_t *)f;
-            if (!p[1]) break;
-            w[n++] = p[1] & ADDRESS;
-            if (p[0] <= f) break;
-            f = p[0];
+        uintptr_t f = __darwin_arm_thread_state64_get_fp(s), low = MAX(t->low, __darwin_arm_thread_state64_get_sp(s)), have = 0;
+        static uint64_t piece[PIECE / 8];      // of the stack, to the end of one page: a page is there or it is not
+        for (; n < DEEP && f >= low && f + 16 <= t->high && !(f & 7);) {
+            uintptr_t page = f & ~(uintptr_t)(PIECE - 1);
+            uint64_t pair[2];
+            if (f + 16 > page + PIECE) {
+                if (read_here(own_pid, f, pair, 16) != 16) break;
+            } else {
+                long rest = (long)(page + PIECE - f);
+                if (page != have && read_here(own_pid, f, (char *)piece + (f - page), rest) != rest) break;
+                have = page;      // the chain goes up: what lies below f is not asked for
+                memcpy(pair, (char *)piece + (f - page), 16);
+            }
+            if (!pair[1]) break;
+            w[n++] = pair[1] & ADDRESS;
+            if (pair[0] <= f) break;
+            f = pair[0];
         }
     }
     thread_resume(t->port);
@@ -215,9 +263,11 @@ static void *sampler(void *unused) {
     (void)unused;
     pthread_setname_np("frostline-profile");
     pthread_threadid_np(NULL, &own_id);
+    own_pid = linux_call(L_GETPID, 0, 0, 0, 0);
     learn();
     count_threads();
     began = host_ms();
+    cpu_began = cpu_ms();
     double threads_at = began;
     while (going == 1) {
         double a = host_ms();
@@ -261,6 +311,7 @@ static void *sampler(void *unused) {
     for (int i = 0; i < counts; i++)
         if (counted[i].sched >= 0) counted[i].last = cpu_ns(&counted[i]);
     ended = host_ms();
+    cpu_ended = cpu_ms();
     going = 3;
     return NULL;
 }
@@ -381,8 +432,10 @@ static NSDictionary *result_of_book(void) {
     }
     NSMutableDictionary *threads = [NSMutableDictionary new];
     learn();
+    double cpu = cpu_ended - cpu_began;
     for (int i = 0; i < counts; i++) {
         uint64_t used = counted[i].last - counted[i].first;
+        if (counted[i].tid == own_id) cpu -= used / 1e6;
         if (!used || counted[i].tid == own_id) continue;
         char name[64] = {0};
         Thread *t = find(counted[i].tid);
@@ -394,7 +447,7 @@ static NSDictionary *result_of_book(void) {
     for (int i = 0; i < stalls; i++) [blocked addObject:@[@(stall[i].from - began), @(stall[i].ms)]];
     double since = busy;
     if (since && ended - since > STALL_MS) [blocked addObject:@[@(since - began), @(ended - since)]];
-    NSDictionary *out = @{@"ms": @(ended - began), @"ticks": @(ticks), @"looks": @(looks), @"missed": @(missed), @"spent_ms": @(spent), @"longest_ms": @(longest),
+    NSDictionary *out = @{@"ms": @(ended - began), @"cpu_ms": @(MAX(cpu, 0)), @"ticks": @(ticks), @"looks": @(looks), @"missed": @(missed), @"spent_ms": @(spent), @"longest_ms": @(longest),
                           @"functions": functions, @"libraries": libraries, @"stacks": stacks, @"left_out": @(left), @"threads": threads,
                           @"main": [NSString stringWithFormat:@"%llu", main_id], @"stalls": blocked, @"full": at + 3 + DEEP + 2 > ROOM ? @YES : @NO, @"timed_out": (ended - began) / 1e3 >= limit_s ? @YES : @NO};
     functions = libraries = nil;
@@ -437,6 +490,7 @@ void fl_profile_command(NSString *verb, NSString *argument, NSMutableDictionary 
             result[@"status"] = @"threads-unknown";      // the numbers of Linux and of pthread differ: what runs could not be told
         } else {
             if (going == 3) { pthread_join(thread, NULL); going = 0; }
+            unmark();      // of one that ended by itself and that nobody came for
             forget();
             rate = MIN(MAX(w[0].doubleValue, 1), 250);
             limit_s = MIN(MAX(w.count > 1 ? w[1].doubleValue : 0, 1), LONGEST_S);
@@ -470,13 +524,6 @@ void fl_profile_command(NSString *verb, NSString *argument, NSMutableDictionary 
     } else {
         result[@"running"] = going == 1 ? @YES : @NO;
     }
-    if (!going || (marks[0] && going != 1)) {
-        for (int i = 0; i < 2; i++) {
-            if (!marks[i]) continue;
-            CFRunLoopObserverInvalidate(marks[i]);
-            CFRelease(marks[i]);
-            marks[i] = NULL;
-        }
-    }
+    if (going != 1) unmark();
     pthread_mutex_unlock(&one);
 }
