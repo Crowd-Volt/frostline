@@ -1662,6 +1662,24 @@ def claimed_argument_lines(args, record):
     return ['argv\t%d\t%s' % (LAUNCH_ARGUMENTS_AT + i, x) for i, x in enumerate(words)]
 
 
+def relaunch_argument_lines(S, lines):
+    """the request lines for the arguments that the relaunch gives this one start of the app, after those the phone started with: the
+    device host begins each generation from its own argv, so the next one is without them"""
+    given = S.get('start_arguments')
+    if not given:
+        return []
+    own = [int(line.split('\t', 2)[1]) for line in lines if line.startswith('argv\t')]
+    at = max([LAUNCH_ARGUMENTS_AT + S['record']['launch'].get('app_arguments', 0), *(i + 1 for i in own)])
+    if at + len(given) > LAUNCH_ARGUMENTS_AT + LAUNCH_ARGUMENTS_MAX:
+        raise RuntimeError('the relaunch names %d launch arguments, %d fit' % (len(given), LAUNCH_ARGUMENTS_AT + LAUNCH_ARGUMENTS_MAX - at))
+    return ['argv\t%d\t%s' % (at + i, x) for i, x in enumerate(given)]
+
+
+def relaunch_argv(S, argv):
+    """ARGV of a generation that this runner starts itself (a phone without a device host), with the same arguments behind its own"""
+    return [*argv, *(line.split('\t', 2)[2] for line in relaunch_argument_lines(S, []))]
+
+
 def claimed_secret_lines(args, launch_secrets):
     """the request line that names the --secret-env file to every generation of a claimed phone: the device host has only what the phone
     started with, and that was no file (a process of the waiting phone could have put one there)"""
@@ -4251,6 +4269,9 @@ DEVICE_CACHES = {'GeoServices': Path('Library/Caches/GeoServices'), 'geod': Path
                  'trustd': Path('private/var/protected/trustd')}
 # What of them the phone's daemons use on disk, where the app's store keeps it, not from a copy in the phone's memory (hold_caches): the
 # folder below APP_GEO_CACHE, the folder in the home, and the supervisor's name for it (tools/frostline_mount.py HELD_CACHES).
+# What a start with cleared app data keeps when its caller set the app's permissions for it (`launchApp` with clearState and permissions): where the
+# display host's TCC service, its notification settings and locationd hold their answers. Services and app end with the generation, so they move.
+PERMISSION_ANSWERS = {'privacy': Path('Library/TCC'), 'notifications': Path('Library/BulletinBoard'), 'location': Path('Library/Caches/locationd')}
 HELD_CACHES = {'trustd': (Path('trustd'), DEVICE_CACHES['trustd'], 'trustd'),
                'GeoServices': (Path('GeoServices/Resources'), DEVICE_CACHES['GeoServices'] / 'Resources', 'maps')}
 SET_ASIDE = '.cache-aside-'   # STORE/SET_ASIDE<random>: a kept cache that was not sound and too much to empty before a start (empty_set_aside)
@@ -4483,10 +4504,11 @@ def device_cache_merge(src_fd, dst_fd, state, styles_since=0):
     return n
 
 
-def carry_device_data(prefix, archived, home='Users/runner'):
-    """cv-flake-01: move DEVICE_CACHES from the archived home into the new one (trustd keeps them open; pruned under it: TLS -9807).
+def carry_device_data(prefix, archived, home='Users/runner', kept=None):
+    """cv-flake-01: move DEVICE_CACHES (or the folders KEPT names) from the archived home into the new one (trustd keeps them open; pruned under it: TLS -9807).
     The prefix is guest-writable: only the noted archive, components opened without following a link, only a real directory moves."""
-    out, fds = dict.fromkeys(DEVICE_CACHES, 'none'), []
+    kept = DEVICE_CACHES if kept is None else kept
+    out, fds = dict.fromkeys(kept, 'none'), []
     def walk(fd, parts, create=False):
         for part in parts:
             if create:
@@ -4502,7 +4524,7 @@ def carry_device_data(prefix, archived, home='Users/runner'):
             return out
         fds.extend(got[::2])
         new_home = walk(fds[0], home.split('/'))
-        for key, rel in DEVICE_CACHES.items():
+        for key, rel in kept.items():
             try:
                 src = walk(got[2], rel.parts[:-1])
                 if stat.S_ISDIR(os.stat(rel.name, dir_fd=src, follow_symlinks=False).st_mode):
@@ -9531,6 +9553,7 @@ def _generations(S):
                 if device is not None:   # lab 2 C55: the device host starts the generation; proc waits for its exit
                     gen_reg_key = device_reg_key(env, dev_app)
                     gen_lines = device_requests(prefix, env, generation, dev_app, dev_registered) + claimed_argument_lines(args, record)
+                    gen_lines += relaunch_argument_lines(S, gen_lines)
                     gen_lines += claimed_secret_lines(args, S.get('launch_secrets'))
                     if lsd_keep and generation == 1 and 'unset\tLINUX_DISPLAY_WAIT_READY' not in gen_lines:
                         gen_lines.append('env\tLINUX_DISPLAY_DAEMONS=' + lsd_keep[2])
@@ -9587,7 +9610,7 @@ def _generations(S):
                     if bootstrap is not None and args.uis_initialization:   # SEC-2571 N2: stage one's reap pipe, as the device host makes it
                         reap_r, reap_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
                         penv = dict(penv, LINUX_DISPLAY_STAGE_REAP_FD=str(reap_w))
-                    proc = subprocess.Popen(argv, stdout=out, stderr=err, cwd=run, start_new_session=True, env=penv,
+                    proc = subprocess.Popen(relaunch_argv(S, argv), stdout=out, stderr=err, cwd=run, start_new_session=True, env=penv,
                                             pass_fds=(reap_w,) if reap_w is not None else ())
                     if reap_w is not None:
                         os.close(reap_w)
@@ -9879,6 +9902,8 @@ def _generations(S):
               guest_write(groot, frames_dir / kept, guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / kept, 1 << 16))
       net_carry(groot, Path(prefix) / ('frames.g%d' % generation), frames_dir)
       body = relaunch.get('body') or {}
+      if relaunch['request'] != 'auto-retry':   # a start that is tried again is the same start
+          S['start_arguments'] = standby_claim_arguments(body)
       if body.get('forget_scene'):
           guest_write(groot, frames_dir / SCENE_FORGET, b'')
       if device is None and not survivors:
@@ -9935,9 +9960,10 @@ def _generations(S):
       if cleared:
           archive_dir(prefix, users, 'Users/runner.g%d' % generation)
           guest_mkdir(groot, users)
-          carried = carry_device_data(prefix, 'Users/runner.g%d' % generation)   # cv-flake-01: the device's data stays; the seed skips it
+          kept = {**DEVICE_CACHES, **(PERMISSION_ANSWERS if body.get('keep_permissions') is True else {})}
+          carried = carry_device_data(prefix, 'Users/runner.g%d' % generation, kept=kept)   # cv-flake-01: the device's data stays; the seed skips it
           for rel, data in users_seed:
-              if any(Path(rel).is_relative_to(DEVICE_CACHES[k]) for k, how in carried.items() if how == 'carried'):
+              if any(Path(rel).is_relative_to(kept[k]) for k, how in carried.items() if how == 'carried'):
                   continue
               if isinstance(data, str):   # lab 2 C116: a link
                   guest_symlink(groot, data, users / rel)
@@ -9946,7 +9972,7 @@ def _generations(S):
               else:
                   guest_write(groot, users / rel, data)
           record['launch']['generations'][-1]['device_data'] = carried
-          if geo_dir is not None and (missing := [key for key, how in carried.items() if how != 'carried']):   # as a launch seeds it
+          if geo_dir is not None and (missing := [key for key in DEVICE_CACHES if carried[key] != 'carried']):   # as a launch seeds it
               record['launch']['generations'][-1]['geo_cache'] = geo_caches(users, geo_dir, keys=missing, base=args.map_store)
       forget_voice_load(groot, users)
       if cleared or body.get('app_dir') or body.get('app'):   # an empty tmp folder, or another app with other questions
@@ -13522,7 +13548,7 @@ def main(config=DEFAULT_CONFIG):
         if overlay_doc is not None:
             overlay_doc['applied'] = applied_overlays
             overlay.write_applied(control, overlay_doc)
-        record['launch'] = {'argv': argv, 'env': env, 'timeout_seconds': args.seconds}
+        record['launch'] = {'argv': argv, 'env': env, 'timeout_seconds': args.seconds, 'app_arguments': len(app_arguments)}
         launch_secrets['argv_mask'] = secret_argv_mask(argv, app_arguments, launch_secrets)   # save() records it masked
         if args.software_display:
             record['launch']['guest_child_policy'] = 'required' if bootstrap is not None else 'missing'
