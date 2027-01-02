@@ -12203,6 +12203,9 @@ FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScrip
     dict.fromkeys(('setLocation', 'travel'), 'use frostline device location') | {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
+# options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
+FLOW_SWITCHES = {'optional', 'enabled', 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
+FLOW_SWITCH = {'true': True, 'yes': True, 'on': True, 'false': False, 'no': False, 'off': False}
 FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)
 FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
@@ -12223,6 +12226,13 @@ class StepFailed(Exception):
     def __init__(self, message='', detail=None):   # p-flow-tap-2: detail = evidence for the failed row (redacted there)
         super().__init__(message)
         self.detail = detail
+
+
+def flow_switches(arg: object) -> object:
+    """ARG with its switches as booleans, those in its selectors too: the text "false" is not on"""
+    if not isinstance(arg, dict):
+        return arg
+    return {k: FLOW_SWITCH.get(v.strip().lower(), v) if k in FLOW_SWITCHES and isinstance(v, str) else flow_switches(v) if k not in ('env', 'arguments') else v for k, v in arg.items()}
 
 
 def _selector(cmd, value, where, depth: int = 0):
@@ -12263,16 +12273,28 @@ def _flow_yaml_documents(text: str, path: Path, *, bounded: bool) -> list[object
 
     allowed_tags = {'tag:yaml.org,2002:' + tag for tag in ('str', 'int', 'float', 'bool', 'null', 'seq', 'map')}
 
-    class PlanLoader(yaml.SafeLoader):
-        nodes = depth = 0
+    class FlowLoader(yaml.SafeLoader):
+        """What a plain word is to Maestro: true and false alone are booleans, and a number is one only when it is written as numbers are. PyYAML's rules
+        typed 83 for 0123, 1.1 for 1.10 and True for yes"""
 
         def resolve(self, kind: type[yaml.Node], value: str | None, implicit: tuple[bool, bool] | bool) -> str:
             tag = super().resolve(kind, value, implicit)
-            prefix = 'tag:yaml.org,2002:'
-            if tag in (prefix + 'timestamp', prefix + 'value') or (
-                    tag in (prefix + 'int', prefix + 'float') and value is not None and ':' in value):
-                return prefix + 'str'
-            return tag
+            word = tag.removeprefix('tag:yaml.org,2002:')
+            if kind is not yaml.ScalarNode or value is None or word not in ('bool', 'int', 'float', 'timestamp', 'value'):
+                return tag
+            with contextlib.suppress(ValueError):
+                if word == 'bool' and value.lower() in ('true', 'false') or word == 'int' and str(int(value)) == value or word == 'float' and repr(float(value)) == value:
+                    return tag
+            return 'tag:yaml.org,2002:str'
+
+        def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
+            node = super().compose_node(parent, index)
+            if isinstance(parent, yaml.MappingNode) and index is None and isinstance(node, yaml.ScalarNode) and node.tag != 'tag:yaml.org,2002:merge':
+                node.tag = 'tag:yaml.org,2002:str'   # a key is its text: `true:` in a when, `on:` among a launch's arguments
+            return node
+
+    class PlanLoader(FlowLoader):
+        nodes = depth = 0
 
         def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
             event = self.peek_event()
@@ -12299,7 +12321,7 @@ def _flow_yaml_documents(text: str, path: Path, *, bounded: bool) -> list[object
 
     docs = []
     try:
-        loader = PlanLoader if bounded else yaml.SafeLoader
+        loader = PlanLoader if bounded else FlowLoader
         for index, doc in enumerate(yaml.load_all(text, Loader=loader)):
             if bounded and index >= 2:
                 raise FlowInvalid('resident flow plan exceeds two YAML documents')
@@ -12448,6 +12470,7 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             raise FlowSpecError('resident flow plan exceeds command limit')
         if arg is None and cmd not in NO_ARG_OK:
             raise FlowSpecError('%s: %s needs an argument' % (where, cmd))
+        arg = flow_switches(arg)
         st = {'n': n, 'cmd': cmd, 'arg': arg}
         dynamic = isinstance(arg, str) and '${' in arg
         if cmd in ('tapOn', 'assertVisible', 'assertNotVisible', 'copyTextFrom', 'longPressOn', 'doubleTapOn'):
@@ -12525,8 +12548,6 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                 except (TypeError, ValueError):
                     raise FlowSpecError('%s: retry maxRetries is 0..3 (Maestro\'s bound)' % where)
             when = a.get('when')
-            if isinstance(when, dict):   # YAML 1.1 reads the key `true:` as a boolean
-                when = {('true' if k is True else k): v for k, v in when.items()}
             if when is not None:
                 if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
                     raise FlowSpecError('%s: runFlow when takes visible, notVisible (with allowUnread), platform and true' % where)
@@ -14835,7 +14856,7 @@ class _FlowRun:
             finally:
                 self.files.pop()
                 self.state.pop('_settle_floor', None)
-        arg = MAE.substitute(st['arg'], env, self.scope()) if st['arg'] is not None else None
+        arg = flow_switches(MAE.substitute(st['arg'], env, self.scope())) if st['arg'] is not None else None
         if cmd == 'assertTrue':
             v = arg.get('condition') if isinstance(arg, dict) else arg
             ok = v.strip().lower() not in ('', 'false', '0', 'null', 'undefined') if isinstance(v, str) else MAE.truthy(v)
