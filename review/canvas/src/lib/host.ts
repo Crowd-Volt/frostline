@@ -79,6 +79,19 @@ function withDisplay(x: DeviceRow, names: Map<string, string>): DeviceRow {
   return display ? { ...x, display } : x
 }
 
+const HELD_KEY = 'frostline.held' // sessionStorage: this tab only
+const LEASE_MS = 45_000 // live.py's LEASE_S
+
+function heldBefore(): Map<string, string> {
+  try {
+    const got = JSON.parse(sessionStorage.getItem(HELD_KEY) || 'null')
+    sessionStorage.removeItem(HELD_KEY)
+    return new Map(got && Date.now() - got.at < LEASE_MS ? Object.entries(got.ids as Record<string, string>) : [])
+  } catch {
+    return new Map()
+  }
+}
+
 export class Host {
   readonly origin: string
   private readonly token: string
@@ -134,6 +147,8 @@ export class Host {
   private resting = false // nobody has seen the page for a while: it streams only what it drives
   private pollTimer = 0
   private bumpQueued = false
+  /** the leases this tab had before it was reloaded, while the host may still keep them */
+  private before = new Map<string, string>()
   private leases = new Map<string, { id: string; since: number; renew: number }>()
   starting: Starting[] = []
   /** devices this page asked to stop, until they leave the list */
@@ -222,6 +237,8 @@ export class Host {
   start() {
     if (this.pollTimer) return
     let turn = 0
+    this.before = heldBefore()
+    setTimeout(() => this.before.clear(), LEASE_MS)
     const loop = async () => {
       const mine = ++turn
       await this.refresh()
@@ -252,6 +269,8 @@ export class Host {
     document.addEventListener('visibilitychange', seen)
     if (document.hidden) seen()
     addEventListener('pagehide', () => {
+      // a reload: what this tab held it goes on holding, should the give-back not get out (Safari lets none out of a reload)
+      if (this.leases.size) sessionStorage.setItem(HELD_KEY, JSON.stringify({ at: Date.now(), ids: Object.fromEntries([...this.leases].map(([name, l]) => [name, l.id])) }))
       for (const name of [...this.leases.keys()]) this.release(name, undefined, true)
     })
   }
@@ -280,7 +299,7 @@ export class Host {
         if (this.stream_ || !this.streamKey) this.heard(true)
         if (!this.appsAsked && this.scope === 'host' && !this.replay) this.loadApps()
         const names = new Map((this.apps || []).map((a) => [a.up, a.name]))
-        this.devices = (d.devices || []).filter((x) => !x.standby && x.state !== 'standby').map((x) => this.withAsk(withDisplay(x, names))).map((x) => (x.driven === 'other' && performance.now() - (this.letGo.get(x.name) ?? -Infinity) < 5000 ? { ...x, driven: false } : x))
+        this.devices = (d.devices || []).filter((x) => !x.standby && x.state !== 'standby').map((x) => this.withAsk(withDisplay(x, names))).map((x) => (x.driven === 'other' && (this.before.has(x.name) || performance.now() - (this.letGo.get(x.name) ?? -Infinity) < 5000) ? { ...x, driven: false } : x))
         // a device that is gone takes your control of it along (no renewals for it, no "You have control" left behind)
         for (const [name, l] of [...this.leases]) {
           if (this.devices.some((x) => x.name === name)) continue
@@ -889,9 +908,10 @@ export class Host {
       const r = await this.authed(`/v1/d/${encodeURIComponent(name)}/lease`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lease: mine?.id ?? null }),
+        body: JSON.stringify({ lease: mine?.id ?? this.before.get(name) ?? null }),
       })
       const j = await r.json().catch(() => ({}))
+      this.before.delete(name)
       if (r.ok && j.lease) {
         clearTimeout(mine?.renew)
         const renew = window.setTimeout(() => this.claim(name), 15000)
