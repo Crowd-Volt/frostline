@@ -96,7 +96,7 @@ interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { labe
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; hint?: string; or?: string[]; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }
-interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
+interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; scale?: number | null; frames?: { index: number; presented: boolean; exact: boolean; changed: boolean; wall_ms: number; png?: string; scale?: number; unsaved?: string; [key: string]: unknown }[]; flags?: string[]; artifact?: FrostlineArtifact }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
 interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
@@ -227,10 +227,11 @@ interface FrostlineFrameNamespace {
    */
   freeze(options?: { hz?: number }): FrostlineFrame;
   /**
-   * Advance an exact number of frames. Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.
+   * Advance an exact number of frames. scale renders each picture sharp, from the same held moment ("native": the app's own, 3x). Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.
    * Example: d.frame.step({count: 10})
+   * Example: d.frame.step({count: 30, output: "film", scale: "native"})
    */
-  step(options?: { count?: number; hz?: number; output?: string }): FrostlineFrame;
+  step(options?: { count?: number; hz?: number; output?: string; scale?: "native" | 1 | 2 | 3 }): FrostlineFrame;
   /**
    * Resume the device clock.
    * Example: d.frame.resume()
@@ -585,7 +586,7 @@ interface FrostlineGroup {
 }
 interface FrostlineFrameGroup {
   freeze(options?: { hz?: number }): FrostlineGroupResult<FrostlineFrame>;
-  step(options?: { count?: number; hz?: number; output?: string }): FrostlineGroupResult<FrostlineFrame>;
+  step(options?: { count?: number; hz?: number; output?: string; scale?: "native" | 1 | 2 | 3 }): FrostlineGroupResult<FrostlineFrame>;
   resume(): FrostlineGroupResult<FrostlineFrame>;
   status(): FrostlineGroupResult<FrostlineFrame>;
   stats(options?: { seconds?: number }): FrostlineGroupResult<FrostlineFrameStats>;

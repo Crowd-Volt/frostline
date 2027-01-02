@@ -6618,12 +6618,12 @@ class FrameStep(threading.Thread):
         return dict(rec, count=live[0], composed=live[1])
 
     @staticmethod
-    def png(path, w, h, rgba):
+    def png(path, w, h, rgba, bgra=False):
         """display.rgba is RGBA (frostline look --out reads it so); written as RGB like frostline_record.png, so a pixel
         with alpha 0 keeps its colour. Lab 3 v186: this was a BGRA swap, which exported every take frame with R and B exchanged.
-        Returns the bytes written."""
+        A sharp picture comes as BGRA (bgra). Returns the bytes written."""
         rgb = bytearray(w * h * 3)
-        rgb[0::3], rgb[1::3], rgb[2::3] = rgba[0::4], rgba[1::4], rgba[2::4]
+        rgb[0::3], rgb[1::3], rgb[2::3] = rgba[2 if bgra else 0::4], rgba[1::4], rgba[0 if bgra else 2::4]
         row = w * 3
         raw = b''.join(b'\x00' + bytes(rgb[y * row:(y + 1) * row]) for y in range(h))
         import zlib
@@ -6637,20 +6637,138 @@ class FrameStep(threading.Thread):
 
     SAVE_TAKE_MAX, SAVE_DEVICE_MAX = 1 << 30, 4 << 30   # review of #1284 (finding 1): PNG bytes a take, and a device's takes, may write
 
-    def _save(self, k, out_dir, w, h, px, out):
+    def _save(self, k, out_dir, w, h, px, out, bgra=False):
         """frame k's PNG, only for a frame verified whole and within both byte budgets; True when written"""
         if self.saved_take >= self.SAVE_TAKE_MAX or self.page.saved_bytes >= self.SAVE_DEVICE_MAX:
             out['save_budget_exceeded'] = True
             return False
-        n = self.png(out_dir / ('f%05d.png' % k), w, h, px)
+        n = self.png(out_dir / ('f%05d.png' % k), w, h, px, bgra)
         self.saved_take += n
         self.page.saved_bytes += n
         return True
+
+    # -- a sharp picture of the held moment (`frame step --scale`, and `look --scale native` of a held screen) --
+    # DisplayHost renders the layer tree once more, larger, when a render finds NATIVE_REQ ("<seq> <scale>", 0: the apps' own scale):
+    # genuine_ca_output.m renderNativeShot, right before the frame of that render. There it shows what the render BEFORE it showed: the
+    # app's commits of a step come in with that step's own frame (MEASURED, a push in Settings: a picture asked for with the step was
+    # nearer to the last step's frame in 23 of 50 cases). So a step is made and checked as ever, then its picture is asked for, and the
+    # same held moment is rendered a second time. That counts only when the frame on screen is the same after it, pixel for pixel.
+    # DisplayHost learns of the file from a watch of its own, in host time: a request it had not heard of is made again.
+    NATIVE_REQ, SHARP_TRIES, SHARP_LATE, SHARP_HEARD_S, SHARP_ASKED_S = 'frostline-native-shot.req', 3, 8, 0.05, 2.0
+    scale, shown = 1, None   # of the command that runs (1: the presented frame itself); the sha of the frame on screen
+
+    def _sharp_ask(self, scale):
+        seq = int.from_bytes(os.urandom(6), 'little') | 1   # only an answer to this number counts
+        tmp = '.frostline-sharp-%d' % seq
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=self.frames_fd)
+        try:
+            os.write(fd, b'%d %d\n' % (seq, scale))
+        finally:
+            os.close(fd)
+        os.rename(tmp, self.NATIVE_REQ, src_dir_fd=self.frames_fd, dst_dir_fd=self.frames_fd)
+        return seq
+
+    def _sharp_read(self, seq, w, h):
+        """DisplayHost's answer to SEQ for a frame of W x H: ((scale, bytes), None) or (None, why). The files are the device's to
+        write: bounded reads, and only the size the frame has at the scale it names"""
+        try:
+            fd = self._open_leaf(self.frames_fd, 'frostline-native-shot-%d.json' % seq, os.O_RDONLY)
+            try:
+                said = json.loads(os.pread(fd, 4096, 0))
+            finally:
+                os.close(fd)
+            n = said.get('scale')
+            if said.get('ok') is not True:
+                return None, 'DisplayHost could not render it: %s' % re.sub(r'[^ -~]', '?', str(said.get('error')))[:80]
+            if isinstance(n, bool) or n not in (1, 2, 3) or (said.get('w'), said.get('h')) != (w * n, h * n):
+                return None, "its size is not the screen's"
+            fd = self._open_leaf(self.frames_fd, 'frostline-native-shot-%d.bgra' % seq, os.O_RDONLY)
+            try:
+                size = w * n * h * n * 4
+                px = os.pread(fd, size + 1, 0)
+            finally:
+                os.close(fd)
+            return ((n, px), None) if len(px) == size else (None, 'its pixels are not whole')
+        except FileNotFoundError:
+            return None, 'DisplayHost did not answer'
+        except (OSError, ValueError, AttributeError, RuntimeError) as error:
+            return None, 'its answer could not be read (%s)' % type(error).__name__
+
+    def _sharp_drop(self, seq):
+        """nothing of request SEQ stays in the device's folder"""
+        for name in ('frostline-native-shot-%d.json' % seq, 'frostline-native-shot-%d.bgra' % seq):
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=self.frames_fd)
+        with contextlib.suppress(OSError, RuntimeError):
+            fd = self._open_leaf(self.frames_fd, self.NATIVE_REQ, os.O_RDONLY)
+            try:
+                ours = os.pread(fd, 64, 0).startswith(b'%d ' % seq)
+            finally:
+                os.close(fd)
+            if ours:
+                os.unlink(self.NATIVE_REQ, dir_fd=self.frames_fd)
+
+    def _render_again(self):
+        """one more render of the held moment, no step: (whether the frame on screen is still the same, pixel for pixel; the frame). The
+        next step is compared with what this render left (its receipt and its frame)"""
+        outcome, _, rec = self._request(self.ack_timeout_s)
+        if outcome is None:
+            self._check()
+            raise RuntimeError('no frame-step ack within %ss at a second render (DisplayHost or the launch ended?)' % self.ack_timeout_s)
+        if outcome == 3:
+            raise RuntimeError('DisplayHost had no paced link at a second render (scene closed or relaunched)')
+        self.last_rec, self.sync_bounded_n = rec, rec['sync_bounded']
+        fr, _ = self._frame()
+        before, self.shown = self.shown, None if fr is None else hashlib.sha256(fr[4]).hexdigest()
+        return outcome in (1, 2) and self.shown is not None and self.shown == before, fr
+
+    def _sharp(self, seq, w, h):
+        """the sharp picture of the step that was just made, asked for as SEQ: _sharp_read's answer, after up to SHARP_TRIES requests,
+        and the frame it shows when that is a later one than the step's. An app's thread that runs on host time can finish work of the
+        held moment after the step's render (seen on a busy machine): that work belongs to this moment, so the moment is
+        rendered until the screen stands, up to SHARP_LATE times"""
+        tries, late, later = self.SHARP_TRIES, self.SHARP_LATE, None
+        while True:
+            stood, fr = self._render_again()
+            got, why = self._sharp_read(seq, w, h) if stood else (None, 'the screen did not stand still at the held moment')
+            self._sharp_drop(seq)
+            if stood:
+                tries -= 1
+            else:
+                late, later = late - 1, fr
+            if got is not None or not tries or not late or (later is not None and later[2:4] != (w, h)):
+                return got, why, later
+            seq = self._sharp_ask(self.scale)
+            if not stood:
+                self._quiet()
+            time.sleep(self.SHARP_HEARD_S)
+
+    def _render_asked(self):
+        """the command `render`: somebody else's request for a sharp picture (the control server's, look --scale native) is answered
+        from the held moment. It may come a little before the request's file does. None, or why it was not answered"""
+        def asked():
+            try:
+                return stat.S_ISREG(os.stat(self.NATIVE_REQ, dir_fd=self.frames_fd, follow_symlinks=False).st_mode)
+            except OSError:
+                return False
+        until = time.monotonic() + self.SHARP_ASKED_S
+        while not asked():
+            if time.monotonic() > until:
+                return 'nobody asked for a picture'
+            self._check()
+            time.sleep(0.002)
+        for _ in range(self.SHARP_TRIES):
+            time.sleep(self.SHARP_HEARD_S)
+            self._render_again()
+            if not asked():   # DisplayHost takes the request away as it renders
+                return None
+        return 'DisplayHost did not take the request'
 
     def _status(self, **kw):
         tmp = self.ctl_dir / ('.frostline-frame-step-%s.status.tmp' % self.rid)
         if getattr(self, 'interactive', False):   # frame-step lane: a client finds the freeze by this flag in every state
             kw.setdefault('interactive', True)
+            kw.setdefault('scales', [1, 2, 3])   # a client asks an older runner for no sharp picture
         tmp.write_text(json.dumps(dict(kw, id=self.rid, t=round(time.monotonic() - self.t0, 3))))
         os.replace(tmp, self.ctl_dir / ('frostline-frame-step-%s.status' % self.rid))
 
@@ -6760,11 +6878,15 @@ class FrameStep(threading.Thread):
             digest = hashlib.sha256(px).hexdigest()
             if count != rec['count']:
                 snap.append('the frame read is present %d but the receipt names present %d (stale or newer)' % (count, rec['count']))
-            elif not dp and self.prev is not None and digest != self.prev:
+            elif not dp and self.shown is not None and digest != self.shown:
                 snap.append('no new present, yet the pixels differ from the previous frame')
-            row.update(present=count, render_media=media, w=w, h=h, sha=digest[:16], same=digest == self.prev)
-            self.prev = digest
+            last = self.prev
+            row.update(present=count, render_media=media, w=w, h=h, sha=digest[:16], same=digest == last)
+            self.prev = self.shown = digest
             hashes.append(digest)
+        sharp = None
+        if self.scale != 1 and fr is not None and not snap and k in self.save:
+            sharp = self._sharp_ask(self.scale)   # DisplayHost hears of it during the quiet wait that follows
         if self.prev_bk is not None:   # finding 6: a step spans exactly one display vsync (a lower rate coalesces app ticks)
             base = self.vsync_ns or 0
             crossed = (bk - base) // self.vsync_period - (self.prev_bk - base) // self.vsync_period
@@ -6783,6 +6905,16 @@ class FrameStep(threading.Thread):
                 row['post_d_ms'] = round(p_d * 1e3, 2)
             busy = busy or p_busy
             row['busy'] = busy
+        if sharp is not None:
+            t_sharp = time.monotonic()
+            got, why, later = self._sharp(sharp, w, h)
+            if got and later:   # the row, like the picture, is of the frame that stands at this moment
+                digest = hashes[-1] = self.prev = self.shown
+                row.update(present=later[0], render_media=later[1], sha=digest[:16], same=digest == last, late=True)
+            row.update({'scale': got[0]} if got else {'unsaved': why}, sharp_ms=round((time.monotonic() - t_sharp) * 1e3, 2))
+            if self.post_quiet:   # the second render's work, too, finishes before the clock moves
+                busy = self._quiet()[2] or busy
+                row['busy'] = busy
         if busy:
             tick.append('the device was not quiet within the budget (work may have run late)')
         if self._ack()['gate_wait']:   # finding 6: input that became due at B_k after this step's gate goes out a step late
@@ -6803,7 +6935,12 @@ class FrameStep(threading.Thread):
                 key = re.sub(r'-?\d+', 'N', why)
                 out.setdefault('inexact_why', {})[key] = out.get('inexact_why', {}).get(key, 0) + 1
         if fr is not None and not snap and k in self.save:   # finding 1: only a verified frame becomes a PNG
-            row['saved'] = self._save(k, out_dir, w, h, px, out)
+            if sharp is None:
+                row['saved'] = self._save(k, out_dir, w, h, px, out)
+            elif got:   # never the small frame in its place
+                row['saved'] = self._save(k, out_dir, w * got[0], h * got[0], got[1], out, bgra=True)
+            if row.get('saved') is False:
+                row['unsaved'] = 'the pictures of this freeze or device are full'
         out['steps'] += 1
         out['composed_steps'] += outcome == 1
         out['unchanged_steps'] += outcome == 2   # nothing damaged: exactly the previous frame
@@ -6823,7 +6960,8 @@ class FrameStep(threading.Thread):
         return self.ctl_dir / ('frostline-frame-step-%s.cmd' % self.rid)
 
     def _take_cmd(self):
-        """the client's next command ({"op": "step", "n": N, "seq": S, "save": bool} or {"op": "resume", "seq": S}), taken by an
+        """the client's next command ({"op": "step", "n": N, "seq": S, "save": bool, "scale": 0..3}, {"op": "render", "seq": S} (a
+        sharp picture of the held moment, _render_asked) or {"op": "resume", "seq": S}), taken by an
         atomic rename (a command is answered once), or None. A command that cannot be read is answered with an error. Review of
         #1284 (finding 4): the client publishes it exclusively (a link that fails when one is there) while holding the slot lock,
         and the status names the command running (seq), so a second caller is told busy and no command is ever overwritten."""
@@ -6868,7 +7006,7 @@ class FrameStep(threading.Thread):
         gives the device its clock back."""
         fr, _ = self._frame()   # the frame on screen at the freeze: the first step's "changed" compares with it
         if fr is not None:
-            self.prev = hashlib.sha256(fr[4]).hexdigest()
+            self.prev = self.shown = hashlib.sha256(fr[4]).hexdigest()
         self.prev_bk = self.b0   # review of #1284 (finding 5): the first step's interval starts at the frozen instant
         out['interactive'] = True
         k, idle_from = 0, time.monotonic()
@@ -6887,10 +7025,18 @@ class FrameStep(threading.Thread):
                 out['resumed'] = True
                 self._cmd_reply(seq, {'ok': True, 'seq': seq, 'op': 'resume', 'index': k - 1})
                 return
-            n = cmd.get('n', 1)
+            if op == 'render':
+                why = self._render_asked()
+                self._cmd_reply(seq, {'ok': why is None, 'seq': seq, 'op': 'render', 'index': k - 1, **({'error': why} if why else {})})
+                idle_from = time.monotonic()
+                continue
+            n, scale = cmd.get('n', 1), cmd.get('scale', 1)
+            if isinstance(scale, bool) or scale not in (0, 1, 2, 3):
+                self._cmd_reply(seq, {'ok': False, 'seq': seq, 'error': 'scale is 1, 2, 3 or 0 (the apps\' own)'})
+                continue
             if '_error' in cmd or op != 'step' or isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.STEP_MAX:
                 self._cmd_reply(seq, {'ok': False, 'seq': seq, 'error': cmd.get('_error') or
-                                      'a command is {"op": "step", "n": 1..%d} or {"op": "resume"}' % self.STEP_MAX})
+                                      'a command is {"op": "step", "n": 1..%d}, {"op": "render"} or {"op": "resume"}' % self.STEP_MAX})
                 continue
             if k + n > self.count:
                 self._cmd_reply(seq, {'ok': False, 'seq': seq, 'error': 'this freeze has %d frames left of %d; resume and freeze again'
@@ -6898,7 +7044,7 @@ class FrameStep(threading.Thread):
                 continue
             save = cmd.get('save', True) is not False
             rows, t0 = [], time.monotonic()
-            self.cmd_seq = seq
+            self.cmd_seq, self.scale = seq, scale
             self._status(state='stepping', step=k - 1, seq=seq, n=n)   # finding 4: in flight, named, before the first frame
             for _ in range(n):
                 if save:
@@ -6915,6 +7061,10 @@ class FrameStep(threading.Thread):
                     f['sha'] = r['sha']
                 if r.get('saved'):
                     f['saved'] = True
+                    if scale != 1:
+                        f['scale'] = r['scale']
+                elif r.get('unsaved'):
+                    f['unsaved'] = r['unsaved']
                 if r.get('busy'):
                     f['busy'] = True
                 if r['outcome'] == 6:
@@ -6944,7 +7094,7 @@ class FrameStep(threading.Thread):
                'busy_steps': 0, 'warmup_steps': 0, 'warmup_busy_steps': 0, 'd_steps': 0, 'input_steps': 0}
         n_prev, log, started, hashes = self.page.n, None, False, []
         self.n_prev = n_prev
-        frames_fd = self.pres_fd = self.fb_fd = -1
+        frames_fd = self.frames_fd = self.pres_fd = self.fb_fd = -1
         P = self.page
         try:
             self.cpu_stat = self._cgroup_stat()
@@ -6956,7 +7106,7 @@ class FrameStep(threading.Thread):
                 self.own_tids = set()
             self.d_seen = set()
             # review of #1136 (P1 1): FRAMES itself never through a link, each file relative to it, regular, opened nonblocking
-            frames_fd = os.open(self.frames, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            frames_fd = self.frames_fd = os.open(self.frames, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             self.ack_fd = self._open_leaf(frames_fd, 'display.step', os.O_RDONLY)
             self.pres_fd = self._open_leaf(frames_fd, 'display.present', os.O_RDONLY)
             self.fb_fd = self._open_leaf(frames_fd, 'display.rgba', os.O_RDONLY)
@@ -7102,7 +7252,7 @@ class FrameStep(threading.Thread):
                 for fd in (self.ack_fd, self.pres_fd, self.fb_fd, frames_fd):
                     if fd >= 0:
                         os.close(fd)
-                self.ack_fd = self.pres_fd = self.fb_fd = -1
+                self.ack_fd = self.pres_fd = self.fb_fd = self.frames_fd = -1
                 if log is not None:
                     log.close()
                 self.cancel_file.unlink(missing_ok=True)

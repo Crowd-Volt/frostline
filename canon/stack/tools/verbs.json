@@ -399,7 +399,7 @@
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; hint?: string; or?: string[]; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
     "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }",
-    "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }",
+    "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; scale?: number | null; frames?: { index: number; presented: boolean; exact: boolean; changed: boolean; wall_ms: number; png?: string; scale?: number; unsaved?: string; [key: string]: unknown }[]; flags?: string[]; artifact?: FrostlineArtifact }",
     "interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }",
     "interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }",
     "interface FrostlineTape extends FrostlineResult { mode: \"record\" | \"replay\" | \"off\"; entries?: number; served?: number; misses?: number }",
@@ -773,7 +773,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "run the device clocks at 1/N (2..1000): a slow renderer completes every frame; timings report wall and app time",
+     "help": "deprecated: to see or film every frame, use `frostline frame step N --scale native --out DIR` on any running device. Runs the device clocks at 1/N (2..1000); still needed for record --slowmo",
      "metavar": "N",
      "const": null,
      "reach": "none"
@@ -5815,17 +5815,17 @@
    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands.",
    "agent": {
     "path": "frame.step",
-    "examples": ["d.frame.step({count: 10})"],
+    "examples": ["d.frame.step({count: 10})", "d.frame.step({count: 30, output: \"film\", scale: \"native\"})"],
     "fanout": true,
-    "doc": "Advance an exact number of frames. Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.",
-    "keywords": "freeze clock frame by frame exact",
-    "args": {"count?": "integer", "hz?": "integer", "output?": "string"},
+    "doc": "Advance an exact number of frames. scale renders each picture sharp, from the same held moment (\"native\": the app's own, 3x). Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.",
+    "keywords": "freeze clock frame by frame exact sharp film slow motion every frame",
+    "args": {"count?": "integer", "hz?": "integer", "output?": "string", "scale?": ["\"native\"", "1", "2", "3"]},
     "reply": "FrostlineFrame",
     "optional": true,
     "route": "frame",
     "selector": "step",
     "positionals": ["count"],
-    "options": {"hz": "hz", "output": "out"}
+    "options": {"hz": "hz", "output": "out", "scale": "scale"}
    }
   },
   "frame resume": {
@@ -11401,7 +11401,7 @@
      "nargs": null,
      "default": 1,
      "required": false,
-     "help": "device clocks at 1/N (frostline up --time-scale); --test-hang and the stall bound are app seconds",
+     "help": "deprecated: device clocks at 1/N (frostline up --time-scale); --test-hang and the stall bound are app seconds",
      "metavar": "N",
      "const": null,
      "reach": "none"
@@ -16716,6 +16716,20 @@
      "reach": "none"
     },
     {
+     "name": "scale",
+     "flags": ["--scale"],
+     "action": "store",
+     "type": "str",
+     "choices": ["native", "1", "2", "3"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with step: the scale of each frame's picture: 1 (the presented 402x874 frame, default), 2, 3, or native (the app's own, 3x: 1206x2622). The larger one is rendered from the same held moment",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "seconds",
      "flags": ["--seconds"],
      "action": "store",
@@ -16747,14 +16761,14 @@
    "cli": {
     "prog": "frostline frame",
     "description": null,
-    "epilog": "examples:\n  frostline frame freeze\n  frostline frame step\n  frostline frame step 30 --out /tmp/sheet\n  frostline frame resume",
+    "epilog": "examples:\n  frostline frame freeze\n  frostline frame step\n  frostline frame step 30 --out /tmp/sheet\n  frostline frame step 30 --scale native --out /tmp/film\n  frostline frame resume",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6]}
+     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7]}
     ],
     "mutex": []
    },
@@ -16762,7 +16776,7 @@
     "frame": {
      "cli": ["frame"],
      "pos": ["W", "N:600"],
-     "flags": {"--hz": "N:240", "--out": "PO"},
+     "flags": {"--hz": "N:240", "--out": "PO", "--scale": "W"},
      "writes_flags": ["--out"],
      "choices": [["freeze", "step", "resume", "status"]],
      "min_pos": 1

@@ -1,4 +1,37 @@
-# Recording and testing under time scale
+# Recording and testing under time scale (deprecated)
+
+**`--time-scale` is deprecated. To see or film every frame, step the app instead.** The flag still works, and nothing in this
+page has been removed.
+
+```sh
+frostline frame freeze
+frostline tap 200 400
+frostline frame step 60 --scale native --out film/
+frostline frame resume
+```
+
+Frame stepping needs no restart. The app's clock stands still until a frame is drawn, so none is missed at any load, and you
+need not guess a scale. `--scale native` saves each frame at the app's own resolution; without it a frame is 402x874.
+More in [Look at animations](../../docs/features.md#look-at-animations).
+
+| You used `--time-scale` to | Use |
+|---|---|
+| see every frame of an animation | `frostline frame step N --out DIR` |
+| film every frame at full resolution | `frostline frame step N --scale native --out DIR`, then `ffmpeg` for an MP4 |
+| look closely at one moment | `frostline frame freeze`, then `frostline look --scale native` |
+| measure what moved | `frostline record DIR --layers`, at real speed |
+
+These still need `--time-scale`:
+
+- `frostline record --slowmo N`, which refuses a phone that runs at another scale.
+- A recording (`record`, `--layers`, `--video`) that must hold every frame of a screen too heavy to draw in real time.
+- A scripted flow filmed with every frame. A frozen app takes `tap X Y`, `swipe` and `key`, one at a time; `tap LABEL`, `type`
+  and `key back` read the screen first and are refused.
+- UI tests on a slowed clock (`test xctest --time-scale N`). A test run cannot be frozen.
+
+A phone started with `--time-scale` cannot be frozen. Start it without the flag to step it.
+
+## What the flag does
 
 `frostline up NAME --time-scale N` runs the device's clocks at 1/N of the host's. One second for the app lasts N seconds
 on the host, so a screen that needs 60 ms of CPU to draw still gets every 16.7 ms frame at N = 8. Use it to record clips

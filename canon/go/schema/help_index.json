@@ -147,7 +147,7 @@
   "flags": {
     "up --minutes": "session length in wall-clock minutes, 1..1440 (default 23)",
     "up --profile": "warm (default) or lean device services",
-    "up --time-scale": "run the device clocks at 1/N (2..1000)",
+    "up --time-scale": "deprecated, use frostline frame step: run the device clocks at 1/N",
     "up --scale": "the screen scale the app sees: 1, 2 or 3 (default 3)",
     "up --device-type": "device model: an id, a name or WxH (default iphone-17)",
     "up --dev": "keep the device host up for relaunch --app",

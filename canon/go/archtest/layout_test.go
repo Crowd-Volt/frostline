@@ -89,7 +89,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/observe_look.go":        12044, // +226: webgl_note on the labels reply; +67: what answers a sheet of iOS's own above the app, one line; +329: the services of iOS that the app did not get, on the labels reply
 	"cmd/frostline-core/observe_look_early.go":  1846,
 	"cmd/frostline-core/observe_output.go":      1618,  // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
-	"cmd/frostline-core/observe_screenshot.go":  10385, // +138: the import and case that answer a held clock's native refusal
+	"cmd/frostline-core/observe_screenshot.go":  10378, // +131: the lines that answer a held clock's failed picture
 	"cmd/frostline-core/observe_uitree.go":      12230,
 	"cmd/frostline-core/observe_zoom.go":        2731,
 	"cmd/frostline-core/output.go":              1249, // +18: the hidden device threads handed to the workspace

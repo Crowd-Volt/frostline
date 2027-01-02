@@ -484,9 +484,45 @@ func (c *clockControl) withdraw(path, seq string) bool {
 	return mine
 }
 
-func (c *clockControl) Step(ctx context.Context, held *ports.ClockDoc, n int, save bool) (got, final *ports.ClockDoc, f *ports.ClockFault) {
-	body := map[string]json.RawMessage{"op": raw("step"), "n": raw(n), "save": raw(save)}
+func (c *clockControl) Step(ctx context.Context, held *ports.ClockDoc, n, scale int) (got, final *ports.ClockDoc, f *ports.ClockFault) {
+	body := map[string]json.RawMessage{"op": raw("step"), "n": raw(n), "save": raw(true)}
+	if scale != 1 {
+		if f := c.sharp(held); f != nil {
+			return nil, nil, f
+		}
+		body["scale"] = raw(scale)
+	}
 	return c.command(ctx, held, body, 60*time.Second+time.Duration(n)*35*time.Second)
+}
+
+// sharp refuses a sharp picture of a freeze whose runner cannot make one: an older kit started the phone, and it would give the
+// small frame without a word.
+func (c *clockControl) sharp(held *ports.ClockDoc) *ports.ClockFault {
+	if truthy(held.Get("scales")) {
+		return nil
+	}
+	return fault("unsupported", "this phone was started by an older Frostline, which has held frames at 1x only; nothing was stepped or taken",
+		c.way(nextstep.StartAgain(""))...)
+}
+
+// Render has the freeze render its held moment once more. A take that holds the clock for itself renders at its own steps only.
+func (c *clockControl) Render(ctx context.Context, held *ports.ClockDoc) *ports.ClockFault {
+	if !truthy(held.Get("interactive")) {
+		return c.busy("a frame-step take holds this device clock, and nothing else is rendered until it ends")
+	}
+	if f := c.sharp(held); f != nil {
+		return f
+	}
+	got, _, f := c.command(ctx, held, map[string]json.RawMessage{"op": raw("render")}, 60*time.Second)
+	switch {
+	case f != nil:
+		return f
+	case got == nil:
+		return fault("device-failed", "the freeze ended before the held screen was rendered", c.way(nextstep.Frostline("frame", "status"))...)
+	case !truthy(got.Get("ok")):
+		return fault("device-failed", "the held screen was not rendered again: "+firstRunes(got.Str("error"), 200), c.way(nextstep.Frostline("frame", "status"))...)
+	}
+	return nil
 }
 
 func (c *clockControl) Resume(ctx context.Context, held *ports.ClockDoc) (*ports.ClockDoc, *ports.ClockFault) {
