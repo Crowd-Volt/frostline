@@ -57,7 +57,7 @@ interface FrostlineJsLog { message: string; kind?: string; level?: string }
 interface FrostlineRefusedPort { port: number; protocol: string; message: string; next: string }
 interface FrostlineJsError { message: string; at?: string; code?: string; /** in unsure_js_error alone */ why_unsure?: string }
 interface FrostlineConsoleRow { level: string; message: string; at?: string; code?: string; stack?: string[] }
-type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: "js"; lines: FrostlineJsLog[]; js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; console?: FrostlineConsoleRow[]; console_log?: string; console_phones?: string[] } | { source: "native" | "app-stdout"; lines: string[] });
+type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[]; logger?: string } & ({ source: "js"; lines: FrostlineJsLog[]; js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; console?: FrostlineConsoleRow[]; console_log?: string; console_phones?: string[] } | { source: "native" | "app-stdout"; lines: string[] });
 interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
 interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
