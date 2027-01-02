@@ -427,8 +427,8 @@ Frostline runs a subset of Maestro:
 | **Fold an iPhone Duo** | `devicePosture`, a step of Frostline's own |
 | **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values |
 | **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
-| **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard` |
-| **Not supported** | `runScript`, `evalScript`, `addMedia`, airplane mode, the AI commands |
+| **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
+| **Not supported** | `runScript`, `evalScript`, airplane mode, the AI commands |
 
 `--dry-run` checks a file without running it, and names anything that is not supported.
 
