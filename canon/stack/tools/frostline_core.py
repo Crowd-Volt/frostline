@@ -12210,7 +12210,9 @@ FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's fi
 FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
-FLOW_WHEN_S = 1.0         # runFlow when visible / notVisible: looked up for this long, as Maestro's condition check
+FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long after the flow's last action, as Maestro does, and once at least
+FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
+                        'stopRecording', 'runFlow', 'retry', 'repeat'))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
 FLOW_POSTURES = ('closed', 'half', 'open')
@@ -14689,7 +14691,9 @@ def _flow_when(s, when, env, scope, state=None):
             # Control-only conditions can run before a nested launchApp.
             s = live_session() if s is None else s   # an empty session stub is still a session (test_flow_redaction_review8)
             sel = MAE.substitute(v, env, scope)
-            deadline = time.time() + FLOW_WHEN_S * session_time_scale(s)   # lab 5 r5: app time
+            acted = (state or {}).get('_acted')   # several conditions in a row share the time, so a screen that has none of them is waited for once
+            left = FLOW_WHEN_S * session_time_scale(s) - (time.monotonic() - acted if acted is not None else 0)   # lab 5 r5: app time
+            deadline = time.time() + max(0.0, left)
             want, late = k == 'visible', False
             tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
             while True:
@@ -14720,7 +14724,7 @@ class _FlowRun:
 
     def __init__(self, out_dir_fn, cli_env):
         self.rows, self.out_dir_fn = [], out_dir_fn
-        self.state: dict[str, Any] = {'fresh': False}
+        self.state: dict[str, Any] = {'fresh': False, '_acted': time.monotonic()}
         self.cli_env = cli_env
         self.secrets = cli_env.secret_values()
         # lab 4 L4-0253 (4.36 review, #426): one execution stack for every runFlow / retry, static or ${...}-named, and one step
@@ -14775,6 +14779,8 @@ class _FlowRun:
                 row['ms'] = round((time.time() - t) * 1000)
                 raise _FlowStop(row)
         finally:
+            if st['cmd'] not in FLOW_LOOKS:
+                self.state['_acted'] = time.monotonic()
             row.setdefault('ms', round((time.time() - t) * 1000))
             if self.state.get('observe') and not prefix and row.get('status') in ('passed', 'warned'):
                 self.observe(st, row)
@@ -14864,8 +14870,7 @@ class _FlowRun:
         arg = flow_switches(MAE.substitute(st['arg'], env, self.scope())) if st['arg'] is not None else None
         if cmd == 'assertTrue':
             v = arg.get('condition') if isinstance(arg, dict) else arg
-            ok = v.strip().lower() not in ('', 'false', '0', 'null', 'undefined') if isinstance(v, str) else MAE.truthy(v)
-            if not ok:
+            if not MAE.truthy(v):
                 raise StepFailed('assertTrue: the condition is false')
             return {'true': True}
         if cmd in ('clearState', 'clearKeychain'):   # the keychain lives in the app's data here: either clears both
