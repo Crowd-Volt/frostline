@@ -329,12 +329,23 @@ static BOOL copied(uint64_t p, size_t n) {
 
 // Associated objects lie in one table of the runtime, which a global leads to: followed like any other memory it holds whatever was ever attached to
 // an object, and with it, by the way back that a layer has to its view, the object itself
-// . An associated object is held if its owner is. Entries of 32 bytes: the owner's address negated, then where its associations lie. Not promised by
-// Apple, so a pair of
-// our own must be found in it (`ownersAt`), or the table is followed like all memory.
+// . An associated object is held if its owner is. An entry is the owner's address negated, then where its associations lie: the next of four words, or
+// since iOS 27.2 the one after the next of five. Not promised by Apple, so a pair of our own must be found in it (`ownersAt`, `words`, `listAt`), or the
+// table is followed like all memory.
 enum { ATTACHED = 0xfffffff0u };
-static uint64_t ownersAt, ownersTable, ownersMany;
+static uint64_t ownersAt, ownersTable, ownersMany, plantedOwner, plantedValue;
+static uint32_t words, listAt; // how long an entry is, and where the list stands in it
 static uint32_t attached;
+static BOOL planted(uint64_t t, uint64_t at) { // is this the entry of our own owner, in one of the two forms?
+    for (listAt = 1, words = 4; listAt < 3; listAt++, words++) {
+        if ((at - t) % (words * 8) || !copied(at, words * 8)) continue;
+        uint64_t list = ((uint64_t *)piece)[listAt];
+        size_t z = list & 15 ? 0 : malloc_size((void *)list);
+        for (size_t o = 0; o + 24 <= z && copied(list + o, 24); o += 24)
+            if (((uint64_t *)piece)[2] == plantedValue) return YES;
+    }
+    return NO;
+}
 static void findOwners(void) {
     static NSObject *owner, *owned;
     static char key;
@@ -342,6 +353,8 @@ static void findOwners(void) {
     owner = [NSObject new];
     owned = [NSObject new];
     objc_setAssociatedObject(owner, &key, owned, OBJC_ASSOCIATION_RETAIN);
+    plantedOwner = (uint64_t)(__bridge void *)owner;
+    plantedValue = (uint64_t)(__bridge void *)owned;
     uint64_t mark = -(uint64_t)(__bridge void *)owner;
     Dl_info d;
     if (!dladdr((void *)objc_setAssociatedObject, &d)) return;
@@ -358,11 +371,14 @@ static void findOwners(void) {
             for (uint64_t at = t; at < t + z; at += PIECE) {
                 size_t m = MIN((uint64_t)PIECE, t + z - at);
                 if (!copied(at, m)) break;
-                for (size_t o = 0; o + 32 <= m; o += 32)
-                    if (*(uint64_t *)(piece + o) == mark) {
+                for (size_t o = 0; o + 8 <= m; o += 8) {
+                    if (*(uint64_t *)(piece + o) != mark) continue;
+                    if (planted(t, at + o)) {
                         ownersAt = (uint64_t)&w[i];
                         return;
                     }
+                    if (!copied(at, m)) break;
+                }
             }
         }
     }
@@ -374,27 +390,33 @@ static void openOwners(void) { // before anything is followed: the table itself 
     uint32_t b = blockAt(t);
     if (!b || blocks[b - 1].at != t) return;
     ownersTable = t;
-    ownersMany = blocks[b - 1].size / 32;
+    ownersMany = blocks[b - 1].size / 8 / words;
     flag[b - 1] |= REACHED | PACKED;
     ledBy[b - 1] = ownersAt;
+    BOOL found = NO;
     for (uint64_t i = 0; i < ownersMany && !overNow(i); i++) {
-        const uint64_t *w = (const uint64_t *)(t + i * 32);
-        uint32_t o = w[0] > 2 ? blockAt(w[1]) : 0;
-        if (o && blocks[o - 1].at == w[1]) flag[o - 1] |= OWNED | PACKED;
+        const uint64_t *w = (const uint64_t *)t + i * words;
+        uint32_t o = w[0] > 2 ? blockAt(w[listAt]) : 0;
+        if (!o || blocks[o - 1].at != w[listAt]) continue;
+        flag[o - 1] |= OWNED | PACKED;
+        for (uint32_t k = 0; w[0] == -plantedOwner && !found && k < blocks[o - 1].size / 24; k++) found = attachedAt(o - 1, k) == plantedValue;
     }
+    if (found) return;
+    ownersTable = 0; // the table is there and our own pair is not where we look for it: followed like all memory
+    for (uint32_t i = 0; i < many && !overNow(i); i++) flag[i] &= ~(OWNED | PACKED | REACHED);
 }
 static BOOL goOwners(void) {
     if (!ownersTable) return NO;
     BOOL more = NO;
     for (uint64_t i = 0; i < ownersMany && !overNow(i); i++) {
-        const uint64_t *w = (const uint64_t *)(ownersTable + i * 32);
+        const uint64_t *w = (const uint64_t *)ownersTable + i * words;
         if (w[0] <= 2) continue;
-        uint32_t b = blockAt(w[1]);
+        uint32_t b = blockAt(w[listAt]);
         if (!b || flag[b - 1] & REACHED) continue;
         uint64_t owner = -w[0];
         uint32_t o = blockAt(owner);
         if (o && !(flag[o - 1] & REACHED)) continue;
-        reach(b - 1, o ? owner : (uint64_t)&w[1]);
+        reach(b - 1, o ? owner : (uint64_t)&w[listAt]);
         attached++;
         more = YES;
     }
@@ -1050,9 +1072,9 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
         }
     }
     for (uint64_t i = 0; ownersTable && i < ownersMany && edges < EDGES && !overNow(i); i++) {
-        const uint64_t *w = (const uint64_t *)(ownersTable + i * 32);
+        const uint64_t *w = (const uint64_t *)ownersTable + i * words;
         if (w[0] <= 2) continue;
-        uint32_t o = blockAt(-w[0]), b1 = blockAt(w[1]);
+        uint32_t o = blockAt(-w[0]), b1 = blockAt(w[listAt]);
         if (o && b1 && todo[o - 1] != UINT32_MAX && todo[b1 - 1] != UINT32_MAX) edge[edges++] = (Edge){todo[o - 1], todo[b1 - 1], ATTACHED, 0};
     }
     b = host_ms();
