@@ -330,6 +330,15 @@ class Runs(Case):
             self.assertIn('/a/B.swift:4: warning: ShopTests/ShopTests/testOne: failed at first and passed when it ran again: planted\n', out.getvalue())
             self.assertIn('flaky    ShopTests/ShopTests/testOne (0.500 s)\n', out.getvalue())
 
+    def test_a_person_is_told_that_a_failed_test_ran_again(self):
+        """Without it nobody can tell a test that fails each time from one that was not run again"""
+        command, red = load('swb/commands/test.py'), testrun.Result('T/S/red', 'failed', 0.5, [('', '', 'planted')])
+        for tries, line in ([], 'failed   T/S/red (0.500 s)'), ([('failed', 0.5, []), ('failed', 0.1, []), ('crashed', None, [])], 'failed   T/S/red (0.500 s), it ran 3 times and never passed'):
+            red.tries = tries
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(command.tell([(self.bundle(), [red], [])], 1.0, ''), 1)
+            self.assertIn(line, out.getvalue().splitlines())
+
     def test_a_class_that_ends_in_its_setup(self):
         said = {'ok': False, 'finished': True, 'skipped_classes': ['ShopTests.ShopTests']}
         results, lacking = self.ran(self.bundle(), [('testZ', 'passed', {'class': 'ShopTests.Other'})], ["Test Suite 'ShopTests' started at 2026", 'ShopTests/ShopTests.swift:6: Fatal error: planted'], answer=said)
