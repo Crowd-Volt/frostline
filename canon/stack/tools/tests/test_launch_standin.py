@@ -162,7 +162,9 @@ class StandIns(unittest.TestCase):
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
 
-        def shown() -> bool:  # what hidepid goes by: a hidden process's files are root's
+        def shown() -> (
+            bool
+        ):  # what hidepid goes by: a hidden process's files are root's
             return os.stat(f"/proc/{p.pid}/environ").st_uid == os.getuid()
 
         self.assertEqual(manager.recv(64), b"READY=1")
