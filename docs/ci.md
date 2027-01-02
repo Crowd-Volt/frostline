@@ -40,7 +40,7 @@ jobs:
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
 ```
 
-From 0.6.1, a failed XCTest or Swift Testing test stands in the comment with its reason, and as an error on its line under *Files changed* (GitHub shows ten of one
+A failed XCTest or Swift Testing test stands in the comment with its reason, and as an error on its line under *Files changed* (GitHub shows ten of one
 step). The path that the build machine wrote is cut to the one in your repository, so check the repository out in the job that runs the tests. When XCTest
 names no line, as for a tap on a button that is not there, the error stands where the test begins and says so. No token is needed for these errors: a
 pull request from a fork gets them too.
@@ -176,7 +176,7 @@ jobs:
 
 ## React Native: the Mac builds once
 
-From 0.1.0. A React Native or Expo release build carries its JavaScript. Give the action that build as `rn-shell` and your
+A React Native or Expo release build carries its JavaScript. Give the action that build as `rn-shell` and your
 project as `rn-project`, and it puts the pull request's JavaScript into the build on Linux
 ([`frostline rn push`](react-native.md#release-builds-without-a-mac)) and tests that app. The
 Mac job runs only when native code changes.
@@ -288,8 +288,8 @@ The recording shows the phone fold. XCUITests fold it with Xcode's own `XCUIDevi
 | `devices` | `1` | devices a suite of flows runs on at once, 1 to 8 |
 | `xctest-devices` | `1` | devices an XCTest target runs on at once, 1 to 8 |
 | `xctest-shard` | | `I/N`: the part of the XCTest targets this job of a matrix runs |
-| `xctest-iterations` | `1` | from 0.6.1: the most runs of a test that fails, 1 to 20: with 2 or more it runs again, and one that passes then is called flaky and does not fail the job |
-| `xctest-coverage` | `false` | from 0.6.1: `true` writes which lines the tests reached, as `lcov.info` beside each target's results ([code coverage](../canon/docs/TESTING.md#code-coverage)). Takes `llvm-profdata` and `llvm-cov` on the runner |
+| `xctest-iterations` | `1` | the most runs of a test that fails, 1 to 20: with 2 or more it runs again, and one that passes then is called flaky and does not fail the job |
+| `xctest-coverage` | `false` | `true` writes which lines the tests reached, as `lcov.info` beside each target's results ([code coverage](../canon/docs/TESTING.md#code-coverage)). Takes `llvm-profdata` and `llvm-cov` on the runner |
 | `xctest-timings` | | the `summary.json` of an earlier run, whose times share the test classes out |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |
 | `comment` | `true` | post (and update) a results comment on the pull request |
@@ -300,20 +300,22 @@ The recording shows the phone fold. XCUITests fold it with Xcode's own `XCUIDevi
 | `install` | `true` | `false` uses a Frostline already set up on a self-hosted runner |
 | `version` | the action's tag | the release to install |
 
-Outputs: `result` (`passed` or `failed`), `recording-url`, `results-url`, `rn-app`. All of them: [action.yml](../action.yml).
+Outputs: `result` (`passed` or `failed`), `recording-url`, `results-url`, `rn-app`. [action.yml](../action.yml) has the rest of the inputs.
 
 ## How long it takes, and caching
 
-Every hosted job starts on a new machine, so each one installs Frostline: about 250 MB of kit (from the actions cache
+Every hosted job starts on a new machine, so each one installs Frostline: about 290 MB of kit (from the actions cache
 after the first run) and Apple's 8.5 GB runtime (from Apple every time; caching it measured slower than downloading
-it). MEASURED 2026-12-16 on a private repository's 2-vCPU, 7.7 GiB `ubuntu-24.04-arm` runner, kit 4.38.41, the sample
-app and its 10-step flow on one device:
+it).
 
-MEASURED 2026-12-21 on a public repository's 4-vCPU, 16 GiB `ubuntu-24.04-arm` runner, Frostline 0.2.0, the same
-workflow as above with the sample app: the flow passed 5 min 51 s after the runner started (kit not cached) and
+MEASURED 2026-12-21 on a public repository's 4-vCPU, 16 GiB `ubuntu-24.04-arm` runner, Frostline 0.2.0, one
+flow of the sample app: it passed 5 min 51 s after the runner started (kit not cached) and
 4 min 15 s (kit cached); the whole job took 6 min 37 s and 4 min 47 s. Most of the difference came from Apple's
 download speed (2 min 14 s and 1 min 31 s) and the first launch (1 min 41 s and 1 min 03 s); the kit cache saved about
-a second. The older numbers below are from a smaller private runner on an earlier build.
+a second.
+
+MEASURED 2026-12-16 on a private repository's smaller runner (2 vCPU, 7.7 GiB), kit 4.38.41, the sample app and its
+10-step flow on one device:
 
 | | First run (kit not cached) | Second run (kit cached) |
 |---|---|---|

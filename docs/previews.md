@@ -19,7 +19,7 @@ changed screen, and the steps that broke.
 
 ## What did the change do?
 
-With a Frostline that has `frostline review`, the preview answers that question (`compare: changes`, and `auto` takes it by itself). It
+From 0.4.0 the preview answers that question (`compare: changes`, and `auto` takes it by itself). It
 plays your flows on both builds and sorts what differs:
 
 - **Surprises**: what changed though the pull request does not name it. Each has one picture of both sides and a link.
@@ -198,7 +198,7 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 
 - **`forward`** sends the app's requests to `localhost:PORT` to `127.0.0.1:PORT` on the runner, for each port you name. An app that has a
   `localhost` of its own ([below](#fork-pull-requests-and-the-comment)) reaches only these. The job starts the servers before the action. **Release 0.2.0 cannot map the
-  app's `localhost`** (0.3.0 can). With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
+  app's `localhost`.** With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
   the app must be built to ask there.
 - **`before-flow`** runs before each run of a flow: the base's, the head's, a second try of either, and each device's. Without it, what the base's
   run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
@@ -300,8 +300,8 @@ the fork's app a `localhost` of its own, in a step before the action. Then it re
       - run: mkdir -p ~/.config/frostline && touch ~/.config/frostline/own-localhost
 ```
 
-It needs nftables on the runner (`frostline doctor` says so when it is missing) and a kit whose `frostline up --help` names
-`--own-localhost`. An older kit ignores the file and says nothing.
+It needs nftables on the runner (`frostline doctor` says so when it is missing) and Frostline 0.4.0 or newer: an older one
+ignores the file and says nothing.
 
 The action comments only when the pull request comes from a branch of the same repository. For a fork's pull request the
 result is the job summary, plus the page artifact on the run.
@@ -329,13 +329,11 @@ says so. Runs 1 and 3 found the same result: the welcome screen changed and the 
 ## Limits
 
 - **JavaScript only for React Native without a Mac.** A native change needs a new shell. The job stops and says so.
-- **Flows name the states.** Without a flow, the preview compares only the first screen. A screen your flow does not
-  visit is not compared.
-- **The tree, not the pixels.** A colour, an image or a font change that leaves the accessibility tree alone is not
+- **Only the screens that the flows, or the crawler, come by** are compared. With `compare: states` and no flow that is the first
+  screen alone.
+- **With `compare: states`, the tree and not the pixels.** A colour, an image or a font change that leaves the accessibility tree alone is not
   reported. An app that varies its own labels (random content, live data) needs `ignore` patterns or
   [a fixed backend](#an-app-with-a-backend).
 - **Flake.** A flow step that times out on a slow runner breaks that side's run. The page then shows the broken step, and
   the states after it are *not reached*. Re-run the job.
 - **Fork pull requests get no comment** from this one workflow ([two do](#strangers-pull-requests)).
-- **The state map seam.** A crawler (`frostline map crawl`) can stand in for the flow on either side once it exists
-  ([review/preview/README.md](../review/preview/README.md#the-state-map-seam)). It is not built yet.

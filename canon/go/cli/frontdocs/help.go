@@ -46,7 +46,7 @@ var MCPPage = argparse.Page{
 			"--device solo, which shares your live session with that agent, and so does any serve token not pinned to devices."},
 		{Title: "Install", Text: "install writes the frostline server into each agent's user config, on the box for its own agents " +
 			"or on a laptop for a box it logged in to (~/.claude.json or under " +
-			"CLAUDE_CONFIG_DIR, ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code. " +
+			"CLAUDE_CONFIG_DIR, ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code and Codex. " +
 			"It asks nothing and prints a line per file (--diff: diffs). " +
 			"It writes every file or none, keeps each file's owner and mode, and changes nothing on the box. A config it cannot " +
 			"parse, or one that is read-only, hard-linked or not a regular file, is left alone and the entry to add by hand is " +
@@ -96,7 +96,7 @@ flags), frostline version the laptop's front and the box's build, and frostline 
 Anything else is box-only and is refused with the reason and the ssh form; so are help topics other than
 team.
 
-Known limits (0.1 preview) through a laptop context, not over ssh:
+Known limits through a laptop context, not over ssh:
 
   - MCP execute and search work for your own devices. Code Mode is on by default. An admin can turn it
     off with --no-code-mode at install, or: echo off | sudo tee /etc/frostline/run

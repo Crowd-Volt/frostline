@@ -3,11 +3,11 @@
 From a bare arm64 Linux machine to your app on a device and an agent driving it. About 6 to 12 minutes, most of it the
 install.
 
-**For your own app you also need its arm64 iOS simulator build.** Xcode makes one, on a Mac or a macOS CI runner. For a plain Swift
-or Xcode project our [build tools](../buildkit/README.md) (alpha) can make it on Linux; they are a separate setup. If you have no
+**For your own app you also need its arm64 iOS simulator build.** Xcode makes one, on a Mac or a macOS CI runner. Our [build tools](../buildkit/README.md)
+(alpha) make it on Linux, for Xcode projects and for React Native, Expo, Flutter and Kotlin Multiplatform; they are a separate setup. If you have no
 build yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make one for you. Without a build, the
 Settings app and our sample app still run. An Expo project without native code of its own needs no build
-([Expo Go](react-native.md#expo-go-no-build), new in release 0.3.0).
+([Expo Go](react-native.md#expo-go-no-build)).
 
 - [1. Get a machine](#1-get-a-machine)
 - [2. Install](#2-install)
@@ -44,7 +44,7 @@ As the account that will use Frostline (the install asks for sudo itself):
 curl -fsSL https://frostline.sh | bash
 ```
 
-It downloads the release (about 250 MB), then Apple's iOS 26.5 simulator runtime (8.5 GB) from Apple, with a progress
+It downloads the release (about 290 MB), then Apple's iOS 26.5 simulator runtime (8.5 GB) from Apple, with a progress
 line for each, and checks every file. Then it launches Settings once and installs a few Ubuntu packages (Mesa, LLVM 19,
 ffmpeg, build-essential). On Azure VMs with a Premium SSD this took 6 to 8½ minutes with 2 to 8 vCPUs
 ([numbers](numbers.md#install)); a Standard SSD takes up to 12 minutes. It ends with `✓ Frostline is installed` and the next steps.
@@ -64,7 +64,7 @@ frostline down --wait                               # stop it, and check that no
 ```
 
 To see the picture on your own computer, copy it there: `scp you@BOX:phone.png .` To watch the phone live in a browser instead,
-use [`frostline view`](view.md) (new in release 0.3.0).
+use [`frostline view`](view.md).
 
 A device ends by itself after 23 minutes unless you pass `--minutes N`. After an install, Frostline builds a shared
 cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#install)); launches work meanwhile, and get faster once it is done.
@@ -74,7 +74,7 @@ few minutes to make your app's next start faster. It ends by itself, or as soon 
 ## 4. Your app
 
 An Expo project may need no build: [Expo Go](react-native.md#expo-go-no-build). If yours needs one and you have no Mac,
-[GitHub's runners make it](ci.md#no-build-yet-and-no-mac). On a Mac, build your app for the arm64 iOS simulator and copy the
+[GitHub's runners make it](ci.md#no-build-yet-and-no-mac), or the [build tools](../buildkit/README.md) on Linux. On a Mac, build your app for the arm64 iOS simulator and copy the
 `.app` (or a `.zip` or `.tar.gz` of it) to the box:
 
 ```sh
@@ -118,7 +118,7 @@ frostline mcp install
 ```
 
 This adds Frostline's MCP server to Claude Code, Codex and Cursor on this machine (whichever it finds), and the
-Frostline skill to Claude Code. Restart the agent. It can now start its own device, drive your app and check each
+Frostline skill to Claude Code and Codex. Restart the agent. It can now start its own device, drive your app and check each
 step. [agents.md](agents.md) has the details, and how to reach the box from another machine.
 
 ## 7. When something goes wrong

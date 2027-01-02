@@ -4,8 +4,6 @@ One page shows every device on your Frostline machine, live. Beside each device 
 device to take it over from the agent, then give it back with a note. With `frostline view --drawn` the page draws each screen
 in your browser instead of showing pictures of it, so a list moves under your finger before the device has answered.
 
-`frostline view` is new in release 0.3.0.
-
 ## Open it
 
 On the Frostline machine:

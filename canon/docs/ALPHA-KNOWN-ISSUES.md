@@ -8,7 +8,17 @@ Release 0.6.1 is build 4.42.0: `frostline --version` prints the build. What does
 
 Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps and the same scripted taps, compared by screenshot and accessibility tree. Only what Apple's Simulator itself runs is counted: an app that crashes on Apple's Simulator too is left out and listed, and a result counts only when it held in every run. On alpha-4.38.45 (2026-12-17), of 76 open-source apps with a Mac capture, 75 open, 75 reach every scripted step and 48 match the Mac on every step (1 more in some runs only; the 42 apps that matched on alpha-4.38.44 were not run again); React Native: 6 open, 6 reach, 5 match of 6. On the release board, 26 of 26 core flows pass on the first try. Every gap is listed with its reason (the record: `numbers/PARITY-4.38.45.md` beside this file in the source repository). The biggest sources of difference are screens captured before an app finishes drawing, maps, pictures and accessibility trees that differ in ways not yet classified, text metrics, and some graphics engines.
 
-Density on 0.1.0 (build 4.38.47, 2026-12-18), one 8-vCPU, 32 GiB arm64 VM, a small sample app, every device tapping and checking the screen nonstop: no tap failed up to 32 busy devices, the most tried, and the CPU is full from about 12 devices; past that, each tap waits longer instead of failing (the table: `docs/numbers.md` in the source repository). A box admits devices by their CPU and memory, not a fixed count ([Devices and sessions](#devices-and-sessions)). Earlier, on alpha-4.38.35 (2026-12-12), which admitted one device per vCPU, with two runs of the bench script from the source repository's CI examples: 8 devices ran at once, each repeating a short UI flow, and every flow run passed. A device took about 550-575 MiB of the box's memory idle and 685-705 MiB running the flow, and 0.74 cores running it; a warm launch took about 6.2 s to its first frame, and about 14 s with 8 started at once (the record: `numbers/DENSITY-4.38.35.md` beside this file in the source repository). The older figures that follow are from earlier kits, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04, kernel 7.0, software rendering, shared dyld cache ready). Idle figures are from alpha-4.38.18, two runs per point: a light UIKit app (Bark) uses 906 MiB PSS for one device, and 348 and 307 MiB PSS per device at 8 and 16 idle devices (about 400 MiB per device of actual box RAM, counting tmpfs and kernel page tables; 7.5 GiB of box RAM in use at 16 devices). Each idle device takes 0.011–0.026 cores and 200–350 kernel wakeups a second (3.8% of total host CPU at 16 idle devices, `frostline-core` included). Launching Bark takes 6.4 s alone (warm or `--clear-state`), about 6.8 s beside 3 or 7 idle devices under `--cpus auto` (a launch uses every CPU until it is ready; 8.0–8.8 s on 4.38.18, which does not have that yet), and 13–16 s until all are ready for 8 launches at once. By default Frostline admits devices by their measured CPU demand and memory, not a fixed count: 12 looping ParityLab and Bluesky devices on this host (earlier kits allow 1.5 devices per vCPU, 4.38.35 and earlier one per vCPU, alpha-4.38.21 and earlier 5 per 8; `FROSTLINE_MAX_DEVICES=N` caps it; MEASURED on kit 4.38.36, 8 vCPUs, ParityLab's flow looping on every device: 13.6 steps a second at 8 devices, 16.9-17.2 at 12 with every run passing, 17.7 at 16, so throughput levels off past 12), and one non-root account holds at most max(8, 2 × devices up) calls at once, never more than 24. Under continuous back-to-back UI driving (`tap`, `look`, `swipe`), measured by an independent verification on a 4.38.12-based build, 8 vCPUs saturate at about 8 active light devices (peak 6.1 operations a second, `tap` p95 2.0 s; up to 32 idle devices fit in RAM), while a heavier Flutter app (LocalSend, about 850–890 MiB of box RAM per device; its home screen animates all the time, so it takes about 1 idle core alone and 0.15–0.17 per device at 16) saturates the host at 4–8 active devices (14.8 GiB of RAM and 32–36% CPU with 16 idle). Devices share the host CPUs by default (`--cpus share`): measured on alpha-4.38.31 (8 vCPUs, Wikipedia driven back to back, two runs per setting), `look` answers in about half the time of `--cpus auto`'s fixed per-device blocks at 12 and 16 active devices (p50 150 against 240–280 ms at 12, 200–220 against 405–450 ms at 16) on about 10% less box CPU, at the same throughput (7.6 against 7.1–7.4 operations a second at 12, 8.0–8.1 against 7.9–8.0 at 16); tap-to-look p95 at 16 active is 0.7 s longer (6.1 against 5.4 s). `--cpus auto` keeps the fixed blocks. A `--cpus N` device's CPUs stay its own: a default device started beside it leaves them out, and one already running moves off them. A default device sizes its thread pools once, at `up`, for the devices live then (or `--slots`), so results depend on start order: the first devices on a box keep larger pools than later ones. A moved device keeps its pool size and its narrowed CPUs until it goes down, even after the `--cpus N` device has gone (a `relaunch` more than 10 minutes after the move starts on the launch-time CPUs, as with `--cpus auto`).
+**How many devices.** A box admits devices by their CPU and memory ([Devices and sessions](#devices-and-sessions)). Measured on 0.1.0
+(build 4.38.47, 2026-12-18), on one 8-vCPU, 32 GiB arm64 VM with a small sample app, every device tapping and checking the screen
+nonstop: no tap failed up to 32 busy devices, the most tried. The CPU is full from about 12; past that each tap waits longer instead of
+failing. The table, and what older kits did, is `docs/numbers.md` in the source repository. An app that animates all the time takes more:
+a Flutter app whose home screen never rests filled the same size of box at 4 to 8 busy devices (a 4.38.12-based build).
+
+**CPUs.** Devices share the host's CPUs by default (`--cpus share`). `--cpus auto` gives each device a fixed block. A `--cpus N` device's CPUs
+stay its own: a default device started beside it leaves them out, and one already running moves off them. A default device sizes its
+thread pools once, at `up`, for the devices live then (or `--slots`), so results depend on start order: the first devices on a box keep
+larger pools than later ones. A moved device keeps its pool size and its narrowed CPUs until it goes down, even after the `--cpus N`
+device has gone (a `relaunch` more than 10 minutes after the move starts on the launch-time CPUs, as with `--cpus auto`).
 
 ## Check what a test needs first
 
@@ -51,8 +61,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
 ## Apps
 
 - **Only arm64 builds run.** An iOS simulator build runs as it is. A device build (`.ipa`, `.xcarchive` or device `.app`;
-  development, ad hoc or enterprise) is converted for the simulator when it is added (alpha-4.38.35 and later;
-  INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
+  development, ad hoc or enterprise) is converted for the simulator when it is added
+  (INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, start the device with `frostline up APP --time-scale 8`.
 - **The first device of its kind shows grey squares in Settings in place of the icons for about ten seconds** (its iOS, screen, language, and
@@ -150,7 +160,7 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   Rosetta). The laptop program is not notarized: it runs because curl sets no quarantine mark, so install it with the line,
   not with a copy a browser downloaded.
 - If MCP `execute` is refused, a box admin may have turned Code Mode off (`/etc/frostline/run` contains `off`).
-- **The agent-device adapter is new and narrow:** it lets an agent-device client drive one device from the machine your
+- **The agent-device adapter is narrow:** it lets an agent-device client drive one device from the machine your
   agent runs on (127.0.0.1 only). It serves devices, open, close, snapshot, press/click, fill, type, scroll, back and
   screenshot; every other agent-device command is refused and runs nothing. Its help page: frostline help agent-device.
 - **`frostline appium` serves one app per run:** WebDriverAgent (which you download from Appium) can launch only the
@@ -212,7 +222,7 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   CPU limit beside idle CPUs holds no device. The CPUs it counts with are those your devices may use: the machine's, the set they
   may run on, or a CPU limit above them (a container's `--cpus`, a `CPUQuota`), whichever is the least; the `load` row of
   `frostline doctor` names the number and the limit behind it. If the core does not answer, `up` waits and asks again, then
-  falls back to the box's own memory check. Earlier kits count devices instead (1.5 per CPU; 4.38.35 and earlier, 1).
+  falls back to the box's own memory check.
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).
 - A device that stays up for many hours slowly uses more memory. Stop it and start it again now and then.

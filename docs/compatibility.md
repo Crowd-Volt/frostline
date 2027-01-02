@@ -12,10 +12,10 @@ numbers are on [numbers.md](numbers.md). The current list of known problems: [kn
 
 ## What it does not do
 
-Frostline is not Apple's Simulator, and it does not replace a Mac. You still need Xcode, on a Mac or a macOS CI runner, to ship your app to the App Store, and to build an app that our [build tools](../buildkit/README.md) (alpha) cannot build on Linux yet: they take Xcode projects, also those of React Native, Expo, Flutter and CocoaPods, and [here is what they do not take](../buildkit/README.md#what-does-not-work-yet). App Store downloads are encrypted and do not run. It runs iOS 26.5, and [iOS 27.2, early](#ios-272-early), if you set it up. It does not look or behave exactly like Apple's Simulator. Counting only what Apple's Simulator itself runs, on kit 4.38.45 (2026-12-17): of 76 open-source apps with a Mac capture, 75 open, 75 reach every scripted step and 48 match the Mac on every step in every run; 26 of 26 release-board core flows pass ([the numbers](../canon/docs/numbers/PARITY-4.38.45.md)). SwiftUI, UIKit and React Native are the focus. Flutter support is a work in progress. 3D, Metal, games and maps are partial, everything is drawn on the CPU, and some apps crash. The camera shows a still picture, a QR code or a test pattern, not video. It is not a sandbox for code you do not trust: run it on a box that holds no secrets. Read [the known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) first.
+Frostline is not Apple's Simulator, and it does not replace a Mac. Our [build tools](../buildkit/README.md) (alpha) build apps on Linux: they take Xcode projects, also those of React Native, Expo, Flutter and CocoaPods, and [here is what they do not take](../buildkit/README.md#what-does-not-work-yet). They also make [an `.ipa` for a real iPhone](../buildkit/docs/iphone.md), but we have not yet installed one on an iPhone or uploaded one to Apple: to ship to the App Store, plan with Xcode, on a Mac or a macOS CI runner. App Store downloads are encrypted and do not run. It runs iOS 26.5, and [iOS 27.2, early](#ios-272-early), if you set it up. It does not look or behave exactly like Apple's Simulator. SwiftUI, UIKit and React Native are the focus. Flutter, 3D, Metal, games and maps are partial, everything is drawn on the CPU, and some apps crash. The camera shows a still picture, a QR code or a test pattern, not video. It is not a sandbox for code you do not trust: run it on a box that holds no secrets. Read [the known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) first.
 
 On every iOS here, `BADownloadManager.fetchCurrentDownloads` in its callback form may never call back. No BackgroundAssets service runs on a device,
-and iOS's framework can drop the refusal. This happens more often than in 0.4.0, so give such a call a time limit of your own.
+and iOS's framework can drop the refusal. Give such a call a time limit of your own.
 
 ## Devices and iOS version
 
@@ -39,7 +39,7 @@ and 27.3 included. [Where does iOS come from?](install.md#where-does-ios-come-fr
 
 ### iOS 27.2 (early)
 
-iOS 27.2 is new here, and some things do not work on it yet. It goes beside iOS 26.5, never in its place: a device runs 26.5 unless you name 27.2,
+Some things do not work on iOS 27.2 yet. It goes beside iOS 26.5, never in its place: a device runs 26.5 unless you name 27.2,
 and an install that does not ask for 27.2 downloads nothing of it. Set it up once on the box, then name it for a device:
 
 ```sh
@@ -75,7 +75,8 @@ What does not work yet, or differs from iOS 26.5 here:
   `UIKit/kbarbiter_in_inputui`, `TextInputUI/inputui_candidate_generation_flow` and `KeyboardArbiter/DeferringGraph`. No file of Apple's is
   changed for it. The keyboard can look different from a Mac's.
 
-The figures on this page are from iOS 26.5. Nothing on it was compared with a Mac on iOS 27.2 yet.
+Code coverage and `frostline simctl` were not tried on iOS 27.2. The figures on this page are from iOS 26.5. Nothing on it was compared
+with a Mac on iOS 27.2 yet.
 
 ### iPhone Duo
 
@@ -176,7 +177,7 @@ What is missing:
 ## App kinds
 
 Focus on SwiftUI, UIKit and React Native/Expo for everyday UI tests. Most web and hybrid apps also work.
-**Flutter support is a work in progress.** Kotlin Multiplatform, .NET, 3D, Metal, games and maps have partial
+Flutter, Kotlin Multiplatform, .NET, 3D, Metal, games and maps have partial
 coverage. Apps get a camera (a still picture, a QR code or a test pattern), motion sensors and Bluetooth LE from `frostline device camera`, `device motion` and `device bluetooth`; Bluetooth LE is the central role only. An Appium or WebdriverIO suite drives an app through `frostline appium`, one app per run ([Appium](../canon/docs/APPIUM.md)). The limits of each are in [known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md).
 
 The figures in this table are from kit 4.38.45 (2026-12-17; the apps that matched on kit 4.38.44 on 2026-12-16 and 2026-12-17 were not run again), and count only what Apple's Simulator itself runs (an app that crashes on Apple's Simulator too is left out and listed in [the numbers](../canon/docs/numbers/PARITY-4.38.45.md)). "Open" means the app launches and draws its first screen, "reach" that every scripted step Apple's Simulator ran is reached, "match" that every counted step matches Apple's Simulator on a Mac, by screenshot and accessibility tree. Each holds only when it held in every run; (+N) are apps for which it held in some runs only, not counted. The release board runs scripted core flows with no per-step Mac capture.
@@ -186,15 +187,14 @@ The figures in this table are from kit 4.38.45 (2026-12-17; the apps that matche
 | React Native / Expo | works | Step board: 6 of 6 open, 6 of 6 reach, 5 of 6 match. Release board: 4 of 4 core flows pass. A separate corpus of 10 open-source apps (alpha-4.38.33, older kit): 10 of 10 reach the right first screen in 8.5 to 12.7 s | Rocket.Chat: the system document browser is not shown at its cancel step (inferred). Maps untested. 4 of the 10 corpus apps were built on Linux; the others were built on a Mac |
 | SwiftUI | works | 17 of 17 open, 17 of 17 reach, 12 of 17 match | The misses include MapKit, material (blur) effects, layout, and live data or failures on the Mac side of the comparison |
 | UIKit | works | 13 of 13 open, 13 of 13 reach, 9 of 13 match | Text metrics (Runestone), landscape (Moonlight), capture timing |
-| Flutter | **Work in progress** | 9 of 10 open (+1), 9 of 10 reach (+1), 5 of 10 match (+1) | AppFlowy's first screen is drawn in some runs only. Thunder: capture timing (inferred). Saber and Finamp: an accessibility tree or picture difference, not yet classified. Immich matches in some runs only |
+| Flutter | partial | 9 of 10 open (+1), 9 of 10 reach (+1), 5 of 10 match (+1) | AppFlowy's first screen is drawn in some runs only. Thunder: capture timing (inferred). Saber and Finamp: an accessibility tree or picture difference, not yet classified. Immich matches in some runs only |
 | Web and hybrid (Capacitor, Ionic, Tauri) | works | 6 of 6 open, 6 of 6 reach, 4 of 6 match | WebGL is off until an app first asks for it. Logseq and Super Productivity: the accessibility tree differs (being re-examined) |
 | Kotlin Multiplatform, .NET | partial | KMP/Compose: 8 of 8 open, 8 of 8 reach, 4 of 8 match. .NET MAUI and Toga: 3 of 3 open, 2 of 3 match. Avalonia crashes at launch on Apple's Simulator too | KotlinConf: list rows past the screen edge are not prepared ahead as on the Mac. PeopleInSpace and Toga: map tiles. KaMPKit: the accessibility tree differs. Bikeshare: text metrics (inferred) |
 | 3D, Metal, games (SceneKit, RealityKit, SpriteKit, Bevy, emulators) | partial | 13 of 13 open, 13 of 13 reach, 7 of 13 match | Metal is drawn in software on the CPU. An app that links only SceneKit falls back to OpenGL and draws wrongly. RealityKit models are missing (VRMKit). Bevy shading differs. PPSSPP: capture timing. Swifty360's picture differs. ShapeScript's system document browser is not shown. Video in a Metal scene can stall at 3x |
 | Maps (MapKit) | partial | Map captures that still showed the loading grid (3 map apps, 5 passes each): 18 of 40 before the fix now in alpha-4.38.33, 1 of 40 with it | No React Native maps app tested |
-| Camera | partial | Camera and microphone permission prompts work (1 app). The release board's camera app (its camera screen, not a capture) passes its core flow; Apple's Simulator has no camera either | From 0.2.0 the camera shows a still picture, a QR code or a test pattern, not video or a webcam. Turn it on before the app opens its camera screen |
+| Camera | partial | Camera and microphone permission prompts work (1 app). The release board's camera app (its camera screen, not a capture) passes its core flow; Apple's Simulator has no camera either | The camera shows a still picture, a QR code or a test pattern, not video or a webcam. Turn it on before the app opens its camera screen |
 
-The gaps above are every app Apple's Simulator runs that Frostline does not yet match on kit 4.38.45, with the step that differs, in [PARITY-4.38.45.md](../canon/docs/numbers/PARITY-4.38.45.md) (lines 52-84). The step board runs two full runs, and a third run of the apps whose result differed. Fixes that are built but not released are not counted here.
-
+The gaps above are every app Apple's Simulator runs that Frostline does not yet match on kit 4.38.45, with the step that differs, in [PARITY-4.38.45.md](../canon/docs/numbers/PARITY-4.38.45.md) (lines 52-84). The step board runs two full runs, and a third run of the apps whose result differed. Later releases were not measured this way.
 
 ## Parity with a Mac
 

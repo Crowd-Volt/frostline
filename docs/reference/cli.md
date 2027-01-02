@@ -1907,11 +1907,11 @@ Sessions
 Install
   install writes the frostline server into each agent's user config, on the box for its own agents
   or on a laptop for a box it logged in to (~/.claude.json or under CLAUDE_CONFIG_DIR,
-  ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code. It
-  asks nothing and prints a line per file (--diff: diffs). It writes every file or none, keeps
-  each file's owner and mode, and changes nothing on the box. A config it cannot parse, or one
-  that is read-only, hard-linked or not a regular file, is left alone and the entry to add by hand
-  is printed. Run it as yourself, not with sudo.
+  ~/.codex/config.toml or under CODEX_HOME, ~/.cursor/mcp.json) and the skill for Claude Code and
+  Codex. It asks nothing and prints a line per file (--diff: diffs). It writes every file or none,
+  keeps each file's owner and mode, and changes nothing on the box. A config it cannot parse, or
+  one that is read-only, hard-linked or not a regular file, is left alone and the entry to add by
+  hand is printed. Run it as yourself, not with sudo.
 
 See also
   frostline mcp skill --print

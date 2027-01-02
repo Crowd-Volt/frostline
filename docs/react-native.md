@@ -19,7 +19,7 @@ Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
 ## Expo Go: no build
 
-New in release 0.3.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
+It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
 
 ```sh
 npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one in the folder you are in
@@ -57,7 +57,8 @@ of these services.
 
 **Who it is not for.** Expo Go contains a fixed set of native packages: most of Expo's own, and well-known ones such as
 Reanimated, Gesture Handler, Screens, SVG, Maps and Skia. A project with other native code (`react-native-mmkv`, Firebase, your own
-module) needs a [development build](#before-the-first-run), which a Mac or a macOS CI runner makes once. You do not have to
+module) needs a [development build](#before-the-first-run), which a Mac, a macOS CI runner or our
+[build tools on Linux](../buildkit/docs/react-native.md) make once. You do not have to
 find that out by trying: `rn up` compares your project's native packages with what Expo builds that Expo Go from. When one is
 missing, it says which, downloads nothing and starts no device. Packages known to run without their native code there, such as
 Sentry's, are named in the answer's `warning` and stop nothing. If your app also runs without another one, name the app, and it opens:
@@ -224,8 +225,8 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `frostline rn devmenu` | open the app's dev menu |
 | `frostline rn status` | the running session, or the last launch's run folder |
 | `frostline rn down` | stop the device and wait for its forwards to close |
-| `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` (0.1.0) |
-| `frostline rn stamp APP.app` | record the project's native inputs in a build made from it (0.1.0) |
+| `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` |
+| `frostline rn stamp APP.app` | record the project's native inputs in a build made from it |
 
 | Option | What it does |
 |---|---|
@@ -321,7 +322,7 @@ If the answer says `"device_started": true`, run `frostline down` before you try
 
 ## Release builds without a Mac
 
-From 0.1.0. A development build needs Metro. A release build carries its JavaScript inside it. `rn push` replaces that
+A development build needs Metro. A release build carries its JavaScript inside it. `rn push` replaces that
 JavaScript on Linux: a Mac builds the app once, and every JavaScript change after that runs with no Mac. A CI job can do the
 same with the action's `rn-shell` input ([CI](ci.md#react-native-the-mac-builds-once)).
 
@@ -372,7 +373,8 @@ that `rn push` cannot know about, such as local native code outside `ios/`; the 
 
 ## Limits
 
-- Only JavaScript reloads. A change to native code, a config plugin or a native package needs a new build from Xcode.
+- Only JavaScript reloads. A change to native code, a config plugin or a native package needs a new build, from Xcode or from our
+  [build tools](../buildkit/docs/react-native.md).
 - `rn up` needs a simulator development build. A release build has its JavaScript baked in and does not ask Metro: use
   [`rn push`](#release-builds-without-a-mac) for it.
 - One `rn up` session runs per device. An account can hold eight forwards at once, and Metro takes one of them.

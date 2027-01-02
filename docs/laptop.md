@@ -126,7 +126,7 @@ frostline mcp install --device NAME
 ```
 
 This adds the `frostline` MCP server to Claude Code, Codex and Cursor, whichever are on the laptop, and the agent skill to
-Claude Code. Restart the agent. `--dry-run` shows the change and writes nothing; `--client claude` picks one agent.
+Claude Code and Codex. Restart the agent. `--dry-run` shows the change and writes nothing; `--client claude` picks one agent.
 
 With `--device NAME`, the agent and you use the same device, so you can both look at its screen. Without it, each agent
 connection gets a device of its own.
