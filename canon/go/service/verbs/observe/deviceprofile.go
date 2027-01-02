@@ -40,13 +40,13 @@ type profileAsk struct {
 	rate    int64
 }
 
-func profileAskOf(args *schema.DeviceProfileArgs) (*profileAsk, string) {
-	ask := &profileAsk{word: said(args.Change), seconds: profileSeconds, rate: profileRate}
+func profileAskOf(args *schema.DeviceProfileArgs) (profileAsk, string) {
+	ask := profileAsk{word: said(args.Change), seconds: profileSeconds, rate: profileRate}
 	most := profileSecondsMax
 	given := args.Seconds
 	if number, err := strconv.ParseFloat(ask.word, 64); err == nil {
 		if given != nil {
-			return nil, "give the seconds once"
+			return profileAsk{}, "give the seconds once"
 		}
 		ask.word, given = "", &number
 	}
@@ -56,23 +56,23 @@ func profileAskOf(args *schema.DeviceProfileArgs) (*profileAsk, string) {
 		ask.seconds, most = profileStartMax, profileStartMax
 	case "stop", "status":
 		if given != nil || args.Rate != nil {
-			return nil, "--seconds and --rate belong to the call that begins: device profile start --rate 100"
+			return profileAsk{}, "--seconds and --rate belong to the call that begins: device profile start --rate 100"
 		}
 	default:
-		return nil, "device profile takes a number of seconds, start, stop or status: device profile 5"
+		return profileAsk{}, "device profile takes a number of seconds, start, stop or status: device profile 5"
 	}
 	if given != nil {
 		if ask.seconds = *given; !(ask.seconds >= 1 && ask.seconds <= most) {
-			return nil, fmt.Sprintf("the seconds are 1 to %g here (a longer one: device profile start, at most %g)", most, profileStartMax)
+			return profileAsk{}, fmt.Sprintf("the seconds are 1 to %g here (a longer one: device profile start, at most %g)", most, profileStartMax)
 		}
 	}
 	if args.Rate != nil {
 		if ask.rate = *args.Rate; ask.rate < 1 || ask.rate > profileRateMax {
-			return nil, fmt.Sprintf("--rate is 1 to %d looks a second", profileRateMax)
+			return profileAsk{}, fmt.Sprintf("--rate is 1 to %d looks a second", profileRateMax)
 		}
 	}
 	if args.Out != nil && (ask.word == "start" || ask.word == "status") {
-		return nil, "--out belongs to the call that answers: device profile stop --out app.folded"
+		return profileAsk{}, "--out belongs to the call that answers: device profile stop --out app.folded"
 	}
 	return ask, ""
 }

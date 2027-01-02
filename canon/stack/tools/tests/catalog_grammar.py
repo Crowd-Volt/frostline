@@ -139,6 +139,12 @@ REACHES = {
     "device face-id": {"change": "none", "wait": "none"},
     "test save": {"out": "none"},
     "device profile": {"change": "none", "seconds": "none", "rate": "none", "out": "none"},
+    "device profile": {
+        "change": "none",
+        "seconds": "none",
+        "rate": "none",
+        "out": "none",
+    },
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",
