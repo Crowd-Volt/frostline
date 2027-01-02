@@ -73,7 +73,7 @@ class Wiring(unittest.TestCase):
     def test_built_and_called(self):
         self.assertEqual(RUN.count("'cpu_profile.m')"), 1)
         self.assertRegex(TEXT_INPUT, r'hasPrefix:@"net-"\] \|\| \[verb hasPrefix:@"profile-"\]')
-        self.assertIn('fl_profile_command)(verb', TEXT_INPUT)
+        self.assertIn('fl_profile_command(verb, argument, result)', TEXT_INPUT)
 
 
 if __name__ == '__main__':
