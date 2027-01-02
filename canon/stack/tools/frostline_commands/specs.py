@@ -1132,7 +1132,7 @@ class AddArgs:
     source: str | None = flag(
         None,
         "source",
-        help="MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS simulator build, or a device build not encrypted by the App Store)",
+        help="MyApp.app, a .zip/.tar.gz holding one, an .ipa, an .xcarchive, or the https:// link of such a file (an arm64 iOS simulator build, or a device build not encrypted by the App Store)",
     )
     name: str | None = flag(
         None, "--name", help="the name to launch it by (default: the .app name)"
@@ -1190,6 +1190,7 @@ ADD = Command[AddArgs, Host, Result](
         "frostline app add MyApp.app",
         "frostline app add ~/Downloads/MyApp.zip",
         "frostline app add build.tar.gz --name MyApp",
+        "frostline app add https://expo.dev/artifacts/eas/….tar.gz      a build behind a link (EAS, a CI job)",
         "frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)",
         "frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
     ),
