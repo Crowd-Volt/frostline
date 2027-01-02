@@ -12162,11 +12162,13 @@ def forward_failure_indicators(session: str | None = None) -> list[str]:
 # accessibilityLabel / visible text, id matches accessibilityIdentifier (a test id). The whole file is checked
 # before the first step runs; anything outside the subset fails with exit 12 and names the command or key.
 FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComplete', 'shard'}   # lab 4 L4-0220: env and hooks
-# lab 4 L4-0220: enabled (true skips AX-walk "disabled" nodes, lab 4 t85; false is not checked) and Maestro's relative selectors
+# what a tap also takes, as Maestro's: it stands beside the words that say where
+TAP_OPTIONS = {'retryTapIfNoChange', 'waitToSettleTimeoutMs', 'waitUntilVisible', 'allowOccluded', 'repeat', 'delay'}
+# lab 4 L4-0220: enabled, and Maestro's relative selectors
 SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf'}
 COMMAND_KEYS = {
     'launchApp': {'appId', 'stopApp', 'clearState', 'clearKeychain', 'permissions', 'arguments', 'label', 'optional'},
-    'tapOn': SELECTOR_KEYS | {'retryTapIfNoChange', 'waitToSettleTimeoutMs', 'allowOccluded'},
+    'tapOn': SELECTOR_KEYS | TAP_OPTIONS,
     'inputText': {'text', 'label', 'optional'},
     'eraseText': {'charactersToErase', 'label', 'optional'},
     'pressKey': {'key', 'hold', 'label', 'optional'},   # hold: a Frostline extension (L4-0155)
@@ -12190,15 +12192,15 @@ COMMAND_KEYS = {
     'stopRecording': {'label', 'optional'},
     'copyTextFrom': SELECTOR_KEYS,
     'assertTrue': {'condition', 'label', 'optional'},
-    'longPressOn': SELECTOR_KEYS | {'allowOccluded'},
-    'doubleTapOn': SELECTOR_KEYS | {'allowOccluded'},
+    'longPressOn': SELECTOR_KEYS | TAP_OPTIONS - {'repeat', 'delay'},
+    'doubleTapOn': SELECTOR_KEYS | TAP_OPTIONS - {'repeat'},
     'twoFingerRotate': {'center', 'degrees', 'radius', 'duration', 'label', 'optional'},   # a Frostline extension (lab 5 r8)
     'devicePosture': {'state', 'motion', 'label', 'optional'},   # a Frostline extension: a phone that folds (`frostline device posture`)
     # Maestro's repeat (while = runFlow's when); killApp is stopApp on iOS; clearState / clearKeychain apply at the next launchApp
     'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
     'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
 }
-NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText'}
+NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText', 'eraseText'}
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
     dict.fromkeys(('setLocation', 'travel'), 'use frostline device location') | {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
@@ -12214,6 +12216,8 @@ FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long
 FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
                         'stopRecording', 'runFlow', 'retry', 'repeat'))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
+FLOW_TAPS = ('tapOn', 'longPressOn', 'doubleTapOn')
+FLOW_TAPS_MAX = {'repeat': 200, 'delay': 10_000}   # the taps of one tapOn and the ms between two
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
 FLOW_POSTURES = ('closed', 'half', 'open')
 FLOW_BUTTONS = ('home', 'lock', 'power')   # Maestro's device buttons: the app goes to the background (not `frostline key home`)
@@ -12244,10 +12248,14 @@ def _selector(cmd, value, where, depth: int = 0):
         return {'text': str(value)}
     if not isinstance(value, dict):
         raise FlowSpecError('%s: %s needs a text or a selector map' % (where, cmd))
-    bad = set(value) - SELECTOR_KEYS - ({'allowUnread'} if cmd == 'assertNotVisible' and not depth else set())
+    takes = SELECTOR_KEYS | (set() if depth else {'allowUnread'} if cmd == 'assertNotVisible' else COMMAND_KEYS[cmd] if cmd in FLOW_TAPS else set())
+    bad = set(value) - takes
     if bad:
         raise FlowSpecError('%s: %s selector key(s) %s not supported by frostline test flow (supported: %s)'
-                            % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(SELECTOR_KEYS))))
+                            % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(takes))))
+    for key, least in (('repeat', 1), ('delay', 0)):
+        if key in value and '${' not in str(value[key]) and not (str(value[key]).isdigit() and least <= int(value[key]) <= FLOW_TAPS_MAX[key]):
+            raise FlowSpecError('%s: %s %s is a whole number from %d to %d, not %s' % (where, cmd, key, least, FLOW_TAPS_MAX[key], value[key]))
     out = dict(value)
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
         if rel in out:
@@ -13566,6 +13574,16 @@ def _settle_flow_frame(s: "LegacySession") -> "tuple[bytes | None, dict[str, Any
         _FRAME_WAIT_S = None
 
 
+def _send_flow_taps(s: dict[str, Any], arg: dict[str, Any], x: float, y: float) -> None:
+    """tapOn's tap, or its `repeat` taps, `delay` ms from one to the next (Maestro's 100 when it is not given), sent as one plan"""
+    times, apart = int(arg.get('repeat', 1)), int(arg.get('delay', 100))
+    if times == 1:
+        send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
+        return
+    once = [step(STEP_DOWN, x, y, FLOW_TAP_HOLD_MS), step(STEP_UP, x, y, max(FLOW_TAP_HOLD_MS, apart - FLOW_TAP_HOLD_MS))]
+    send_plan(s, once * times, timeout=10 + times * (2 * FLOW_TAP_HOLD_MS + apart) / 1000.0)
+
+
 def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
                 trace: bool = False, clock: "FlowClock | None" = None,
                 frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
@@ -14244,8 +14262,8 @@ def _flow_step(s, st, out_dir, state):
         o = scene_orientation(s)
         dx, dy = to_display(o, x, y, size=sz)
         plan = plan_tap(dx, dy, hold_ms=FLOW_LONG_PRESS_MS) if cmd == 'longPressOn' else \
-            [step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 100), step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 0)]
-        send_plan(s, plan, timeout=10 + FLOW_LONG_PRESS_MS / 1000.0)
+            [step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, int(arg.get('delay', 100))), step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 0)]
+        send_plan(s, plan, timeout=10 + (FLOW_LONG_PRESS_MS + int(arg.get('delay', 0))) / 1000.0)
         flow_settle(s)
         return dict({'tap': [x, y]}, **({'element': describe(nd)} if nd else {}))
     if cmd == 'startRecording':
@@ -14281,7 +14299,7 @@ def _flow_step(s, st, out_dir, state):
                 # tooling r31: a tap by point on the field that already has focus is not a no-effect failure (checked before tap)
                 nd = flow_field_at_point(s, x, y)
                 focused = nd is not None and flow_field_already_focused(s, nd)
-            send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
+            _send_flow_taps(s, arg, x, y)
             _settle_after_flow_tap(s, state)
             out = {'tap': [round(x, 1), round(y, 1)], 'lazy': False, **({'paid_settle': paid} if paid else {})}
             if focused:
@@ -14338,7 +14356,7 @@ def _flow_step(s, st, out_dir, state):
         x, y = nd['c']
         focused = (state.get('strict') and not arg.get('optional')
                    and not arg.get('allowOccluded') and flow_field_already_focused(s, nd))
-        retry = not focused and arg.get('retryTapIfNoChange', True) is not False
+        retry = not focused and arg.get('retryTapIfNoChange', True) is not False and int(arg.get('repeat', 1)) == 1
         before = None
         if retry:   # r7: the activity signal, not a frame (a caret blink is masked, as the pixel compare did)
             try:
@@ -14349,7 +14367,7 @@ def _flow_step(s, st, out_dir, state):
         effect = ({'base': (keep or {}).get('raw'), 'region': region if scope == 'target' else None}
                   if lazy and not (ready and (ready.get('moving') or ready.get('quiet') is False)) else None)
         cpu_mark = _app_cpu_wait(s) if before is not None else None
-        send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
+        _send_flow_taps(s, arg, x, y)
         settled = _settle_after_flow_tap(s, state, effect)
         out = {'tap': [x, y], 'element': describe(nd), 'lazy': bool(effect and 's' in effect), 'ready_scope': scope, 'ready_ms': ready_ms}
         out.update((k, v) for k, v in (('first_effect_ms', round(effect['s'] * 1000) if out['lazy'] else None), ('ready_frame_stable_reads', frame_reads),
@@ -14482,7 +14500,7 @@ def _flow_step(s, st, out_dir, state):
             raise StepFailed('typing failed: %s' % flow_diagnostic(state, r))
         return {'via': r.get('via'), 'field': r.get('field'), 'warning': r.get('warning')}
     if cmd == 'eraseText':
-        count = int(a.get('charactersToErase', 50) if isinstance(arg, dict) else arg)
+        count = int(a.get('charactersToErase', 50) if arg is None or isinstance(arg, dict) else arg)   # 50 is Maestro's number too
         # hid-typing: right after a secret was typed (its reads are forgotten until the next type) the field may hold the secret,
         # formatted or in part, where literal redaction cannot find it: no query, and lengths only
         sensitive = TS.FORGET_READS[0]

@@ -399,7 +399,7 @@
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; hint?: string; or?: string[]; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
     "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }",
-    "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }",
+    "interface FrostlineFrame extends FrostlineResult { frozen?: boolean | \"unknown\"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; scale?: number | null; frames?: { index: number; presented: boolean; exact: boolean; changed: boolean; wall_ms: number; png?: string; scale?: number; unsaved?: string; [key: string]: unknown }[]; flags?: string[]; artifact?: FrostlineArtifact }",
     "interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }",
     "interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }",
     "interface FrostlineTape extends FrostlineResult { mode: \"record\" | \"replay\" | \"off\"; entries?: number; served?: number; misses?: number }",
@@ -608,6 +608,7 @@
     "appdata.py",
     "frostline.py",
     "frostline_commands/host.py",
+    "frostline_commands/launch_date.py",
     "frostline_commands/schema.py",
     "frostline_commands/up.py",
     "frostline_commands/up_effects.py",
@@ -772,7 +773,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "run the device clocks at 1/N (2..1000): a slow renderer completes every frame; timings report wall and app time",
+     "help": "deprecated: to see or film every frame, use `frostline frame step N --scale native --out DIR` on any running device. Runs the device clocks at 1/N (2..1000); still needed for record --slowmo",
      "metavar": "N",
      "const": null,
      "reach": "none"
@@ -1001,6 +1002,20 @@
      "required": false,
      "help": "the device time zone, e.g. America/New_York (default: your TZ, else this machine's zone, as a simulator follows its Mac); the status bar clock and the app's dates follow it",
      "metavar": "ZONE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "date",
+     "flags": ["--date"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "start the phone on another date: 2027-12-31, \"2027-12-31 23:58\" in the phone's time zone, or +3d (m, h, d, w; earlier is --date=-3d). Its clock runs on from there, for the app, iOS and the status bar. This launch only; servers and their certificates keep the real date, so an https call can fail on a date far away",
+     "metavar": "DATE",
      "const": null,
      "reach": "none"
     },
@@ -1575,17 +1590,17 @@
        47,
        48,
        49,
-       50, 51, 52, 53, 54, 55, 56
+       50, 51, 52, 53, 54, 55, 56, 57
       ]
      }
     ],
-    "mutex": [{"required": false, "members": [30, 31]}]
+    "mutex": [{"required": false, "members": [31, 32]}]
    },
    "agent": {
     "path": "up",
     "examples": ["d.up({app: \"settings\", appearance: \"dark\"})"],
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. d.up({project: \"film/postcards\"}) opens the Expo or React Native project in that folder of this machine from the Metro that runs for it, as frostline rn up does (app, port and minutes are its options); it starts none of the project's programs, so start Metro first. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: wait in line up to that many seconds (1-240) and start then, while another phone has the whole machine or a team box has no free slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (another iOS version, early, set up with frostline setup --runtime; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (the app's localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take. sleepIdle: S puts it to sleep after S seconds without a call and your next one wakes it: no CPU while you think, and the app stands still meanwhile.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. d.up({project: \"film/postcards\"}) opens the Expo or React Native project in that folder of this machine from the Metro that runs for it, as frostline rn up does (app, port and minutes are its options); it starts none of the project's programs, so start Metro first. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: wait in line up to that many seconds (1-240) and start then, while another phone has the whole machine or a team box has no free slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (another iOS version, early, set up with frostline setup --runtime; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, date (another date for the phone, this launch only: \"2027-12-31 23:58\" or \"+3d\"), location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (the app's localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take. sleepIdle: S puts it to sleep after S seconds without a call and your next one wakes it: no CPU while you think, and the app stands still meanwhile.",
     "keywords": "launch start open app expo react native metro project folder boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1602,6 +1617,7 @@
      "language?": "string",
      "locale?": "string",
      "timezone?": "string",
+     "date?": "string",
      "location?": "string",
      "statusBarTime?": "string",
      "statusBar941?": "boolean",
@@ -1623,7 +1639,7 @@
     "direct": "up",
     "overloads": [
      "options: { project: string; app?: string; port?: number; minutes?: number }",
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean; sleepIdle?: number }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; date?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean; sleepIdle?: number }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1639,6 +1655,7 @@
      "language": "language",
      "locale": "locale",
      "timezone": "timezone",
+     "date": "date",
      "location": "location",
      "statusBarTime": "status-bar-time",
      "statusBar941": "status-bar-941",
@@ -1706,6 +1723,7 @@
       "--slots": "N:64",
       "--cpus": "N:64",
       "--timezone": "T",
+      "--date": "W",
       "--secrets": "PI",
       "--secret-env": "T+",
       "--secret-arg": "W+",
@@ -5797,17 +5815,17 @@
    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands.",
    "agent": {
     "path": "frame.step",
-    "examples": ["d.frame.step({count: 10})"],
+    "examples": ["d.frame.step({count: 10})", "d.frame.step({count: 30, output: \"film\", scale: \"native\"})"],
     "fanout": true,
-    "doc": "Advance an exact number of frames. Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.",
-    "keywords": "freeze clock frame by frame exact",
-    "args": {"count?": "integer", "hz?": "integer", "output?": "string"},
+    "doc": "Advance an exact number of frames. scale renders each picture sharp, from the same held moment (\"native\": the app's own, 3x). Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.",
+    "keywords": "freeze clock frame by frame exact sharp film slow motion every frame",
+    "args": {"count?": "integer", "hz?": "integer", "output?": "string", "scale?": ["\"native\"", "1", "2", "3"]},
     "reply": "FrostlineFrame",
     "optional": true,
     "route": "frame",
     "selector": "step",
     "positionals": ["count"],
-    "options": {"hz": "hz", "output": "out"}
+    "options": {"hz": "hz", "output": "out", "scale": "scale"}
    }
   },
   "frame resume": {
@@ -11383,7 +11401,7 @@
      "nargs": null,
      "default": 1,
      "required": false,
-     "help": "device clocks at 1/N (frostline up --time-scale); --test-hang and the stall bound are app seconds",
+     "help": "deprecated: device clocks at 1/N (frostline up --time-scale); --test-hang and the stall bound are app seconds",
      "metavar": "N",
      "const": null,
      "reach": "none"
@@ -16698,6 +16716,20 @@
      "reach": "none"
     },
     {
+     "name": "scale",
+     "flags": ["--scale"],
+     "action": "store",
+     "type": "str",
+     "choices": ["native", "1", "2", "3"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with step: the scale of each frame's picture: 1 (the presented 402x874 frame, default), 2, 3, or native (the app's own, 3x: 1206x2622). The larger one is rendered from the same held moment",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "seconds",
      "flags": ["--seconds"],
      "action": "store",
@@ -16729,14 +16761,14 @@
    "cli": {
     "prog": "frostline frame",
     "description": null,
-    "epilog": "examples:\n  frostline frame freeze\n  frostline frame step\n  frostline frame step 30 --out /tmp/sheet\n  frostline frame resume",
+    "epilog": "examples:\n  frostline frame freeze\n  frostline frame step\n  frostline frame step 30 --out /tmp/sheet\n  frostline frame step 30 --scale native --out /tmp/film\n  frostline frame resume",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6]}
+     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7]}
     ],
     "mutex": []
    },
@@ -16744,7 +16776,7 @@
     "frame": {
      "cli": ["frame"],
      "pos": ["W", "N:600"],
-     "flags": {"--hz": "N:240", "--out": "PO"},
+     "flags": {"--hz": "N:240", "--out": "PO", "--scale": "W"},
      "writes_flags": ["--out"],
      "choices": [["freeze", "step", "resume", "status"]],
      "min_pos": 1

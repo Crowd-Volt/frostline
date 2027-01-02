@@ -37,8 +37,8 @@ function swipeWord(nums: number[]): string {
   return dx < 0 ? 'Swipe left' : 'Swipe right'
 }
 
-// not something done to the app: the core's own verbs, and `live` (a viewer's stream of the screen, this page's included)
-const VIEWING = new Set(['live', 'version', 'doctor'])
+// not something done to the app: the core's own verbs, and `live` and `scene` (a viewer's stream of the screen, this page's included)
+const VIEWING = new Set(['live', 'scene', 'version', 'doctor'])
 export function isInternal(row: CallRow): boolean {
   const v = row.argv?.[0] || ''
   // `device hold` is the page keeping a person's control (taken, then renewed while they drive): the rail shows what they did

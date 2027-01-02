@@ -146,3 +146,65 @@ test('a phone is shown as its app stands, whoever turned it, and the page hears 
   quiet()
   off()
 })
+
+test('a host too busy to list its phones, or out of reach, takes none of them from the page', async () => {
+  const host = new Host('http://127.0.0.1:1', 'T'.repeat(43))
+  const row = { name: 'phone', app: 'Toy.app', state: 'ready', standby: false }
+  let says = () => Response.json({ devices: [row], scope: 'host', device: null })
+  Object.assign(host, { authed: async () => says(), appsAsked: true })
+  await host.refresh()
+  assert.deepEqual([host.status, host.devices.length, host.lostAt], ['ok', 1, null])
+  says = () => Response.json({ error: 'busy' }, { status: 503 })
+  await host.refresh()
+  assert.deepEqual([host.status, host.devices.length, host.lostAt], ['ok', 1, null], 'busy: nothing is wrong with the link')
+  says = () => {
+    throw new TypeError('Failed to fetch')
+  }
+  await host.refresh()
+  assert.deepEqual([host.status, host.devices.length], ['ok', 1])
+  assert.notEqual(host.lostAt, null, 'the link is down, and since when')
+  says = () => Response.json({ devices: [row], scope: 'host', device: null })
+  await host.refresh()
+  assert.equal(host.lostAt, null)
+})
+
+test('a tab that is reloaded goes on with the phone it held, though its give-back never got out', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const kept = new Map<string, string>()
+  const left: (() => void)[] = []
+  Object.assign(globalThis, {
+    window: globalThis, document: { hidden: false, addEventListener() {} },
+    addEventListener: (what: string, f: () => void) => what === 'pagehide' && left.push(f),
+    sessionStorage: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) },
+  })
+  const row = { name: 'phone', app: 'Toy.app', state: 'ready', standby: false, driven: 'other' }
+  const asked: unknown[] = []
+  const page = () => {
+    const host = new Host('http://127.0.0.1:1', 'T'.repeat(43))
+    Object.assign(host, {
+      appsAsked: true,
+      authed: async (path: string, init?: RequestInit) => {
+        if (init?.method === 'DELETE') throw new TypeError('Load failed')
+        if (path.endsWith('/lease')) {
+          asked.push(JSON.parse(init!.body as string).lease)
+          return Response.json({ lease: 'L1' })
+        }
+        return Response.json({ devices: [row], scope: 'host', device: null })
+      },
+    })
+    host.start()
+    return host
+  }
+  await page().claim('phone')
+  left.at(-1)!()
+  const again = page()
+  await again.refresh()
+  assert.equal(again.devices[0].driven, false, 'its own hold is nobody else’s')
+  await again.claim('phone')
+  assert.deepEqual(asked, [null, 'L1'], 'the same lease goes on')
+  // and the host's lease ends by itself: one that was left long ago is forgotten
+  left.at(-1)!()
+  t.mock.timers.tick(46_000)
+  await page().claim('phone')
+  assert.equal(asked.at(-1), null)
+})

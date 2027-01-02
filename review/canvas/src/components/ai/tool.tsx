@@ -11,24 +11,24 @@ export function Tool({ part, title, meta, emphasis, onOpen, tone, sub, children 
   const [open, setOpen] = useState(false)
   const failed = part.state === 'output-error' && tone !== 'held'
   return (
-    <div className={cx('group rounded-[8px]', open && 'bg-white/[0.03]')}>
+    <div className={cx('group rounded-[8px]', open && 'bg-tint')}>
       <button
-        className="flex w-full items-start gap-2.5 rounded-[8px] px-2 py-[7px] text-left outline-none hover:bg-white/[0.04] focus-visible:bg-white/[0.05]"
+        className="flex w-full items-start gap-3 rounded-[10px] px-3 py-[7px] text-left outline-none hover:bg-tint pointer-coarse:py-3"
         aria-expanded={open}
         onClick={() => {
           if (!open) onOpen?.()
           setOpen(!open)
         }}
       >
-        {tone && !failed ? <ToneGlyph tone={tone} /> : <StateGlyph state={part.state} />}
         <span className="min-w-0 flex-1">
-          <span className={cx('block truncate text-ui', emphasis || failed ? 'text-fg' : 'text-fg-2', tone === 'held' && 'line-through decoration-fg-3/60')}>{title}</span>
+          <span className={cx('block truncate text-ui', emphasis || failed ? 'text-fg' : 'text-fg-2', tone === 'held' && 'line-through decoration-fg-2/60')}>{title}</span>
           {failed ? <span className="mt-0.5 line-clamp-2 block text-ui text-fg-2">{part.errorText}</span> : null}
           {sub ? <span className="mt-0.5 line-clamp-2 block text-ui text-blue-text">{sub}</span> : null}
         </span>
-        {meta ? <span className="tnum shrink-0 pt-px text-meta text-fg-3">{meta}</span> : null}
+        {tone && !failed ? <ToneGlyph tone={tone} /> : <StateGlyph state={part.state} />}
+        {meta ? <span className="tnum shrink-0 pt-px text-meta text-fg-2">{meta}</span> : null}
       </button>
-      {open ? <div className="px-2 pb-2.5 pl-[26px]">{children}</div> : null}
+      {open ? <div className="px-3 pb-3">{children}</div> : null}
     </div>
   )
 }
@@ -58,9 +58,5 @@ function StateGlyph({ state }: { state: DynamicToolUIPart['state'] }) {
         <span className="size-[7px] rounded-full border border-fg-2" />
       </span>
     )
-  return (
-    <span className="mt-[3px] grid size-3 shrink-0 place-items-center" aria-label="done">
-      <span className="size-[5px] rounded-full bg-fg-3" />
-    </span>
-  )
+  return null // a call that did what it should needs no mark
 }

@@ -33,11 +33,13 @@ class Pace(unittest.TestCase):
         self.assertNotIn('suggest_time_scale', p)
         self.assertTrue(p['line'].startswith('every frame: 31 presented'))
 
-    def test_real_time_names_the_time_scale_as_the_way(self):
+    def test_real_time_names_frame_step_as_the_way(self):
         p = R.motion_pace([0, 50, 100, 150, 200], ts_n=1)
         self.assertFalse(p['full'])
         self.assertEqual(p['suggest_time_scale'], 2)
         self.assertIn('this device runs at real time', p['line'].lower())
+        self.assertIn('frostline frame step 60 --scale native --out DIR', p['line'])
+        self.assertNotIn('--time-scale', p['line'])
 
     def test_a_pause_between_two_motions_is_not_a_held_frame(self):
         t = [i * 1000.0 / 60 for i in range(13)]                 # 200 ms of motion
