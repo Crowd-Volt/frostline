@@ -717,6 +717,7 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 		if err != nil {
 			return asRefusal(err)
 		}
+		steps = gesture.Rested(steps)
 	}
 	id := model.RequestID(string(request.Call.RequestID) + "/live-" + strconv.Itoa(n))
 	scale := max(1, int64(device.Call.Snapshot.TimeScale))

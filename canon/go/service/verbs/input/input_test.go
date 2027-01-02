@@ -586,6 +586,10 @@ func TestATimelineAndAHeldDragReplyAsPythonDoes(t *testing.T) {
 	b := newBox(t)
 	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
 	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold-ms", "300", "--after", "1s"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
+	want, err := gesture.PlanDrag(gesture.DragPath(105, 165, 186, 110, 300, 500, 1000), 402, 874)
+	if err != nil || !bytes.Equal(b.sent[len(b.sent)-1], gesture.Encode(gesture.Rested(want))) {
+		t.Fatalf("a finger that is kept there before it lifts is not seen to rest: %v", err)
+	}
 }
 
 // tracker is the call's Track: nil unless the test asked for a call the server can follow up.

@@ -42,7 +42,7 @@ func TestMultitouchPlaysTheFingersOnceAndRepliesAsPythonDoes(t *testing.T) {
 	has(t, got, `"ok":true,"fingers":2,"duration_ms":360.0,"frames":`)
 	has(t, got, `"plan":7,"injector":"done","semantics":"frames",`)
 	has(t, got, `"cmd":"gesture"`)
-	if got.outcome.Code != 0 || len(b.sent) != 1 || !bytes.Equal(b.sent[0], gesture.Encode(want)) {
+	if got.outcome.Code != 0 || len(b.sent) != 1 || !bytes.Equal(b.sent[0], gesture.Encode(gesture.Rested(want))) {
 		t.Fatalf("outcome %+v, %d plans, plan differs from the planner's", got.outcome, len(b.sent))
 	}
 	if strings.Contains(got.raw, "frame_ms_used") {

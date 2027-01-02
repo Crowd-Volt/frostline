@@ -196,6 +196,9 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 	if err != nil {
 		return Reply{}, asRefusal(err)
 	}
+	if semantics == "frames" { // xctest plays a path as XCTest does
+		steps = gesture.Rested(steps)
+	}
 	out, err := h.verbs.send(ctx, o, steps)
 	if err != nil {
 		return Reply{}, err
