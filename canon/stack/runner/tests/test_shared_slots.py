@@ -137,8 +137,8 @@ class SharedSlots(unittest.TestCase):
     def test_every_part_that_rewrites_a_librarys_table_knows_the_shared_one(self):
         """A part that goes through a library's own table alone does nothing on iOS 27, and nobody hears of it."""
         found, missing = [], []
-        # A program is not in Apple's cache and has its table on every iOS: this one looks at the service's own program alone
-        programs = ('system_power.h',)
+        # What is not in Apple's cache has its table on every iOS: the first looks at the service's own program alone, the second at the app's own parts
+        outside = {'system_power.h': 'MH_EXECUTE', 'haptics.m': 'strncmp(path, home'}
         by_itself = 'indium-metal'   # Metal's own function leads to our layer there (fl_metal_entry.h); a page's WebGL (fl_webgl.h) is not on iOS 27 yet
         for path in sorted(p for x in ('*.m', '*.c', '*.h', '*.mm') for p in RUNTIME.rglob(x)):
             text = path.read_text(errors='replace')
@@ -146,8 +146,8 @@ class SharedSlots(unittest.TestCase):
             if not re.search(r'"__got"|\bS_NON_LAZY_SYMBOL_POINTERS\b', code) or 'test' in path.name or path.name == 'shared_slots.h' or path.parent.name == by_itself:
                 continue
             found.append(path.name)
-            if path.name in programs:
-                self.assertIn('MH_EXECUTE', code)
+            if path.name in outside:
+                self.assertIn(outside[path.name], code)
             elif not re.search(r'\bfl_(shared|stubs)_rebind\(', code):
                 missing.append(str(path.relative_to(RUNTIME)))
         self.assertLessEqual({'job_identity.c', 'gl_texture_limit.m'}, set(found))

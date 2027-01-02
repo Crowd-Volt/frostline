@@ -12,7 +12,8 @@ const remembered = `{"status":"ok","program":"Demo","blocks":9,"bytes":2500000,"
 "held":[[1,2,64]],"lost":[[32,1,0,"",true]],"holds":[[0,0,16,0]],"rounds":{"1":[1,2,3]},"who":{"1":[[[[1,16,32]],["global","",0,"UIKitCore"]]]}}`
 
 func looksAtMemory(status string) *fakeDevice {
-	device := &fakeDevice{answers: map[string]string{"memory-look": remembered, "memory-note": `{"status":"ok"}`, "memory-end": `{"status":"ok"}`}}
+	device := &fakeDevice{answers: map[string]string{"memory-look": remembered, "memory-note": `{"status":"ok"}`, "memory-end": `{"status":"ok"}`,
+		"memory-warn": `{"status":"ok","bytes":9000000,"left":2500000}`}}
 	if status != "" {
 		for verb := range device.answers {
 			device.answers[verb] = `{"status":"` + status + `"}`
@@ -27,12 +28,16 @@ func TestMemoryAsksTheAppAndKeepsNothingOfIt(t *testing.T) {
 		`{}`:                          {"memory-look "},
 		`{"change":"start"}`:          {"memory-note ", "memory-look "},
 		`{"change":"stop"}`:           {`memory-look {"rounds":true}`, "memory-end "},
+		`{"change":"warn"}`:           {"memory-warn ", `memory-look {"aside":true}`},
 		`{"who":["Page","Demo.Row"]}`: {`memory-look {"who":["Page","Demo.Row"]}`},
 	} {
 		device := looksAtMemory("")
 		got := newRig(device).serve(t, "device memory", args)
 		if !got.flag("ok") || !slices.Equal(device.asked, asked) || device.kept != 0 || !strings.Contains(got.stdout, `"ring":["Page.me"]`) {
 			t.Errorf("%s: asked %q, %d answers stay in the device's folder: %s", args, device.asked, device.kept, got.stdout)
+		}
+		if strings.Contains(got.stdout, `"given_back":6500000`) != strings.Contains(args, "warn") {
+			t.Errorf("%s: %s", args, got.stdout)
 		}
 		if strings.Contains(got.stdout, "holders") != strings.Contains(args, "who") {
 			t.Errorf("%s: %s", args, got.stdout)

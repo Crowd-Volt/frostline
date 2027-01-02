@@ -360,39 +360,43 @@ Examples
   frostline device open-url 'myapp://fixture/list'
 
 Commands
-  list           devices, apps and time left
-  types          device models and screen sizes
-  rotate         turn the device
-  posture        fold a phone that folds: closed, half or open
-  pause          stop the device where it is
-  resume         start a paused device again
-  appearance     switch light or dark
-  open-url       open a URL on the device
-  clipboard      read or set the clipboard
-  push           deliver a simulated push notification
-  privacy        grant, revoke or reset a permission
-  face-id        enroll a face, or answer an app that asks for Face ID
-  profile        which of the app's functions use the CPU, and what held its main thread up
-  memory         what the app lost in memory, what stays behind, and who holds an object
-  location       set a location or a route
-  keyboard       use another app's keyboard
-  accessibility  text size, contrast, less motion
-  media          add photos, videos or contacts
-  shake          shake the device
-  motion         hold the device at an attitude, or move it, for the app's motion sensors
-  camera         show the app's camera a picture, a QR code or a test pattern
-  bluetooth      give the device a Bluetooth LE radio with virtual peripherals
-  conditions     slow the network or the CPU down, or cut the network
-  home           send the app to the background
-  foreground     bring the app back
-  lock           lock the device
-  unlock         unlock the device
-  hold           hold the device for a person
-  release        end a hold, answer the ask
-  ask            ask a person for help
-  spawn          run one simulator tool
-  trust          trust a root certificate
-  untrust        stop trusting a certificate
+  list             devices, apps and time left
+  types            device models and screen sizes
+  rotate           turn the device
+  posture          fold a phone that folds: closed, half or open
+  pause            stop the device where it is
+  resume           start a paused device again
+  appearance       switch light or dark
+  open-url         open a URL on the device
+  clipboard        read or set the clipboard
+  push             deliver a simulated push notification
+  privacy          grant, revoke or reset a permission
+  face-id          enroll a face, or answer an app that asks for Face ID
+  profile          which of the app's functions use the CPU, and what held its main thread up
+  memory           what the app lost in memory, what stays behind, and who holds an object
+  background-task  run a background task of the app now, or list those it registered
+  web              the page in the app's web view: run a script in it, or read its console
+  haptics          what a person would have felt: the app's taps, ticks and vibrations
+  at               what the variables hold when the app comes by a line of its source
+  location         set a location or a route
+  keyboard         use another app's keyboard
+  accessibility    text size, contrast, less motion
+  media            add photos, videos or contacts
+  shake            shake the device
+  motion           hold the device at an attitude, or move it, for the app's motion sensors
+  camera           show the app's camera a picture, a QR code or a test pattern
+  bluetooth        give the device a Bluetooth LE radio with virtual peripherals
+  conditions       slow the network or the CPU down, or cut the network
+  home             send the app to the background
+  foreground       bring the app back
+  lock             lock the device
+  unlock           unlock the device
+  hold             hold the device for a person
+  release          end a hold, answer the ask
+  ask              ask a person for help
+  spawn            run one simulator tool
+  trust            trust a root certificate
+  untrust          stop trusting a certificate
 
 See also
   frostline up

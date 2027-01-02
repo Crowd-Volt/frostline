@@ -104,7 +104,7 @@ func TestSearchFindsNetForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
 
 func TestSearchStaysEmptyForWordsNoMethodHas(t *testing.T) {
 	surface := loadSurface(t)
-	for _, query := range []string{"_supervise", "d.verb", "gamepad vibration", "zzzz"} {
+	for _, query := range []string{"_supervise", "d.verb", "gamepad rumble", "zzzz"} {
 		if got := searchPaths(t, surface, Quote(query, false)); len(got) != 0 {
 			t.Errorf("search(%q) = %v, want nothing", query, got)
 		}

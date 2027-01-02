@@ -8,10 +8,12 @@ one odd place each (a packed cache, a closure that waits, a thread's own memory,
   odd            none of the 20 kinds is called lost, and all are there
   who            an object in a dictionary: the way leads up to the global that holds it
   rounds         a page that a timer still holds: one more after each round, not called lost, and the function that made it
+  a warning is no round     between the second and the third of them
   hurry          ten looks while some hundred threads a second begin and end: the app goes on, and nothing of it is called lost that was not before
   stop alone     `stop` without a `start` is refused, and the app did not stand still for it
   held clock     while `frame freeze` holds the app's clock a look answers, and `frame step` and `frame resume` still work
   large          blocks that take longer than an app may stand still: the look is given up, and the app, which closes them at once, goes on
+  a warning      a cache of 20 MB that empties itself at a memory warning: so much is given back
   the app        ten looks more, then ten taps, all answered; how long it stood still at a look
 Exit 0 when all hold. It starts and ends the device NAME (memory-try), and touches no other."""
 
@@ -101,8 +103,11 @@ def main() -> int:
         for n in range(4):
             phone("tap", "Page")
             last = memory(*(("stop",) if n == 3 else ()))
+            if n == 1:
+                between = memory("warn")
         stayed = {x["type"]: x for x in last.get("stayed") or []}
         page = stayed.get("ClosedPage") or {}
+        check("a warning is no round", between.get("ok") and "rounds" not in between and last.get("rounds") == 4, between=between.get("rounds"), rounds=last.get("rounds"))
         check("rounds", page.get("counts") == [0, 1, 2, 3, 4] and any("ClosedPage" in f or "body" in f for f in page.get("made") or []) and not named(last, "ClosedPage"),
               stayed=stayed, rounds=last.get("rounds"))
 
@@ -121,6 +126,11 @@ def main() -> int:
         step, resumed = phone("frame", "step", "3"), phone("frame", "resume")
         check("held clock", frozen.get("ok") and looked.get("ok") and took < 20 and step.get("ok") and resumed.get("ok") and phone("tap", "Given").get("ok"),
               seconds=round(took, 1), stood=looked.get("stood_still_ms"), said=[x.get("message") for x in (frozen, looked, step, resumed)])
+
+        before = memory("warn").get("given_back")
+        phone("tap", "Pictures")
+        given = memory("warn").get("given_back")
+        check("a memory warning", before is not None and before < 2_000_000 and 19_000_000 < (given or 0) < 22_000_000, with_nothing_to_give=before, with_20_MB=given)
 
         stood = [memory().get("stood_still_ms") for _ in range(10)]
         answered = sum(bool(phone("tap", ("Ring", "Given")[n % 2]).get("ok")) for n in range(10))

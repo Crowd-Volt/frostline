@@ -534,10 +534,42 @@ Example: d.device.shake()
 d.device.memory(options?: { change?: MemoryAction; who?: string | string[] }): FrostlineMemory
 ```
 
-Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: "DetailViewModel" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory("start"), then a few times open it, go back, d.device.memory(); d.device.memory("stop") gives stayed: the types that grew from round to round, with counts and made. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.
+Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: "DetailViewModel" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory("start"), then a few times open it, go back, d.device.memory(); d.device.memory("stop") gives stayed: the types that grew from round to round, with counts and made. d.device.memory("warn").given_back sends the app a memory warning first and has the bytes of heap it let go of; the look after it is no round. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.
 Example: d.device.memory().lost
 Example: d.device.memory({who: "DetailViewModel"}).holders
 Example: d.device.memory("start"); for (let i = 0; i < 4; i++) { d.tap("Detail"); d.key("back"); d.device.memory(); } d.device.memory("stop").stayed
+
+### `d.device.backgroundTask`
+
+```ts
+d.device.backgroundTask(options?: { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineBackgroundTask
+```
+
+Run a background task of the app now (BGTaskScheduler; iOS runs one when it likes, a simulator never). Without an argument: the tasks that the app registered. With an identifier its handler gets a task of Apple's class, and the call waits until the app says that it is done: success is what the app gave setTaskCompleted (a task that the app calls failed is no error: ok stays true), took_ms how long it took. kind: "refresh" (BGAppRefreshTask) or "processing" (BGProcessingTask), needed when the app has both background modes. expireAfter: seconds after which it is told that its time is over; expired says that this happened. An app that never says that it is done fails with timeout: iOS would end it. The app stays where it is: d.key("home") first to have it in the background.
+Example: d.device.backgroundTask().tasks
+Example: d.device.backgroundTask("com.example.app.refresh").success
+Example: d.device.backgroundTask("com.example.app.sync", {kind: "processing", expireAfter: 5}).expired
+
+### `d.device.web`
+
+```ts
+d.device.web(options?: { script?: string; page?: number; console?: boolean; timeout?: number }): FrostlineWebPage
+```
+
+Look into the page of the app's web view (any WKWebView; the app needs no change). Without an argument: the pages on the screen, the largest that nothing covers first. With a script: runs it in the page, with the page's own variables, waits for a promise, and gives value (JSON; an element as its HTML) and type. The script is an expression, or statements that end in return VALUE. console: true gives lines, what the page wrote to its console and its errors since the first time you asked, also over reloads. page: which page (default 1). To press or type as a user does, use d.tap and d.type: they find the page's text as well. Not seen: SFSafariViewController, and a frame inside a page.
+Example: d.device.web().pages
+Example: d.device.web("document.querySelectorAll('li').length").value
+Example: d.device.web({console: true}).lines
+
+### `d.device.haptics`
+
+```ts
+d.device.haptics(): FrostlineHaptics
+```
+
+What a person would have felt: the app's impacts, notifications, selections and vibrations since the first time you asked, oldest first, with ago_ms, style (light, medium, heavy, soft, rigid; success, warning, error) and intensity. No picture shows them. Ask once, do something, ask again. Not seen: what Apple's own controls play by themselves (a switch, a wheel), and Core Haptics, which has no engine in a simulator.
+Example: d.device.haptics().began
+Example: d.device.haptics().felt.map(one => one.kind)
 
 ### `d.device.motion`
 

@@ -95,3 +95,11 @@ def native_packages(folder):
     """'react-native' and 'expo', whichever the package.json of FOLDER names"""
     asked = (read_json(folder / 'package.json') or {}).get('dependencies')
     return {'react-native', 'expo'} & set(asked) if isinstance(asked, dict) else set()
+
+
+def words_for(config, made):
+    """How the folder's own Swift is compiled. A Debug program names its module's file for a debugger: one beside the program, or else one in a
+    folder in /tmp that has another name each time, and no two builds of the same source would be equal."""
+    if config != 'Debug':
+        return ['-O']
+    return ['-Onone', '-g', '-emit-executable', '-emit-module-path', '%s.swiftmodule' % made]

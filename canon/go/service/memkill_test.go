@@ -124,8 +124,8 @@ func TestTheMemoryKillGateOverTheCatalog(t *testing.T) {
 			t.Errorf("%s must run on a killed device", name)
 		}
 	}
-	want := []string{"device accessibility", "device appearance", "device bluetooth", "device camera", "device clipboard", "device conditions", "device face-id", "device foreground", "device home", "device keyboard", "device location",
-		"device lock", "device media", "device memory", "device motion", "device open-url", "device posture", "device privacy", "device profile", "device push", "device rotate", "device shake", "device unlock", "expect", "frame",
+	want := []string{"device accessibility", "device appearance", "device at", "device background-task", "device bluetooth", "device camera", "device clipboard", "device conditions", "device face-id", "device foreground", "device haptics", "device home", "device keyboard", "device location",
+		"device lock", "device media", "device memory", "device motion", "device open-url", "device posture", "device privacy", "device profile", "device push", "device rotate", "device shake", "device unlock", "device web", "expect", "frame",
 		"gesture", "key", "live", "look", "record", "scene",
 		"swipe", "tap", "type", "wait"}
 	if !slices.Equal(applies, want) {
