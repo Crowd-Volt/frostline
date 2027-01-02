@@ -202,6 +202,16 @@ class OffTheStepsPath(unittest.TestCase):
         self.assertEqual((row["cmd"], row["status"]), ("takeScreenshot", "failed"))
         self.assertIn("home.png not written", row["error"])
 
+    def test_a_shot_that_cannot_be_written_is_told_after_another_one_too(self) -> None:
+        def steps(runner: F._FlowRun, out: Path) -> None:
+            for path in (out / "gone" / "home.png", out / "next.png"):
+                F.shot_later(runner.state, path, self.raw(), self.W, self.H, 1)
+
+        report, out = self.flow(steps)
+        self.assertEqual(png_size(out / "next.png"), (self.W, self.H))
+        self.assertFalse(report["ok"])
+        self.assertIn("home.png not written", report["steps"][-1]["error"])
+
     def test_one_shot_at_a_time_and_each_is_on_disk(self) -> None:
         busy, most = [0], [0]
         real = F.png_bytes

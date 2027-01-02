@@ -14893,7 +14893,7 @@ def shot_later(state: dict, path: Path, raw: bytes, w: int, h: int, o: int) -> N
         try:
             path.write_bytes(png_bytes(*(u := rotate_upright(raw, w, h, o))[:1], w=u[1], h=u[2]))
         except Exception as e:  # noqa: BLE001 - said by the report: a shot that is not on disk fails the flow
-            state['_shot_error'] = f'{path.name} not written: {e}'
+            state.setdefault('_shot_error', f'{path.name} not written: {e}')
     (t := threading.Thread(target=write, name='flow-shot')).start()
     state['_shot'] = t
 
@@ -14902,7 +14902,7 @@ def shot_join(state: dict, rows: list | None) -> dict | None:
     """wait for the shot shot_later is making; a shot that could not be written is a failed row of ROWS (the flow fails)"""
     if t := state.pop('_shot', None):
         t.join()
-    if (err := state.pop('_shot_error', None)) and rows is not None:
+    if rows is not None and (err := state.pop('_shot_error', None)):   # without ROWS nobody can tell it yet
         rows.append(row := {'n': 'shot', 'cmd': 'takeScreenshot', 'status': 'failed', 'error': 'the screenshot ' + err})
         return row
     return None
