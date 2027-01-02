@@ -12635,8 +12635,7 @@ def flow_matches(nodes, sel):
                 continue
         if 'id' in sel and not _name_matches(str(sel['id']), nd.get('id')):
             continue
-        # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's UIAccessibilityTraitNotEnabled). View-walk
-        # nodes carry no state, so `enabled: false` cannot be proven and stays unchecked (a settings screen asserts a disabled Continue).
+        # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled". What `enabled: false` leaves, _enabled_hits says: a label has its button's state
         if sel.get('enabled') is True and nd.get('disabled'):
             continue
         if any(not nd.get('f') or not any(a.get('f') and MAE.related(nd, a, rel) for a in candidates)
@@ -13014,7 +13013,11 @@ def _enabled_hits(s, hits, sel, nodes=()):
     """lab 4 t85: Maestro's `enabled: true` waits for an enabled match; drop hits known to be disabled.
     lab 4 t88: a label that is its own element inside a button (a script-driven button's text, which iOS folds into the
     button) is as enabled as that button. Without this the wait passed on the label while the button was still disabled
-    (a checkout screen's "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits)."""
+    (a checkout screen's "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits).
+    `enabled: false` wants the opposite: a match that is disabled itself or stands in a disabled button. Both walks of the tree mark what is disabled,
+    so one without the mark is enabled."""
+    if sel.get('enabled') is False:
+        return [h for h in hits if _node_disabled(s, h) or not h.get('button') and (b := _container_button(h, nodes)) is not None and _node_disabled(s, b)]
     if sel.get('enabled') is not True:
         return hits
     out = []
@@ -13103,7 +13106,8 @@ def flow_pass(s: dict[str, Any], sel: dict[str, Any]) -> tuple[list[dict[str, An
     tw, end = TreeWait(s, 0.3, search='index' not in sel), time.time() + FLOW_REST_S
     tree, first = tw.read(), True
     while True:
-        hits = flow_matches(tree.get('nodes', []), sel)
+        nodes = tree.get('nodes', [])
+        hits = _enabled_hits(s, flow_matches(nodes, sel), sel, nodes)
         if hits or not tw.goes_on() or not first and not is_rest(tree) or time.time() >= end:
             return hits, H.unread(dict(tree, ax_rest=0))
         time.sleep(tw.run_s)
@@ -14669,7 +14673,8 @@ def _flow_when(s, when, env, scope, state=None):
             tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
             while True:
                 tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
-                hits, _ = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
+                hits, nodes = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
+                hits = _enabled_hits(s, hits, sel, nodes)
                 unread = '' if hits else H.unread(dict(tree, ax_rest=0))
                 if hits and want or not hits and not want and (not unread or when.get('allowUnread') is True):
                     break
