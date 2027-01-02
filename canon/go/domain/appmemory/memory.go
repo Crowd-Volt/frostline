@@ -81,7 +81,36 @@ func array(data []byte, places ...any) error {
 
 func (p *property) UnmarshalJSON(b []byte) error { return array(b, &p.name, &p.at) }
 func (c *class) UnmarshalJSON(b []byte) error {
-	return array(b, &c.name, &c.library, &c.own, &c.properties)
+	err := array(b, &c.name, &c.library, &c.own, &c.properties)
+	c.name, c.library, c.properties = short(c.name), short(c.library), c.properties[:min(len(c.properties), propertyMost)]
+	return err
+}
+
+// What the observer sends at most of the lost blocks and of their pointers (runtime/linux-ui-observer/app_memory.m: LOST, EDGES), and more
+// than there is of the rest. The answer comes from the app's process, and an app can write another: it is read in seconds all the same.
+const (
+	lostMost     = 12000
+	holdsMost    = 60000
+	classesMost  = 1 << 16
+	propertyMost = 2000
+	stepsMost    = 64
+	nameMost     = 1000
+)
+
+// short is a type's name cut to what a reader can use of it: one name stands at thousands of blocks.
+func short(name string) string {
+	if len(name) <= nameMost {
+		return name
+	}
+	return strings.ToValidUTF8(name[:nameMost], "") + "…"
+}
+
+func (s *seen) sane() bool {
+	if s.Classes == nil || len(s.Classes) > classesMost || len(s.Lost) > lostMost || len(s.Holds) > holdsMost || s.Made != nil && len(s.Made.Lost) > lostMost {
+		return false
+	}
+	n := int64(len(s.Lost))
+	return !slices.ContainsFunc(s.Holds, func(h hold) bool { return min(h.from, h.to) < 0 || max(h.from, h.to) >= n })
 }
 func (h *held) UnmarshalJSON(b []byte) error { return array(b, &h.class, &h.count, &h.bytes) }
 func (l *lost) UnmarshalJSON(b []byte) error {
@@ -165,18 +194,18 @@ var lazy = lazyre.New(`^\$__lazy_storage_\$_`)
 
 type judge struct {
 	*seen
+	names     map[int64]string
 	out, into [][]hold // among the lost
 	group     []int    // the first of the blocks that hang together
 }
 
 // Read judges an answer of the observer.
 func Read(raw []byte) (*Report, error) {
-	j := &judge{seen: &seen{}}
+	j := &judge{seen: &seen{}, names: map[int64]string{}}
 	if err := json.Unmarshal(raw, j.seen); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNoLook, err)
 	}
-	n := int64(len(j.Lost))
-	if j.Classes == nil || slices.ContainsFunc(j.Holds, func(h hold) bool { return min(h.from, h.to) < 0 || max(h.from, h.to) >= n }) {
+	if !j.sane() {
 		return nil, ErrNoLook
 	}
 	r := &Report{Bytes: j.Bytes, Blocks: j.Blocks, StoodMS: int64(j.StoodMS), Lost: []Lost{}, Own: []Kind{}, Largest: []Kind{}, Like: j.Like}
@@ -228,10 +257,15 @@ func (j *judge) own(n int64) bool {
 }
 
 func (j *judge) name(n int64) string {
-	if c := j.class(n); c != nil {
-		return cpuprofile.Types(c.name, j.Program)
+	if name, known := j.names[n]; known {
+		return name
 	}
-	return "memory without a type"
+	name := "memory without a type"
+	if c := j.class(n); c != nil {
+		name = cpuprofile.Types(c.name, j.Program)
+	}
+	j.names[n] = name // one type's name stands at thousands of blocks
+	return name
 }
 
 // what names a lost block.
@@ -481,7 +515,7 @@ func (j *judge) calls(ways map[int]int) []string {
 			best = w
 		}
 	}
-	out, all := []string{}, []string{}
+	var out, all []string
 	for _, f := range j.Made.Ways[strconv.Itoa(best)] {
 		name := cpuprofile.Short(f, j.Program)
 		if slices.Contains(all, name) || strings.HasPrefix(name, "glue ") {
@@ -495,11 +529,25 @@ func (j *judge) calls(ways map[int]int) []string {
 	if len(out) == 0 {
 		out = all
 	}
-	return out[:min(len(out), 4)]
+	if len(out) > 4 {
+		out = out[:4]
+	}
+	return out
 }
 
 // stayed are the app's types of which each round left more than the one before.
 func (j *judge) stayed(r *Report) {
+	ways := map[int64]map[int]int{} // of a type's objects: how many each way made
+	if j.Made != nil {
+		for _, m := range j.Made.Own {
+			of := ways[int64(m[0])]
+			if of == nil {
+				of = map[int]int{}
+				ways[int64(m[0])] = of
+			}
+			of[m[1]] += m[2]
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(j.Rounds)) {
 		counts := j.Rounds[key]
 		r.Rounds = max(r.Rounds, len(counts)-1)
@@ -509,13 +557,7 @@ func (j *judge) stayed(r *Report) {
 		n, _ := strconv.ParseInt(key, 10, 64)
 		one := Stayed{Type: j.name(n), Counts: counts}
 		if j.Made != nil {
-			ways := map[int]int{}
-			for _, m := range j.Made.Own {
-				if int64(m[0]) == n {
-					ways[m[1]] += m[2]
-				}
-			}
-			one.Made = j.calls(ways)
+			one.Made = j.calls(ways[n])
 		}
 		r.Stayed = append(r.Stayed, one)
 	}
@@ -532,7 +574,7 @@ func (j *judge) holders(r *Report) {
 		n, _ := strconv.ParseInt(key, 10, 64)
 		for _, w := range j.Who[key] {
 			one := &Holder{Type: j.name(n), By: []string{}, Begins: begins(&w), Count: 1}
-			for _, s := range w.steps {
+			for _, s := range w.steps[:min(len(w.steps), stepsMost)] {
 				name := j.name(s.class)
 				if p := j.place(s.class, s.at); p != "" {
 					name += "." + p

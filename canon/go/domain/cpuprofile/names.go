@@ -127,6 +127,7 @@ func labels(rest string) string {
 
 // Types is a demangled type's name without the names of module and of the system's largest modules.
 func Types(name, module string) string {
+	name = Clip(name)
 	for _, m := range []string{module, "Swift", "SwiftUI", "Foundation", "Combine", "__C"} {
 		if m != "" {
 			name = dropModule(name, m)

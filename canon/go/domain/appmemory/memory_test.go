@@ -2,8 +2,11 @@ package appmemory
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +75,55 @@ func TestWhatIsNoLookIsRefused(t *testing.T) {
 	}
 	if r, err := Read([]byte(`{"classes":{}}`)); err != nil || len(r.Lost) != 0 || len(r.Notes) != 1 {
 		t.Errorf("an app with nothing: %+v, %v", r, err)
+	}
+}
+
+// The answer comes from the app's process, which can write what it likes up to the 4 MB that are read of it. Without the limits some of these go
+// on for minutes.
+func TestAnAnswerThatNoObserverWroteCostsLittle(t *testing.T) {
+	list := func(n int, one func(i int) string) string {
+		all := make([]string, n)
+		for i := range all {
+			all[i] = one(i)
+		}
+		return "[" + strings.Join(all, ",") + "]"
+	}
+	same := func(text string) func(int) string { return func(int) string { return text } }
+	answer := func(name, properties, lost, holds, more string) string {
+		return `{"program":"Demo","weak":true,"classes":{"1":["` + name + `","Demo",true,` + properties + `]},"lost":` + lost + `,"holds":` + holds + more + `}`
+	}
+	block, none := same(`[9,1,0,"",true]`), same("")
+	ring := func(n int) func(int) string {
+		return func(i int) string { return fmt.Sprintf("[%d,%d,0,0]", i%n, (i+1+i/n)%n) }
+	}
+	for name, tc := range map[string]struct {
+		raw string
+		bad bool
+	}{
+		"a name of 1 MB at every block":       {raw: answer("Demo."+strings.Repeat("a", 1<<20), "[]", list(lostMost, block), list(holdsMost, ring(lostMost)), "")},
+		"one place of 60,000 in each pointer": {raw: answer("Demo.A", list(60000, same(`["a",0]`)), list(lostMost, block), list(holdsMost, ring(lostMost)), "")},
+		"every type in every round": {raw: answer("Demo.A", "[]", "[]", "[]", `,"made":{"ways":{"1":["Demo.a"]},"own":`+list(60000, same("[1,1,1]"))+`},"rounds":{`+
+			strings.TrimPrefix(strings.TrimSuffix(list(60000, func(i int) string { return fmt.Sprintf(`"%d":[0,1,2]`, i) }), "]"), "[")+`}`)},
+		"a way without end":              {raw: answer("Demo."+strings.Repeat("a", 500), "[]", "[]", "[]", `,"who":{"1":[[`+list(200000, same("[1,0,9]"))+`,["global","g",0,"Demo"]]]}`)},
+		"more lost than are told":        {raw: answer("Demo.A", "[]", list(lostMost+1, block), "[]", ""), bad: true},
+		"more pointers than are told":    {raw: answer("Demo.A", "[]", list(2, block), list(holdsMost+1, same("[0,1,0,0]")), ""), bad: true},
+		"a pointer to a block not there": {raw: answer("Demo.A", "[]", list(2, block), "[[0,2,0,0]]", ""), bad: true},
+		"a round without a count":        {raw: answer("Demo.A", "[]", list(0, none), "[]", `,"rounds":{"1":[]}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(tc.raw) > 4<<20 {
+				t.Fatalf("%d bytes are more than are read", len(tc.raw))
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := Read([]byte(tc.raw))
+			runtime.ReadMemStats(&after)
+			if tc.bad != errors.Is(err, ErrNoLook) || !tc.bad && err != nil {
+				t.Fatalf("error %v", err)
+			}
+			if room := after.TotalAlloc - before.TotalAlloc; room > 500<<20 {
+				t.Errorf("it took %d MB in all", room>>20)
+			}
+		})
 	}
 }
