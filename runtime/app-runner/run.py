@@ -6723,7 +6723,7 @@ class FrameStep(threading.Thread):
     def _sharp(self, seq, w, h):
         """the sharp picture of the step that was just made, asked for as SEQ: _sharp_read's answer, after up to SHARP_TRIES requests,
         and the frame it shows when that is a later one than the step's. An app's thread that runs on host time can finish work of the
-        held moment after the step's render (React Native's does on a busy machine): that work belongs to this moment, so the moment is
+        held moment after the step's render (seen on a busy machine): that work belongs to this moment, so the moment is
         rendered until the screen stands, up to SHARP_LATE times"""
         tries, late, later = self.SHARP_TRIES, self.SHARP_LATE, None
         while True:
