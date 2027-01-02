@@ -12455,7 +12455,8 @@ def _flow_load(path, app_id=None, selected=None):
     if bad:
         raise FlowSpecError('flow config key(s) %s not supported by frostline test flow (supported: %s)'
                             % (', '.join(sorted(map(str, bad))), ', '.join(sorted(FLOW_HEADER_KEYS))))
-    cur = (s.get('app') or {}) if (s := read_session() or {}).get('state') not in ('ended', 'failed') else {}   # an ended session runs no app
+    s = read_session() or {}
+    cur = {} if s.get('state') in ('ended', 'failed') or _free_standby(s) else s.get('app') or {}   # an ended session and a phone kept ready run nobody's app
     f = fixture(cur)
     session_id = cur.get('bundle_id') or (cur.get('app') or {}).get('bundle_id') or (f.BUNDLE_ID if f else None)
     if selected is not None:
@@ -15387,7 +15388,7 @@ def flow_launch_options(session, variant, clock):
 
 
 def flow_selection(a):
-    """Resolve only explicit inputs; bundle IDs in YAML are assertions, not a registry."""
+    """Resolve only explicit inputs. What a flow's own appId names is looked up after them (flow_app_by_id)."""
     cur = read_session() or {}
     live = bool(cur and cur.get('state') not in ('ended', 'failed') and not _free_standby(cur) and supervisor_alive(cur))
     app = getattr(a, 'app', None)
@@ -15413,6 +15414,33 @@ def flow_selection(a):
                        next=_FLOW_AFTER_DOWN)
         flow_launch_options(cur, getattr(a, 'variant', None), getattr(a, 'status_bar_time', None))
     return selected
+
+
+def flow_app_by_id(header: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """the added app that a flow names by its appId, for one that starts a phone and was given no --app, as Maestro finds an app. Only the caller's
+    own apps count, and only when exactly one of them has that id."""
+    def starts(items: list[dict[str, Any]]) -> bool:
+        return any(st['cmd'] == 'launchApp' or starts(st.get('sub') or []) for st in items)
+
+    bundle = header.get('appId')
+    cur = read_session() or {}
+    if cur and cur.get('state') not in ('ended', 'failed') and not _free_standby(cur) and supervisor_alive(cur):
+        return None
+    if IN_RUN or not bundle or not starts([*(header.get('onFlowStart') or []), *steps]):
+        return None
+    mine = os.environ.get('FROSTLINE_FLOW_ACCOUNT')   # the core says whose call this is
+    # no owner is the caller's own: each account has a core and a registry of its own (on a team box too), whose `app add` records no adder;
+    # an older kit's registry can name somebody else, and those do not count
+    own = [app for app in H.list_apps(CFG) if app.get('owner') in (None, mine)]
+    hits = [app for app in own if app.get('bundle_id') == bundle]
+    if len(hits) == 1:
+        return {'app': hits[0]['path'], 'bundle_id': bundle, 'by_id': hits[0]['name']}
+    names = ', '.join(sorted(str(app['name']) for app in (hits or own))[:12])
+    more = f' and {len(hits or own) - 12} more' if len(hits or own) > 12 else ''
+    raise Fail('usage', f'YAML cold launch requires --app NAME or PATH: {len(hits)} of your added apps have the appId {bundle} ({names}{more})' if hits else
+               f'YAML cold launch requires --app NAME or PATH: none of your added apps has the appId {bundle}' + (f' (you have {names}{more})' if own else ''),
+               candidates=sorted(str(app['name']) for app in hits),
+               next=ERR.Step('app', 'list', hint="run the flow again with --app and one of these names (over MCP: the flow tool's app argument)"))
 
 
 def inline_flow_parse(raw):
@@ -15442,6 +15470,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     try:
         if inline is None:
             header, steps = flow_load(a.file, getattr(a, 'app_id', None), selected)
+            if selected is None and not a.dry_run and (selected := flow_app_by_id(header, steps)):
+                header, steps = flow_load(a.file, getattr(a, 'app_id', None), selected)   # again, as with --app
         else:
             header, steps = inline_flow_parse(inline)
     except (FlowHeaderMissing, FlowInvalid) as e:   # typed, with the exact fix (inbox/root/DESIGN-agent-checks.md)
@@ -15580,6 +15610,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
               'passed': sum(r.get('status') == 'passed' for r in rows), 'warned': sum(r.get('status') == 'warned' for r in rows),
               'failed': 1 if failed else 0, 'skipped': sum(r.get('status') == 'skipped' for r in rows),
               'retried': sum(r.get('status') == 'retried' for r in rows), 'output': str(out_dir), 'steps': rows, **failure}
+    if selected and selected.get('by_id'):
+        report['app'] = {'name': selected['by_id'], 'by': "the flow's appId"}
     if died:
         report['server_died'] = FRU.server_death_line(died)
     left = flow_left_up()   # DOGFOOD-2 N6: the device a flow started stays up; say so

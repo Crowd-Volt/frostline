@@ -100,6 +100,22 @@ func Read(text string) (*Plan, error) {
 	return p, nil
 }
 
+// AppID is the app that the header of text, a flow file of any shape, names ("" for none, or one that is only known when it runs).
+func AppID(text string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		if line == "---" {
+			break
+		}
+		if value, ok := strings.CutPrefix(line, "appId:"); ok {
+			if id := scalar(value); !strings.Contains(id, "$") {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Step) inline(value string) {
 	switch s.Cmd {
 	case "takeScreenshot":

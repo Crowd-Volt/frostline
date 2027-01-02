@@ -262,6 +262,34 @@ func TestAFlowWithAnAddedAppStampsItBeforeTheEngineRuns(t *testing.T) {
 	}
 }
 
+// Without --app the engine may start the one app that has the flow's appId: that app is stamped too, and the engine is told whose apps
+// it may look at, whatever the caller's environment says.
+func TestAFlowWithoutAnAppStampsTheOneItsAppIDNames(t *testing.T) {
+	stamps := &seen{}
+	filed := lifecycle.App{Shared: true, Clock: &lifecycle.AppClock{Filed: unusedNow()}}
+	mine, other := filed, filed
+	mineID, otherID := "com.example.mine", "com.example.other"
+	mine.Name, mine.BundleID, other.Name, other.BundleID = "Demo", &mineID, "Other", &otherID
+	runs := &fakeFlows{ran: ports.FlowRan{Code: 0, Started: true}}
+	input := tempFile(t, string(tarOfFlow(t, "appId: com.example.mine\n---\n- launchApp\n")))
+	test := &Test{Flow: &Flow{Runs: runs, Kept: &memRuns{}, Budget: Budget{
+		Reserve: func(context.Context, string, uint32, int64, int) (uint64, error) { return 1, nil },
+		Release: func(uint64) {}}}, Store: &fakeStore{existing: map[string]lifecycle.InstalledApp{"Demo": {}, "Other": {}}},
+		Reads: Reads{AppSeen: stamps, Now: unusedNow, Apps: func() ([]lifecycle.App, error) { return []lifecycle.App{mine, other}, nil }}}
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001}}, Env: map[string]string{flowAccount: "eve"},
+		Args: flowArgs(t, `{"file":"/home/mia/f/states.yaml","flow_root":"/home/mia/f"}`), InputFile: input, InputKind: wire.FDInDir,
+		Stdout: io.Discard, Stderr: io.Discard, Output: wire.OutputJSON}
+	if _, err := test.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(stamps.launched)); !slices.Equal(got, []string{"Demo"}) || runs.got.Env[flowAccount] != "mia" {
+		t.Fatalf("stamped %v, for %q", got, runs.got.Env[flowAccount])
+	}
+	if c.Env[flowAccount] != "eve" {
+		t.Fatal("the call's own environment was changed")
+	}
+}
+
 // A flow's failure names what failed, never the call's private run folder (its full detail is the core's log's), and the box's own
 // refusal is answered in its words with the administrator's step.
 func TestFlowAnswersNameNoPrivateFolder(t *testing.T) {

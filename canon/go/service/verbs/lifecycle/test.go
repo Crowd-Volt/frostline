@@ -84,7 +84,9 @@ func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 			if args.App != nil && c.InputApp == nil { // an added app the flow launches: kept as an up keeps it, before the engine runs
 				h.stampLaunch(ctx, h.Store, "", *args.App, "")
 			}
-			return h.Flow.Handle(ctx, c)
+			flow := *h.Flow
+			flow.launches = func(ctx context.Context, bundle string) { h.stampLaunch(ctx, h.Store, "", bundle, "") }
+			return flow.Handle(ctx, c)
 		}
 	}
 	return service.Reply{}, failure(wire.CodeUsage, "test takes xctest PROJECT or flow FILE")

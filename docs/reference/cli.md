@@ -1739,7 +1739,8 @@ Flags
                           leaves the screen unchanged fails the flow at that step (no effect)
                           instead of passing; optional steps are exempt
   --app APP               added app name or authorized .app path; a YAML flow needs it unless that
-                          app is already running (appId asserts identity)
+                          app is already running or exactly one of your added apps has the appId
+                          of the flow
   --live                  .json: run on the app that is up now (no up, no down)
   --status-bar-time H:MM  show the time as typed, for example 9:41 or 09:41. App clocks, signal,
                           battery and the date in an iPad's bar are independent.

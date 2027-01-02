@@ -479,6 +479,8 @@ frostline test flow login.yaml
 frostline test flow flows/ --app MyApp --devices 4 --output results
 ```
 
+A flow starts the app that its `appId` names when exactly one of your added apps has that id, and the answer says which. `--app` names another.
+
 Frostline runs a subset of Maestro:
 
 | | |
