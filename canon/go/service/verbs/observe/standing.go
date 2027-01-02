@@ -1,17 +1,20 @@
 package observeverbs
 
 import (
+	"errors"
+
 	"frostline/api/wire"
-	"frostline/domain/nextstep"
-	"frostline/domain/observe"
+	"frostline/ports"
 	"frostline/service"
 )
 
-// StandingNative refuses a native-scale picture of a device whose clock is held: DisplayHost renders one at a frame step
-// only. The frame on screen is read at the screen's own size.
-func StandingNative(device wire.DeviceID) service.Reply {
-	f := service.Fail(service.ClassUsage, "the device clock is held: the screen can be read at its own size, but a native-scale "+
-		"picture is rendered at a frame step only (nothing was taken)")
-	f.Step = observe.SeeScreen().Hint("the held frame, at its own size; or let the clock go on first").Or(nextstep.Frostline("frame", "resume"))
-	return f.For(device).Outcome()
+// HeldPictureFailed is the answer when a device whose clock is held could not render its screen once more for a native-scale
+// picture: the clock's own words (an older kit's phone, a take that holds the clock for itself, a freeze that ended). False when err
+// is another fault.
+func HeldPictureFailed(device wire.DeviceID, err error) (service.Reply, bool) {
+	var fault *ports.ClockFault
+	if !errors.As(err, &fault) {
+		return service.Reply{}, false
+	}
+	return failed(fault).For(device).Outcome(), true
 }

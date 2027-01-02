@@ -1662,6 +1662,24 @@ def claimed_argument_lines(args, record):
     return ['argv\t%d\t%s' % (LAUNCH_ARGUMENTS_AT + i, x) for i, x in enumerate(words)]
 
 
+def relaunch_argument_lines(S, lines):
+    """the request lines for the arguments that the relaunch gives this one start of the app, after those the phone started with: the
+    device host begins each generation from its own argv, so the next one is without them"""
+    given = S.get('start_arguments')
+    if not given:
+        return []
+    own = [int(line.split('\t', 2)[1]) for line in lines if line.startswith('argv\t')]
+    at = max([LAUNCH_ARGUMENTS_AT + S['record']['launch'].get('app_arguments', 0), *(i + 1 for i in own)])
+    if at + len(given) > LAUNCH_ARGUMENTS_AT + LAUNCH_ARGUMENTS_MAX:
+        raise RuntimeError('the relaunch names %d launch arguments, %d fit' % (len(given), LAUNCH_ARGUMENTS_AT + LAUNCH_ARGUMENTS_MAX - at))
+    return ['argv\t%d\t%s' % (at + i, x) for i, x in enumerate(given)]
+
+
+def relaunch_argv(S, argv):
+    """ARGV of a generation that this runner starts itself (a phone without a device host), with the same arguments behind its own"""
+    return [*argv, *(line.split('\t', 2)[2] for line in relaunch_argument_lines(S, []))]
+
+
 def claimed_secret_lines(args, launch_secrets):
     """the request line that names the --secret-env file to every generation of a claimed phone: the device host has only what the phone
     started with, and that was no file (a process of the waiting phone could have put one there)"""
@@ -4251,6 +4269,9 @@ DEVICE_CACHES = {'GeoServices': Path('Library/Caches/GeoServices'), 'geod': Path
                  'trustd': Path('private/var/protected/trustd')}
 # What of them the phone's daemons use on disk, where the app's store keeps it, not from a copy in the phone's memory (hold_caches): the
 # folder below APP_GEO_CACHE, the folder in the home, and the supervisor's name for it (tools/frostline_mount.py HELD_CACHES).
+# What a start with cleared app data keeps when its caller set the app's permissions for it (`launchApp` with clearState and permissions): where the
+# display host's TCC service, its notification settings and locationd hold their answers. Services and app end with the generation, so they move.
+PERMISSION_ANSWERS = {'privacy': Path('Library/TCC'), 'notifications': Path('Library/BulletinBoard'), 'location': Path('Library/Caches/locationd')}
 HELD_CACHES = {'trustd': (Path('trustd'), DEVICE_CACHES['trustd'], 'trustd'),
                'GeoServices': (Path('GeoServices/Resources'), DEVICE_CACHES['GeoServices'] / 'Resources', 'maps')}
 SET_ASIDE = '.cache-aside-'   # STORE/SET_ASIDE<random>: a kept cache that was not sound and too much to empty before a start (empty_set_aside)
@@ -4483,10 +4504,11 @@ def device_cache_merge(src_fd, dst_fd, state, styles_since=0):
     return n
 
 
-def carry_device_data(prefix, archived, home='Users/runner'):
-    """cv-flake-01: move DEVICE_CACHES from the archived home into the new one (trustd keeps them open; pruned under it: TLS -9807).
+def carry_device_data(prefix, archived, home='Users/runner', kept=None):
+    """cv-flake-01: move DEVICE_CACHES (or the folders KEPT names) from the archived home into the new one (trustd keeps them open; pruned under it: TLS -9807).
     The prefix is guest-writable: only the noted archive, components opened without following a link, only a real directory moves."""
-    out, fds = dict.fromkeys(DEVICE_CACHES, 'none'), []
+    kept = DEVICE_CACHES if kept is None else kept
+    out, fds = dict.fromkeys(kept, 'none'), []
     def walk(fd, parts, create=False):
         for part in parts:
             if create:
@@ -4502,7 +4524,7 @@ def carry_device_data(prefix, archived, home='Users/runner'):
             return out
         fds.extend(got[::2])
         new_home = walk(fds[0], home.split('/'))
-        for key, rel in DEVICE_CACHES.items():
+        for key, rel in kept.items():
             try:
                 src = walk(got[2], rel.parts[:-1])
                 if stat.S_ISDIR(os.stat(rel.name, dir_fd=src, follow_symlinks=False).st_mode):
@@ -5319,11 +5341,13 @@ class TimePage:
         if not enabled or not guard.is_file():
             raise SystemExit('a live or pinned time page requires the Landlock guest launcher')
 
-    def __init__(self, path, n, h_mono, h_real, slice_ns=100000000, *, core_supports_live_time=None):
+    def __init__(self, path, n, h_mono, h_real, slice_ns=100000000, *, a_real=None, core_supports_live_time=None):
+        """a_real: the device's wall clock at h_real, when it is not the host's (--start-date). Both slots get it: the boot slot is
+        what the device reads its boot time from, and libc's CLOCK_MONOTONIC is the wall clock less that."""
         self.core_supports_live_time = core_supports_live_time
         self.path, self.n, self.slice = Path(path), int(n), int(slice_ns)
         self.hm = self.am = int(h_mono)
-        self.hr = self.ar = int(h_real)
+        self.hr, self.ar = int(h_real), int(h_real if a_real is None else a_real)
         self.seq = 0
         # the slice the page asks for; when the step slice last replaced the rest slice; when the clock was last touched
         self.page_slice = self.REST_NS if self.n == 1 else self.slice
@@ -6616,12 +6640,12 @@ class FrameStep(threading.Thread):
         return dict(rec, count=live[0], composed=live[1])
 
     @staticmethod
-    def png(path, w, h, rgba):
+    def png(path, w, h, rgba, bgra=False):
         """display.rgba is RGBA (frostline look --out reads it so); written as RGB like frostline_record.png, so a pixel
         with alpha 0 keeps its colour. Lab 3 v186: this was a BGRA swap, which exported every take frame with R and B exchanged.
-        Returns the bytes written."""
+        A sharp picture comes as BGRA (bgra). Returns the bytes written."""
         rgb = bytearray(w * h * 3)
-        rgb[0::3], rgb[1::3], rgb[2::3] = rgba[0::4], rgba[1::4], rgba[2::4]
+        rgb[0::3], rgb[1::3], rgb[2::3] = rgba[2 if bgra else 0::4], rgba[1::4], rgba[0 if bgra else 2::4]
         row = w * 3
         raw = b''.join(b'\x00' + bytes(rgb[y * row:(y + 1) * row]) for y in range(h))
         import zlib
@@ -6635,20 +6659,138 @@ class FrameStep(threading.Thread):
 
     SAVE_TAKE_MAX, SAVE_DEVICE_MAX = 1 << 30, 4 << 30   # review of #1284 (finding 1): PNG bytes a take, and a device's takes, may write
 
-    def _save(self, k, out_dir, w, h, px, out):
+    def _save(self, k, out_dir, w, h, px, out, bgra=False):
         """frame k's PNG, only for a frame verified whole and within both byte budgets; True when written"""
         if self.saved_take >= self.SAVE_TAKE_MAX or self.page.saved_bytes >= self.SAVE_DEVICE_MAX:
             out['save_budget_exceeded'] = True
             return False
-        n = self.png(out_dir / ('f%05d.png' % k), w, h, px)
+        n = self.png(out_dir / ('f%05d.png' % k), w, h, px, bgra)
         self.saved_take += n
         self.page.saved_bytes += n
         return True
+
+    # -- a sharp picture of the held moment (`frame step --scale`, and `look --scale native` of a held screen) --
+    # DisplayHost renders the layer tree once more, larger, when a render finds NATIVE_REQ ("<seq> <scale>", 0: the apps' own scale):
+    # genuine_ca_output.m renderNativeShot, right before the frame of that render. There it shows what the render BEFORE it showed: the
+    # app's commits of a step come in with that step's own frame (MEASURED, a push in Settings: a picture asked for with the step was
+    # nearer to the last step's frame in 23 of 50 cases). So a step is made and checked as ever, then its picture is asked for, and the
+    # same held moment is rendered a second time. That counts only when the frame on screen is the same after it, pixel for pixel.
+    # DisplayHost learns of the file from a watch of its own, in host time: a request it had not heard of is made again.
+    NATIVE_REQ, SHARP_TRIES, SHARP_LATE, SHARP_HEARD_S, SHARP_ASKED_S = 'frostline-native-shot.req', 3, 8, 0.05, 2.0
+    scale, shown = 1, None   # of the command that runs (1: the presented frame itself); the sha of the frame on screen
+
+    def _sharp_ask(self, scale):
+        seq = int.from_bytes(os.urandom(6), 'little') | 1   # only an answer to this number counts
+        tmp = '.frostline-sharp-%d' % seq
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=self.frames_fd)
+        try:
+            os.write(fd, b'%d %d\n' % (seq, scale))
+        finally:
+            os.close(fd)
+        os.rename(tmp, self.NATIVE_REQ, src_dir_fd=self.frames_fd, dst_dir_fd=self.frames_fd)
+        return seq
+
+    def _sharp_read(self, seq, w, h):
+        """DisplayHost's answer to SEQ for a frame of W x H: ((scale, bytes), None) or (None, why). The files are the device's to
+        write: bounded reads, and only the size the frame has at the scale it names"""
+        try:
+            fd = self._open_leaf(self.frames_fd, 'frostline-native-shot-%d.json' % seq, os.O_RDONLY)
+            try:
+                said = json.loads(os.pread(fd, 4096, 0))
+            finally:
+                os.close(fd)
+            n = said.get('scale')
+            if said.get('ok') is not True:
+                return None, 'DisplayHost could not render it: %s' % re.sub(r'[^ -~]', '?', str(said.get('error')))[:80]
+            if isinstance(n, bool) or n not in (1, 2, 3) or (said.get('w'), said.get('h')) != (w * n, h * n):
+                return None, "its size is not the screen's"
+            fd = self._open_leaf(self.frames_fd, 'frostline-native-shot-%d.bgra' % seq, os.O_RDONLY)
+            try:
+                size = w * n * h * n * 4
+                px = os.pread(fd, size + 1, 0)
+            finally:
+                os.close(fd)
+            return ((n, px), None) if len(px) == size else (None, 'its pixels are not whole')
+        except FileNotFoundError:
+            return None, 'DisplayHost did not answer'
+        except (OSError, ValueError, AttributeError, RuntimeError) as error:
+            return None, 'its answer could not be read (%s)' % type(error).__name__
+
+    def _sharp_drop(self, seq):
+        """nothing of request SEQ stays in the device's folder"""
+        for name in ('frostline-native-shot-%d.json' % seq, 'frostline-native-shot-%d.bgra' % seq):
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=self.frames_fd)
+        with contextlib.suppress(OSError, RuntimeError):
+            fd = self._open_leaf(self.frames_fd, self.NATIVE_REQ, os.O_RDONLY)
+            try:
+                ours = os.pread(fd, 64, 0).startswith(b'%d ' % seq)
+            finally:
+                os.close(fd)
+            if ours:
+                os.unlink(self.NATIVE_REQ, dir_fd=self.frames_fd)
+
+    def _render_again(self):
+        """one more render of the held moment, no step: (whether the frame on screen is still the same, pixel for pixel; the frame). The
+        next step is compared with what this render left (its receipt and its frame)"""
+        outcome, _, rec = self._request(self.ack_timeout_s)
+        if outcome is None:
+            self._check()
+            raise RuntimeError('no frame-step ack within %ss at a second render (DisplayHost or the launch ended?)' % self.ack_timeout_s)
+        if outcome == 3:
+            raise RuntimeError('DisplayHost had no paced link at a second render (scene closed or relaunched)')
+        self.last_rec, self.sync_bounded_n = rec, rec['sync_bounded']
+        fr, _ = self._frame()
+        before, self.shown = self.shown, None if fr is None else hashlib.sha256(fr[4]).hexdigest()
+        return outcome in (1, 2) and self.shown is not None and self.shown == before, fr
+
+    def _sharp(self, seq, w, h):
+        """the sharp picture of the step that was just made, asked for as SEQ: _sharp_read's answer, after up to SHARP_TRIES requests,
+        and the frame it shows when that is a later one than the step's. An app's thread that runs on host time can finish work of the
+        held moment after the step's render (seen on a busy machine): that work belongs to this moment, so the moment is
+        rendered until the screen stands, up to SHARP_LATE times"""
+        tries, late, later = self.SHARP_TRIES, self.SHARP_LATE, None
+        while True:
+            stood, fr = self._render_again()
+            got, why = self._sharp_read(seq, w, h) if stood else (None, 'the screen did not stand still at the held moment')
+            self._sharp_drop(seq)
+            if stood:
+                tries -= 1
+            else:
+                late, later = late - 1, fr
+            if got is not None or not tries or not late or (later is not None and later[2:4] != (w, h)):
+                return got, why, later
+            seq = self._sharp_ask(self.scale)
+            if not stood:
+                self._quiet()
+            time.sleep(self.SHARP_HEARD_S)
+
+    def _render_asked(self):
+        """the command `render`: somebody else's request for a sharp picture (the control server's, look --scale native) is answered
+        from the held moment. It may come a little before the request's file does. None, or why it was not answered"""
+        def asked():
+            try:
+                return stat.S_ISREG(os.stat(self.NATIVE_REQ, dir_fd=self.frames_fd, follow_symlinks=False).st_mode)
+            except OSError:
+                return False
+        until = time.monotonic() + self.SHARP_ASKED_S
+        while not asked():
+            if time.monotonic() > until:
+                return 'nobody asked for a picture'
+            self._check()
+            time.sleep(0.002)
+        for _ in range(self.SHARP_TRIES):
+            time.sleep(self.SHARP_HEARD_S)
+            self._render_again()
+            if not asked():   # DisplayHost takes the request away as it renders
+                return None
+        return 'DisplayHost did not take the request'
 
     def _status(self, **kw):
         tmp = self.ctl_dir / ('.frostline-frame-step-%s.status.tmp' % self.rid)
         if getattr(self, 'interactive', False):   # frame-step lane: a client finds the freeze by this flag in every state
             kw.setdefault('interactive', True)
+            kw.setdefault('scales', [1, 2, 3])   # a client asks an older runner for no sharp picture
         tmp.write_text(json.dumps(dict(kw, id=self.rid, t=round(time.monotonic() - self.t0, 3))))
         os.replace(tmp, self.ctl_dir / ('frostline-frame-step-%s.status' % self.rid))
 
@@ -6758,11 +6900,15 @@ class FrameStep(threading.Thread):
             digest = hashlib.sha256(px).hexdigest()
             if count != rec['count']:
                 snap.append('the frame read is present %d but the receipt names present %d (stale or newer)' % (count, rec['count']))
-            elif not dp and self.prev is not None and digest != self.prev:
+            elif not dp and self.shown is not None and digest != self.shown:
                 snap.append('no new present, yet the pixels differ from the previous frame')
-            row.update(present=count, render_media=media, w=w, h=h, sha=digest[:16], same=digest == self.prev)
-            self.prev = digest
+            last = self.prev
+            row.update(present=count, render_media=media, w=w, h=h, sha=digest[:16], same=digest == last)
+            self.prev = self.shown = digest
             hashes.append(digest)
+        sharp = None
+        if self.scale != 1 and fr is not None and not snap and k in self.save:
+            sharp = self._sharp_ask(self.scale)   # DisplayHost hears of it during the quiet wait that follows
         if self.prev_bk is not None:   # finding 6: a step spans exactly one display vsync (a lower rate coalesces app ticks)
             base = self.vsync_ns or 0
             crossed = (bk - base) // self.vsync_period - (self.prev_bk - base) // self.vsync_period
@@ -6781,6 +6927,16 @@ class FrameStep(threading.Thread):
                 row['post_d_ms'] = round(p_d * 1e3, 2)
             busy = busy or p_busy
             row['busy'] = busy
+        if sharp is not None:
+            t_sharp = time.monotonic()
+            got, why, later = self._sharp(sharp, w, h)
+            if got and later:   # the row, like the picture, is of the frame that stands at this moment
+                digest = hashes[-1] = self.prev = self.shown
+                row.update(present=later[0], render_media=later[1], sha=digest[:16], same=digest == last, late=True)
+            row.update({'scale': got[0]} if got else {'unsaved': why}, sharp_ms=round((time.monotonic() - t_sharp) * 1e3, 2))
+            if self.post_quiet:   # the second render's work, too, finishes before the clock moves
+                busy = self._quiet()[2] or busy
+                row['busy'] = busy
         if busy:
             tick.append('the device was not quiet within the budget (work may have run late)')
         if self._ack()['gate_wait']:   # finding 6: input that became due at B_k after this step's gate goes out a step late
@@ -6801,7 +6957,12 @@ class FrameStep(threading.Thread):
                 key = re.sub(r'-?\d+', 'N', why)
                 out.setdefault('inexact_why', {})[key] = out.get('inexact_why', {}).get(key, 0) + 1
         if fr is not None and not snap and k in self.save:   # finding 1: only a verified frame becomes a PNG
-            row['saved'] = self._save(k, out_dir, w, h, px, out)
+            if sharp is None:
+                row['saved'] = self._save(k, out_dir, w, h, px, out)
+            elif got:   # never the small frame in its place
+                row['saved'] = self._save(k, out_dir, w * got[0], h * got[0], got[1], out, bgra=True)
+            if row.get('saved') is False:
+                row['unsaved'] = 'the pictures of this freeze or device are full'
         out['steps'] += 1
         out['composed_steps'] += outcome == 1
         out['unchanged_steps'] += outcome == 2   # nothing damaged: exactly the previous frame
@@ -6821,7 +6982,8 @@ class FrameStep(threading.Thread):
         return self.ctl_dir / ('frostline-frame-step-%s.cmd' % self.rid)
 
     def _take_cmd(self):
-        """the client's next command ({"op": "step", "n": N, "seq": S, "save": bool} or {"op": "resume", "seq": S}), taken by an
+        """the client's next command ({"op": "step", "n": N, "seq": S, "save": bool, "scale": 0..3}, {"op": "render", "seq": S} (a
+        sharp picture of the held moment, _render_asked) or {"op": "resume", "seq": S}), taken by an
         atomic rename (a command is answered once), or None. A command that cannot be read is answered with an error. Review of
         #1284 (finding 4): the client publishes it exclusively (a link that fails when one is there) while holding the slot lock,
         and the status names the command running (seq), so a second caller is told busy and no command is ever overwritten."""
@@ -6866,7 +7028,7 @@ class FrameStep(threading.Thread):
         gives the device its clock back."""
         fr, _ = self._frame()   # the frame on screen at the freeze: the first step's "changed" compares with it
         if fr is not None:
-            self.prev = hashlib.sha256(fr[4]).hexdigest()
+            self.prev = self.shown = hashlib.sha256(fr[4]).hexdigest()
         self.prev_bk = self.b0   # review of #1284 (finding 5): the first step's interval starts at the frozen instant
         out['interactive'] = True
         k, idle_from = 0, time.monotonic()
@@ -6885,10 +7047,18 @@ class FrameStep(threading.Thread):
                 out['resumed'] = True
                 self._cmd_reply(seq, {'ok': True, 'seq': seq, 'op': 'resume', 'index': k - 1})
                 return
-            n = cmd.get('n', 1)
+            if op == 'render':
+                why = self._render_asked()
+                self._cmd_reply(seq, {'ok': why is None, 'seq': seq, 'op': 'render', 'index': k - 1, **({'error': why} if why else {})})
+                idle_from = time.monotonic()
+                continue
+            n, scale = cmd.get('n', 1), cmd.get('scale', 1)
+            if isinstance(scale, bool) or scale not in (0, 1, 2, 3):
+                self._cmd_reply(seq, {'ok': False, 'seq': seq, 'error': 'scale is 1, 2, 3 or 0 (the apps\' own)'})
+                continue
             if '_error' in cmd or op != 'step' or isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= self.STEP_MAX:
                 self._cmd_reply(seq, {'ok': False, 'seq': seq, 'error': cmd.get('_error') or
-                                      'a command is {"op": "step", "n": 1..%d} or {"op": "resume"}' % self.STEP_MAX})
+                                      'a command is {"op": "step", "n": 1..%d}, {"op": "render"} or {"op": "resume"}' % self.STEP_MAX})
                 continue
             if k + n > self.count:
                 self._cmd_reply(seq, {'ok': False, 'seq': seq, 'error': 'this freeze has %d frames left of %d; resume and freeze again'
@@ -6896,7 +7066,7 @@ class FrameStep(threading.Thread):
                 continue
             save = cmd.get('save', True) is not False
             rows, t0 = [], time.monotonic()
-            self.cmd_seq = seq
+            self.cmd_seq, self.scale = seq, scale
             self._status(state='stepping', step=k - 1, seq=seq, n=n)   # finding 4: in flight, named, before the first frame
             for _ in range(n):
                 if save:
@@ -6913,6 +7083,10 @@ class FrameStep(threading.Thread):
                     f['sha'] = r['sha']
                 if r.get('saved'):
                     f['saved'] = True
+                    if scale != 1:
+                        f['scale'] = r['scale']
+                elif r.get('unsaved'):
+                    f['unsaved'] = r['unsaved']
                 if r.get('busy'):
                     f['busy'] = True
                 if r['outcome'] == 6:
@@ -6942,7 +7116,7 @@ class FrameStep(threading.Thread):
                'busy_steps': 0, 'warmup_steps': 0, 'warmup_busy_steps': 0, 'd_steps': 0, 'input_steps': 0}
         n_prev, log, started, hashes = self.page.n, None, False, []
         self.n_prev = n_prev
-        frames_fd = self.pres_fd = self.fb_fd = -1
+        frames_fd = self.frames_fd = self.pres_fd = self.fb_fd = -1
         P = self.page
         try:
             self.cpu_stat = self._cgroup_stat()
@@ -6954,7 +7128,7 @@ class FrameStep(threading.Thread):
                 self.own_tids = set()
             self.d_seen = set()
             # review of #1136 (P1 1): FRAMES itself never through a link, each file relative to it, regular, opened nonblocking
-            frames_fd = os.open(self.frames, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            frames_fd = self.frames_fd = os.open(self.frames, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             self.ack_fd = self._open_leaf(frames_fd, 'display.step', os.O_RDONLY)
             self.pres_fd = self._open_leaf(frames_fd, 'display.present', os.O_RDONLY)
             self.fb_fd = self._open_leaf(frames_fd, 'display.rgba', os.O_RDONLY)
@@ -7100,7 +7274,7 @@ class FrameStep(threading.Thread):
                 for fd in (self.ack_fd, self.pres_fd, self.fb_fd, frames_fd):
                     if fd >= 0:
                         os.close(fd)
-                self.ack_fd = self.pres_fd = self.fb_fd = -1
+                self.ack_fd = self.pres_fd = self.fb_fd = self.frames_fd = -1
                 if log is not None:
                     log.close()
                 self.cancel_file.unlink(missing_ok=True)
@@ -7851,6 +8025,8 @@ def launch_parser(config):
     ap.add_argument('--device-locale', help='lab 4 t92: the device region format (global AppleLocale, e.g. en_US); paired with --device-language.')
     ap.add_argument('--device-locale-force', action='store_true', help='lab 4 t92: write --device-language/--device-locale even when '
                     'the device already has a language (frostline up --language/--locale; Settings > Language & Region otherwise).')
+    ap.add_argument('--start-date', type=int, help='the second since 1970 at which the calendar of the device starts (frostline up --date): '
+                    'its CLOCK_REALTIME runs on from there, its CLOCK_MONOTONIC and Mach time are as ever. Needs the time page')
     ap.add_argument('--device-timezone', help='lab 5 r11: the device time zone (a name of the host zone database, e.g. '
                     'America/New_York): /etc/localtime and /usr/share/zoneinfo in the device, where an Apple simulator device '
                     'reads its Mac\'s zone. Absent: no zone files, the device is on UTC.')
@@ -8985,7 +9161,7 @@ def _generations(S):
                      'generation': generation, 'kept': srv is kept_server, 'app_pid': record['launch'].get('pid'),
                      'teardown': (control / 'teardown').exists(),   # lab 3 v163: the host-owned control folder
                      'log': os.path.join(sdir, 'server.log'),
-                     'log_tail': _tail_lines(run, os.path.join(sdir, 'server.log')),
+                     'log_tail': _tail_lines(run, os.path.join(sdir, 'server.log'), lines=64),   # a stack (D202) is up to 48 of them
                      'dserver_log_tail': _tail_lines(guest_root(prefix), os.path.join(prefix, 'private/var/log/dserver.log'))}
             if status < 0:
                 try:
@@ -9377,6 +9553,7 @@ def _generations(S):
                 if device is not None:   # lab 2 C55: the device host starts the generation; proc waits for its exit
                     gen_reg_key = device_reg_key(env, dev_app)
                     gen_lines = device_requests(prefix, env, generation, dev_app, dev_registered) + claimed_argument_lines(args, record)
+                    gen_lines += relaunch_argument_lines(S, gen_lines)
                     gen_lines += claimed_secret_lines(args, S.get('launch_secrets'))
                     if lsd_keep and generation == 1 and 'unset\tLINUX_DISPLAY_WAIT_READY' not in gen_lines:
                         gen_lines.append('env\tLINUX_DISPLAY_DAEMONS=' + lsd_keep[2])
@@ -9433,7 +9610,7 @@ def _generations(S):
                     if bootstrap is not None and args.uis_initialization:   # SEC-2571 N2: stage one's reap pipe, as the device host makes it
                         reap_r, reap_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
                         penv = dict(penv, LINUX_DISPLAY_STAGE_REAP_FD=str(reap_w))
-                    proc = subprocess.Popen(argv, stdout=out, stderr=err, cwd=run, start_new_session=True, env=penv,
+                    proc = subprocess.Popen(relaunch_argv(S, argv), stdout=out, stderr=err, cwd=run, start_new_session=True, env=penv,
                                             pass_fds=(reap_w,) if reap_w is not None else ())
                     if reap_w is not None:
                         os.close(reap_w)
@@ -9725,6 +9902,8 @@ def _generations(S):
               guest_write(groot, frames_dir / kept, guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / kept, 1 << 16))
       net_carry(groot, Path(prefix) / ('frames.g%d' % generation), frames_dir)
       body = relaunch.get('body') or {}
+      if relaunch['request'] != 'auto-retry':   # a start that is tried again is the same start
+          S['start_arguments'] = standby_claim_arguments(body)
       if body.get('forget_scene'):
           guest_write(groot, frames_dir / SCENE_FORGET, b'')
       if device is None and not survivors:
@@ -9781,9 +9960,10 @@ def _generations(S):
       if cleared:
           archive_dir(prefix, users, 'Users/runner.g%d' % generation)
           guest_mkdir(groot, users)
-          carried = carry_device_data(prefix, 'Users/runner.g%d' % generation)   # cv-flake-01: the device's data stays; the seed skips it
+          kept = {**DEVICE_CACHES, **(PERMISSION_ANSWERS if body.get('keep_permissions') is True else {})}
+          carried = carry_device_data(prefix, 'Users/runner.g%d' % generation, kept=kept)   # cv-flake-01: the device's data stays; the seed skips it
           for rel, data in users_seed:
-              if any(Path(rel).is_relative_to(DEVICE_CACHES[k]) for k, how in carried.items() if how == 'carried'):
+              if any(Path(rel).is_relative_to(kept[k]) for k, how in carried.items() if how == 'carried'):
                   continue
               if isinstance(data, str):   # lab 2 C116: a link
                   guest_symlink(groot, data, users / rel)
@@ -9792,7 +9972,7 @@ def _generations(S):
               else:
                   guest_write(groot, users / rel, data)
           record['launch']['generations'][-1]['device_data'] = carried
-          if geo_dir is not None and (missing := [key for key, how in carried.items() if how != 'carried']):   # as a launch seeds it
+          if geo_dir is not None and (missing := [key for key in DEVICE_CACHES if carried[key] != 'carried']):   # as a launch seeds it
               record['launch']['generations'][-1]['geo_cache'] = geo_caches(users, geo_dir, keys=missing, base=args.map_store)
       forget_voice_load(groot, users)
       if cleared or body.get('app_dir') or body.get('app'):   # an empty tmp folder, or another app with other questions
@@ -10854,6 +11034,8 @@ def main(config=DEFAULT_CONFIG):
                                         'sha256': sha(args.device_profile), 'env': profiles.env(device_profile),
                                         'unmeasured': device_profile.get('unmeasured', [])}   # inferred, not Mac-measured: provisional
         page_path = workspace.output_root() / 'protected' / 'time-pages' / (run.name + '.page')
+        if getattr(args, 'start_date', None) is not None:
+            args.time_scale_live = True   # another date is a first segment of the time page; the static epochs have one date for both sides
         asked_live = bool(getattr(args, 'time_scale_live', False))
         if getattr(args, 'frame_step_box_off', False) and not getattr(args, 'frame_step_ready', False):
             frame_step_off(record, control, frame_step_core_refusal(core) or FRAME_STEP_BOX_OFF)
@@ -10886,7 +11068,8 @@ def main(config=DEFAULT_CONFIG):
                     (control / 'frostline-time-page.unsupported').touch()
                 def make_page():
                     return TimePage(page_path, args.time_scale, int(ts_env['FROSTLINE_TIME_EPOCH_NS']),
-                                    int(ts_env['FROSTLINE_TIME_EPOCH_REAL_NS']), core_supports_live_time=core_supports_live_time)
+                                    int(ts_env['FROSTLINE_TIME_EPOCH_REAL_NS']), core_supports_live_time=core_supports_live_time,
+                                    a_real=None if getattr(args, 'start_date', None) is None else args.start_date * 10**9)
 
                 # review of #1136 (P1 1, P2 5): the control page is the runner's, next to the time page (every device process
                 # finds it at $FROSTLINE_TIME_PAGE.step); FROSTLINE_GLASS_HINT_GRID=0 is its grid-off flag. Page, control page
@@ -13365,7 +13548,7 @@ def main(config=DEFAULT_CONFIG):
         if overlay_doc is not None:
             overlay_doc['applied'] = applied_overlays
             overlay.write_applied(control, overlay_doc)
-        record['launch'] = {'argv': argv, 'env': env, 'timeout_seconds': args.seconds}
+        record['launch'] = {'argv': argv, 'env': env, 'timeout_seconds': args.seconds, 'app_arguments': len(app_arguments)}
         launch_secrets['argv_mask'] = secret_argv_mask(argv, app_arguments, launch_secrets)   # save() records it masked
         if args.software_display:
             record['launch']['guest_child_policy'] = 'required' if bootstrap is not None else 'missing'
@@ -13421,6 +13604,7 @@ def main(config=DEFAULT_CONFIG):
                      'DARLINGSERVER_RO_FILE_ENTRY_SNAPSHOT',   # lab 3 v79 D174
                      'DARLINGSERVER_PUSH_REPLY_DROP',   # lab 3 v80 D179
                      'DARLINGSERVER_STRICT',   # lab 3 v81 D183 (canon4.35)
+                     'DARLINGSERVER_FATAL_BACKTRACE',   # D202: 1 = a server that dies writes its stack behind its last line
                      'DARLINGSERVER_MACH_EVENTLINK', 'DARLINGSERVER_SHARED_ANON_EXPORT',
                      'DARLINGSERVER_D190_LOG', 'DARLINGSERVER_D190_STALE_RETIRE'):   # lab 3 v81 D180, lab 2 t67 D185 (C178)
             value = fl_switch(knob, None)

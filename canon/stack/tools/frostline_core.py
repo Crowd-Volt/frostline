@@ -12162,11 +12162,13 @@ def forward_failure_indicators(session: str | None = None) -> list[str]:
 # accessibilityLabel / visible text, id matches accessibilityIdentifier (a test id). The whole file is checked
 # before the first step runs; anything outside the subset fails with exit 12 and names the command or key.
 FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComplete', 'shard'}   # lab 4 L4-0220: env and hooks
-# lab 4 L4-0220: enabled (true skips AX-walk "disabled" nodes, lab 4 t85; false is not checked) and Maestro's relative selectors
+# what a tap also takes, as Maestro's: it stands beside the words that say where
+TAP_OPTIONS = {'retryTapIfNoChange', 'waitToSettleTimeoutMs', 'waitUntilVisible', 'allowOccluded', 'repeat', 'delay'}
+# lab 4 L4-0220: enabled, and Maestro's relative selectors
 SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf'}
 COMMAND_KEYS = {
     'launchApp': {'appId', 'stopApp', 'clearState', 'clearKeychain', 'permissions', 'arguments', 'label', 'optional'},
-    'tapOn': SELECTOR_KEYS | {'retryTapIfNoChange', 'waitToSettleTimeoutMs', 'allowOccluded'},
+    'tapOn': SELECTOR_KEYS | TAP_OPTIONS,
     'inputText': {'text', 'label', 'optional'},
     'eraseText': {'charactersToErase', 'label', 'optional'},
     'pressKey': {'key', 'hold', 'label', 'optional'},   # hold: a Frostline extension (L4-0155)
@@ -12190,15 +12192,15 @@ COMMAND_KEYS = {
     'stopRecording': {'label', 'optional'},
     'copyTextFrom': SELECTOR_KEYS,
     'assertTrue': {'condition', 'label', 'optional'},
-    'longPressOn': SELECTOR_KEYS | {'allowOccluded'},
-    'doubleTapOn': SELECTOR_KEYS | {'allowOccluded'},
+    'longPressOn': SELECTOR_KEYS | TAP_OPTIONS - {'repeat', 'delay'},
+    'doubleTapOn': SELECTOR_KEYS | TAP_OPTIONS - {'repeat'},
     'twoFingerRotate': {'center', 'degrees', 'radius', 'duration', 'label', 'optional'},   # a Frostline extension (lab 5 r8)
     'devicePosture': {'state', 'motion', 'label', 'optional'},   # a Frostline extension: a phone that folds (`frostline device posture`)
     # Maestro's repeat (while = runFlow's when); killApp is stopApp on iOS; clearState / clearKeychain apply at the next launchApp
     'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
     'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
 }
-NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText'}
+NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText', 'eraseText'}
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
     dict.fromkeys(('setLocation', 'travel'), 'use frostline device location') | {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
@@ -12214,6 +12216,8 @@ FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long
 FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
                         'stopRecording', 'runFlow', 'retry', 'repeat'))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
+FLOW_TAPS = ('tapOn', 'longPressOn', 'doubleTapOn')
+FLOW_TAPS_MAX = {'repeat': 200, 'delay': 10_000}   # the taps of one tapOn and the ms between two
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
 FLOW_POSTURES = ('closed', 'half', 'open')
 FLOW_BUTTONS = ('home', 'lock', 'power')   # Maestro's device buttons: the app goes to the background (not `frostline key home`)
@@ -12244,14 +12248,23 @@ def _selector(cmd, value, where, depth: int = 0):
         return {'text': str(value)}
     if not isinstance(value, dict):
         raise FlowSpecError('%s: %s needs a text or a selector map' % (where, cmd))
-    bad = set(value) - SELECTOR_KEYS - ({'allowUnread'} if cmd == 'assertNotVisible' and not depth else set())
+    takes = SELECTOR_KEYS | (set() if depth else {'allowUnread'} if cmd == 'assertNotVisible' else COMMAND_KEYS[cmd] if cmd in FLOW_TAPS else set())
+    bad = set(value) - takes
     if bad:
         raise FlowSpecError('%s: %s selector key(s) %s not supported by frostline test flow (supported: %s)'
-                            % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(SELECTOR_KEYS))))
+                            % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(takes))))
+    for key, least in (('repeat', 1), ('delay', 0)):
+        if key in value and '${' not in str(value[key]) and not (str(value[key]).isdigit() and least <= int(value[key]) <= FLOW_TAPS_MAX[key]):
+            raise FlowSpecError('%s: %s %s is a whole number from %d to %d, not %s' % (where, cmd, key, least, FLOW_TAPS_MAX[key], value[key]))
     out = dict(value)
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
         if rel in out:
             out[rel] = _selector(cmd, out[rel], '%s %s' % (where, rel), depth + 1)
+    if 'index' in out and '${' not in str(out['index']):
+        try:
+            flow_index(out)
+        except StepFailed as error:
+            raise FlowSpecError(f'{where}: {cmd} {error}') from error
     if not ({'text', 'id', 'point'} & set(out)) and not (set(MAE.RELATIONS) & set(out)):
         raise FlowSpecError('%s: %s selector needs text, id, point or a relative selector' % (where, cmd))
     return out
@@ -12488,6 +12501,13 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             raise FlowSpecError('%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId')))
         if cmd in ('stopApp', 'killApp', 'clearState') and isinstance(arg, str) and arg != header.get('appId'):
             raise FlowSpecError('%s: %s %r: one app per session (%s)' % (where, cmd, arg, header.get('appId')))
+        if cmd == 'launchApp' and isinstance(arg, dict):
+            for key, read in (('arguments', MAE.launch_arguments), ('permissions', MAE.permission_changes)):
+                if arg.get(key) and '${' not in str(arg[key]):
+                    try:
+                        read(arg[key])
+                    except ValueError as e:
+                        raise FlowSpecError('%s: launchApp %s' % (where, e)) from e
         if cmd == 'devicePosture' and not dynamic:
             asked = arg if isinstance(arg, dict) else {'state': arg}
             if asked.get('state') not in FLOW_POSTURES or not isinstance(asked.get('motion', False), bool):
@@ -12608,7 +12628,7 @@ def _flow_key(x):   # L4-0135 for a flow: quotes and case fold; no-break spaces 
 def _name_matches(pattern, name):
     if name is None:
         return False
-    names = [name]
+    names = [name, name.replace('\n', ' ')] if '\n' in name else [name]   # Maestro: a line break is a space too
     if ATTACHMENT_CHAR in name and ATTACHMENT_CHAR not in pattern:
         names.append(name.replace(ATTACHMENT_CHAR, '').rstrip(' \u00a0'))   # the attachment and the space before it
     for n in names:
@@ -12622,6 +12642,47 @@ def _name_matches(pattern, name):
     return False
 
 
+def ids_of(nd: dict[str, Any]) -> list[str]:
+    """the names an `id` may mean: the identifier, and what stands behind its last slash, as in Maestro"""
+    ident = nd.get('id')
+    return [] if ident is None else [ident, ident.rpartition('/')[2]] if '/' in ident else [ident]
+
+
+def flow_order(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """HITS as `index` counts them, as in Maestro: from the top of the screen down, in one row from the left, in whole points"""
+    return sorted(hits, key=lambda nd: (int(nd['f'][1]), int(nd['f'][0])) if nd.get('f') else (1 << 31, 0))
+
+
+def flow_at(hits: list[dict[str, Any]], sel: dict[str, Any]) -> dict[str, Any] | None:
+    """the element of HITS (flow_matches' order) that SEL's index means, the first one without an index; below 0 counts from the end"""
+    k = flow_index(sel)
+    return hits[k] if -len(hits) <= k < len(hits) else None
+
+
+def flow_index(sel: dict[str, Any]) -> int:
+    """SEL's index, 0 without one. Maestro reads 1.0 as 1"""
+    value = sel.get('index', 0)
+    try:
+        if not isinstance(value, bool) and float(value).is_integer():
+            return int(float(value))
+    except (TypeError, ValueError):
+        pass
+    raise StepFailed(f'index takes a whole number, not {value!r}')
+
+
+def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
+    element and one of the same name inside it Maestro takes the inner one"""
+    hits, parent = _grouping_dropped(hits, nodes), {n.get('i'): n.get('p', -1) for n in nodes}
+    around = set()
+    for hit in hits:
+        up, steps = parent.get(hit.get('i'), -1), 0
+        while up is not None and up >= 0 and steps < 256:
+            around.add(up)
+            up, steps = parent.get(up, -1), steps + 1
+    return [hit for hit in hits if hit.get('i') not in around]
+
+
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
@@ -12633,15 +12694,8 @@ def flow_matches(nodes, sel):
             found = flow_matches(nodes, sel[rel])
             if rel != 'childOf' and 'index' in sel[rel]:
                 # An indexed anchor is one match, not the entire anchor pool.
-                value = sel[rel]['index']
-                if isinstance(value, bool) or not isinstance(value, (int, str)):
-                    return []
-                try:
-                    index = int(value)
-                except ValueError:
-                    return []
-                found = sorted((a for a in found if a.get('f')), key=lambda a: (a['f'][1], a['f'][0]))
-                found = found[index:index+1] if index >= 0 else []
+                one = flow_at(found, sel[rel])
+                found = [] if one is None else [one]
             if not found:
                 return []
             # Directional membership accepts any matching anchor, per relation; childOf keeps its first-parent behavior.
@@ -12656,7 +12710,7 @@ def flow_matches(nodes, sel):
                     continue
             elif not any(_name_matches(want_text, nd.get(k)) for k in ('label', 'text')):
                 continue
-        if 'id' in sel and not _name_matches(str(sel['id']), nd.get('id')):
+        if 'id' in sel and not any(_name_matches(str(sel['id']), x) for x in ids_of(nd)):
             continue
         # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled". What `enabled: false` leaves, _enabled_hits says: a label has its button's state
         if sel.get('enabled') is True and nd.get('disabled'):
@@ -12666,7 +12720,7 @@ def flow_matches(nodes, sel):
             continue
         hits.append(nd)
     if 'index' in sel:
-        return hits
+        return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
     # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
@@ -12980,9 +13034,8 @@ def _broad_redraw(record, size):
 
 def _refind(nodes, sel, fallback):
     """the selector's element in a newer tree (it may have moved while the screen settled), else FALLBACK"""
-    hits = flow_matches(nodes, sel)
-    k = int(sel.get('index', 0))
-    return hits[k] if k < len(hits) and hits[k].get('c') else fallback
+    hit = flow_at(flow_matches(nodes, sel), sel)
+    return hit if hit and hit.get('c') else fallback
 
 
 def _screen_unchanged(before, after, size=None):
@@ -13074,11 +13127,10 @@ def flow_uncovered(s, sel, nd, nodes, state, cmd='tapOn'):
     t0 = time.time()
     deadline = t0 + FLOW_UNCOVER_S * session_time_scale(s)
     tw = TreeWait(s, 0.3)
-    k = int(sel.get('index', 0))
     while True:
         nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
         hits = _enabled_hits(s, flow_matches(nodes, sel), sel, nodes)
-        cur = hits[k] if k < len(hits) else None
+        cur = flow_at(hits, sel)
         if cur is not None:
             why = _covered(nodes, cur, occluders(nodes, size=size)) or None
             if not why:
@@ -13112,9 +13164,9 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
             m = sorted(m, key=lambda nd: nd.get('hit') is False)
         hits = _enabled_hits(s, m, sel, nodes)
         if hits:
-            k = int(sel.get('index', 0))
-            if 0 <= k < len(hits) or -len(hits) <= k < 0 and not H.unread(tree):   # the last one may be in a part that was not read
-                return hits[k], nodes
+            hit = flow_at(hits, sel)
+            if hit is not None and not (flow_index(sel) < 0 and H.unread(tree)):   # the last one may be in a part that was not read
+                return hit, nodes
         if time.time() >= deadline:
             if not tw.goes_on() or late and not is_rest(tree) or time.time() >= deadline + FLOW_REST_S:
                 return None, tw.top.get('nodes', [])
@@ -13149,7 +13201,7 @@ def flow_wait_detail(s, sel, trace):
         by_i, strict = {n.get('i'): n for n in snap}, flow_matches(snap, sel)
         covered = _covered_ids(snap) if flow_ax_tree_on() and any(h.get('hit') is False for h in strict) else set()
         hits = _enabled_hits(s, _grouping_dropped([h for h in strict if h.get('i') not in covered], snap) if covered else strict, sel, snap)
-        counted = {h.get('i') for h in (hits[int(sel['index']):int(sel['index']) + 1] if 'index' in sel else hits)}
+        counted = {h.get('i') for h in ([flow_at(hits, sel) or {}] if 'index' in sel else hits)}
         loose = [by_i[m['i']] for m in flow_matches([dict(n, vis=True, c=n.get('c') or [0, 0]) for n in snap],
                                                     {k: v for k, v in sel.items() if k not in ('index', 'enabled')})]
         rows = []
@@ -13513,6 +13565,16 @@ def _settle_flow_frame(s: "LegacySession") -> "tuple[bytes | None, dict[str, Any
         return flow_frame(s)
     finally:
         _FRAME_WAIT_S = None
+
+
+def _send_flow_taps(s: dict[str, Any], arg: dict[str, Any], x: float, y: float) -> None:
+    """tapOn's tap, or its `repeat` taps, `delay` ms from one to the next (Maestro's 100 when it is not given), sent as one plan"""
+    times, apart = int(arg.get('repeat', 1)), int(arg.get('delay', 100))
+    if times == 1:
+        send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
+        return
+    once = [step(STEP_DOWN, x, y, FLOW_TAP_HOLD_MS), step(STEP_UP, x, y, max(FLOW_TAP_HOLD_MS, apart - FLOW_TAP_HOLD_MS))]
+    send_plan(s, once * times, timeout=10 + times * (2 * FLOW_TAP_HOLD_MS + apart) / 1000.0)
 
 
 def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
@@ -14105,6 +14167,12 @@ def _flow_step(s, st, out_dir, state):
     a = arg if isinstance(arg, dict) else {}
     if cmd == 'launchApp':
         was_background = state.pop('background', False)   # a cold launch or a relaunch is in the foreground
+        try:
+            words = MAE.launch_arguments(a['arguments']) if a.get('arguments') else []
+            changes, left = MAE.permission_changes(a['permissions'], bool(a.get('clearState'))) if a.get('permissions') else ([], [])
+        except ValueError as error:
+            raise StepFailed('launchApp: ' + flow_diagnostic(state, str(error))) from error
+        up: dict[str, Any] = {}
         first_start = _first_start(state)
         cur = _session_once_down()
         if not cur or cur.get('state') in ('ended', 'failed') or _free_standby(cur) or not supervisor_alive(cur):   # a free standby: nobody's
@@ -14134,7 +14202,11 @@ def _flow_step(s, st, out_dir, state):
             state['session'] = live_session()
             state['launch_failed'] = False
             _prepared('refill', state, a)
-            return {'started': res.get('session'), 'up_s': res.get('up_s')}
+            up = {'started': res.get('session'), 'up_s': res.get('up_s')}
+            if not (words or changes):
+                return {**up, **({'permissions_left': left} if left else {})}
+            # the phone is started without them: an argument of `up` would be every later start's too, and a permission is set on an app that is there
+            a, cur = dict(a, clearState=False), state['session']
         selected = state.get('launch_selection')
         if selected:
             app = cur.get('app') or {}
@@ -14148,20 +14220,29 @@ def _flow_step(s, st, out_dir, state):
         except Fail as error:
             raise StepFailed('launchApp: ' + error.message) from error
         state['session'] = live_session()
-        if a.get('stopApp', True) and not state.get('fresh'):
+        extra: dict[str, Any] = {'permissions_left': left} if left else {}
+        if changes:   # before the start: an app that asks as it comes up finds the answer
+            if not app_pid(state['session']):
+                cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
+                a, state['session'] = dict(a, clearState=False), live_session()
+            extra = flow_permissions(state, changes, left)
+        if a.get('stopApp', True) and (not state.get('fresh') or words or changes):
             # Maestro launchApp stops and starts the native app; bet2: the core's frozen prepared device takes over when it matches.
             if (took := _prepared('take', state, a, first_start)).get('swapped'):
                 state['session'] = live_session()
                 return {'relaunched': 'prepared', 'prepared': took}
-            r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
+            r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start,
+                                                app_arguments=words, keep_permissions=bool(changes and a.get('clearState'))))
             state['session'] = live_session()
             _prepared('refill', state, a)
-            return {'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
+            return {**up, **extra, **({'arguments': len(words)} if words else {}), 'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
         if not app_pid(state['session']):
             raise StepFailed('the app is not running (stopApp: false keeps the current app and screen)')
         if was_background:
             flow_scene('foreground')
-        return {'relaunched': False, **({'foreground': True} if was_background else {})}
+        if words:
+            extra['arguments'] = 'not given: stopApp: false keeps the app that runs'
+        return {**extra, 'relaunched': False, **({'foreground': True} if was_background else {})}
     if cmd == 'stopApp':   # lab 4 L4-0220: the next launchApp / openLink starts the app again
         state['stopped'] = True
         return {'stopped': True, 'note': 'the app is relaunched by the next launchApp or openLink'}
@@ -14193,8 +14274,8 @@ def _flow_step(s, st, out_dir, state):
         o = scene_orientation(s)
         dx, dy = to_display(o, x, y, size=sz)
         plan = plan_tap(dx, dy, hold_ms=FLOW_LONG_PRESS_MS) if cmd == 'longPressOn' else \
-            [step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 100), step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 0)]
-        send_plan(s, plan, timeout=10 + FLOW_LONG_PRESS_MS / 1000.0)
+            [step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, int(arg.get('delay', 100))), step(STEP_DOWN, dx, dy, 50), step(STEP_UP, dx, dy, 0)]
+        send_plan(s, plan, timeout=10 + (FLOW_LONG_PRESS_MS + int(arg.get('delay', 0))) / 1000.0)
         flow_settle(s)
         return dict({'tap': [x, y]}, **({'element': describe(nd)} if nd else {}))
     if cmd == 'startRecording':
@@ -14230,7 +14311,7 @@ def _flow_step(s, st, out_dir, state):
                 # tooling r31: a tap by point on the field that already has focus is not a no-effect failure (checked before tap)
                 nd = flow_field_at_point(s, x, y)
                 focused = nd is not None and flow_field_already_focused(s, nd)
-            send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
+            _send_flow_taps(s, arg, x, y)
             _settle_after_flow_tap(s, state)
             out = {'tap': [round(x, 1), round(y, 1)], 'lazy': False, **({'paid_settle': paid} if paid else {})}
             if focused:
@@ -14287,7 +14368,7 @@ def _flow_step(s, st, out_dir, state):
         x, y = nd['c']
         focused = (state.get('strict') and not arg.get('optional')
                    and not arg.get('allowOccluded') and flow_field_already_focused(s, nd))
-        retry = not focused and arg.get('retryTapIfNoChange', True) is not False
+        retry = not focused and arg.get('retryTapIfNoChange', True) is not False and int(arg.get('repeat', 1)) == 1
         before = None
         if retry:   # r7: the activity signal, not a frame (a caret blink is masked, as the pixel compare did)
             try:
@@ -14298,7 +14379,7 @@ def _flow_step(s, st, out_dir, state):
         effect = ({'base': (keep or {}).get('raw'), 'region': region if scope == 'target' else None}
                   if lazy and not (ready and (ready.get('moving') or ready.get('quiet') is False)) else None)
         cpu_mark = _app_cpu_wait(s) if before is not None else None
-        send_plan(s, plan_tap(x, y, hold_ms=FLOW_TAP_HOLD_MS))
+        _send_flow_taps(s, arg, x, y)
         settled = _settle_after_flow_tap(s, state, effect)
         out = {'tap': [x, y], 'element': describe(nd), 'lazy': bool(effect and 's' in effect), 'ready_scope': scope, 'ready_ms': ready_ms}
         out.update((k, v) for k, v in (('first_effect_ms', round(effect['s'] * 1000) if out['lazy'] else None), ('ready_frame_stable_reads', frame_reads),
@@ -14388,7 +14469,8 @@ def _flow_step(s, st, out_dir, state):
             hits, nodes = flow_visible_hits(s, nodes, sel)   # lab 4 t127: opt-in view of a presented sheet, one snapshot
             hits = _enabled_hits(s, hits, sel, nodes)
             if 'index' in sel:
-                hits = hits[int(sel['index']):int(sel['index']) + 1]
+                one = flow_at(hits, sel)
+                hits = [] if one is None else [one]
             key, trace['reads'] = [len(hits)] + [[h.get('i'), h.get('f')] for h in hits[:1]], trace['reads'] + 1
             if key != trace['last']:   # p-flow-tap-2: when the matches changed (app s; the first 7 and the latest), for a failure's detail
                 trace['changes'][7:], trace['last'] = [dict(describe(hits[0]) if hits else {}, t=round((time.time() - started) / scale, 2), n=len(hits))], key
@@ -14430,7 +14512,7 @@ def _flow_step(s, st, out_dir, state):
             raise StepFailed('typing failed: %s' % flow_diagnostic(state, r))
         return {'via': r.get('via'), 'field': r.get('field'), 'warning': r.get('warning')}
     if cmd == 'eraseText':
-        count = int(a.get('charactersToErase', 50) if isinstance(arg, dict) else arg)
+        count = int(a.get('charactersToErase', 50) if arg is None or isinstance(arg, dict) else arg)   # 50 is Maestro's number too
         # hid-typing: right after a secret was typed (its reads are forgotten until the next type) the field may hold the secret,
         # formatted or in part, where literal redaction cannot find it: no query, and lengths only
         sensitive = TS.FORGET_READS[0]
@@ -14641,6 +14723,27 @@ def flow_scene(verb):
                        text=True, timeout=60, stdin=subprocess.DEVNULL)
     if p.returncode:
         raise StepFailed('device %s failed: %s' % (verb, ' '.join((p.stdout + p.stderr).split())[-300:]))
+
+
+def flow_permissions(state: dict[str, Any], changes: list[tuple[str, str]], left: list[str]) -> dict[str, Any]:
+    """`launchApp: permissions` through `device privacy`, one change after another. A service that this phone does not have (the location, for an app
+    that declares no use of it) is left: no answer of it can reach the app."""
+    bundle, left = state['session']['app']['bundle_id'], list(left)
+    done: list[str] = []
+    for change, service in changes:
+        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', 'privacy', change, bundle, service, '--json']),
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        try:
+            said = json.loads(p.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            said = {}
+        if p.returncode == 0 and said.get('ok'):
+            done.append('%s %s' % (change, service))
+        elif said.get('error') == 'unsupported':
+            left.append(service)
+        else:
+            raise StepFailed('launchApp: permissions: %s %s failed: %s' % (change, service, said.get('message') or ' '.join((p.stdout + p.stderr).split())[-300:]))
+    return {'permissions': done, **({'permissions_left': list(dict.fromkeys(left))} if left else {})}
 
 
 def flow_open_link(s, a, state):
@@ -14907,10 +15010,8 @@ class _FlowRun:
                 a2['stopApp'] = True
             detail = flow_step(None, dict(st2, arg=a2 or arg), out_dir, self.state)
             self.state['fresh'] = not was_live
-            if isinstance(arg, dict) and arg.get('permissions') is not None:
-                v = (self.state.get('session') or {}).get('variant') or ''
-                detail['permissions'] = 'alerts answered Allow (alertallow)' if 'alertallow' in v else \
-                    'alerts follow the session (frostline up --auto-allow-alerts answers them Allow)'
+            if isinstance(arg, dict) and arg.get('clearKeychain') and not arg.get('clearState'):
+                detail['cleared'] = "all of the app's data: its keychain lives in it"
             return detail
         return flow_step(None, st2, out_dir, self.state)
 
@@ -17491,7 +17592,7 @@ def _run_up(me: list[str], *argv: object, **kw: Any) -> subprocess.CompletedProc
 
 def _prepared(action: str, state: dict[str, Any], a: dict[str, Any], forget_scene: bool = False) -> dict[str, Any]:
     """bet2: the core's prepared devices of this device (Go lifecycle Prepared): `take` one in place of a relaunch, or `refill`"""
-    own = a.get('arguments') or state.get('launch_variant') is not None or state.get('launch_status_bar_time') is not None
+    own = a.get('arguments') or a.get('permissions') or state.get('launch_variant') is not None or state.get('launch_status_bar_time') is not None
     try:
         return SS._call('prepared-' + action, SS.key(DEVICE), doc={'clear_state': bool(a.get('clearState')), 'plain': not own, 'forget_scene': forget_scene})
     except OSError as e:

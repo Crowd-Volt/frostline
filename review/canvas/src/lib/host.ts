@@ -3,11 +3,14 @@
 import { type Screen, screenOf } from './screen'
 import { Sessions } from './sessions'
 import { LocalScroll, waitFor } from './localscroll'
+import { appName, upName } from './contract'
 import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, Orientation, StreamRecord } from './contract'
 import { type Edge, type LinkWords, Tiles } from './tiles'
 import { pictureMedia } from './media'
 import { onItsSide, shown, shownPoint, type Turn, turnOf } from './layout'
-import { Proof, type Proven, Unproven } from './proof'
+import { notProven, Proof, type Proven } from './proof'
+import { keep } from './last'
+import { type Opening, takeToken, TOKEN_KEY } from './opening'
 
 /** a device's screen as it is now: something a canvas can draw */
 export type Picture = ImageBitmap | HTMLCanvasElement
@@ -65,17 +68,28 @@ export const probing = typeof location !== 'undefined' && new URLSearchParams(lo
 const BEAT_MS = 500 // live.py's BEAT_S: with --drawn the stream says this often when it was written
 const REST_MS = 20_000 // a hidden page keeps its streams this long: a look at another tab costs nothing
 
-const TOKEN_KEY = 'frostline.token'   // sessionStorage: this tab only
-
-function readHash(): URLSearchParams {
-  return new URLSearchParams(location.hash.replace(/^#/, ''))
-}
+const ASK_MS = 6000 // the device list takes a fifth of a second here; over the farthest link a few trips more
+const QUIET_MS = 14_000 // the stream says something at least every 10 s (live.py's PING_S): silent for longer, its line is gone
+const KEEP_MS = 3000 // a phone's picture is kept for its next opening so long after it came
 
 /** a device row's app is the bundle's folder ("wikipedia.app"); /v1/apps names it by what it is started with ("wikipedia") */
 function withDisplay(x: DeviceRow, names: Map<string, string>): DeviceRow {
   const up = (x.app || '').replace(/\.app$/i, '')
-  const display = names.get(up)
+  const display = names.get(up) || (up === 'Preferences' ? 'Settings' : undefined) // iOS's own app, as the phone names it
   return display ? { ...x, display } : x
+}
+
+const HELD_KEY = 'frostline.held' // sessionStorage: this tab only
+const LEASE_MS = 45_000 // live.py's LEASE_S
+
+function heldBefore(): Map<string, string> {
+  try {
+    const got = JSON.parse(sessionStorage.getItem(HELD_KEY) || 'null')
+    sessionStorage.removeItem(HELD_KEY)
+    return new Map(got && Date.now() - got.at < LEASE_MS ? Object.entries(got.ids as Record<string, string>) : [])
+  } catch {
+    return new Map()
+  }
 }
 
 export class Host {
@@ -133,6 +147,8 @@ export class Host {
   private resting = false // nobody has seen the page for a while: it streams only what it drives
   private pollTimer = 0
   private bumpQueued = false
+  /** the leases this tab had before it was reloaded, while the host may still keep them */
+  private before = new Map<string, string>()
   private leases = new Map<string, { id: string; since: number; renew: number }>()
   starting: Starting[] = []
   /** devices this page asked to stop, until they leave the list */
@@ -143,16 +159,29 @@ export class Host {
   private jobsTimer = 0
   private startSubs = new Set<(e: StartEvent) => void>()
 
-  constructor(origin = '', token = '') {
+  /** what the opening asked for before this page's code was there (lib/opening.ts): read once, in place of asking again */
+  private opening: Opening | null
+  /** since when nothing comes from the host (performance.now), or null while it does */
+  lostAt: number | null = null
+  private bytesAt = 0
+  private stream_ = false // a stream is open
+  private soon = false // the host is there and was too busy to list its phones: ask again soon, and keep what it said last
+  private ready: Set<string> | null = null // the phones that were up when the host last answered
+  private letGo = new Map<string, number>() // when this page gave a phone back: the host's list says so a moment later
+  private keeping = new Map<string, { type: string; data: Uint8Array }>()
+
+  constructor(origin = '', token = '', opening: Opening | null = null) {
     this.origin = origin
     this.token = token
-    this.proof = new Proof(origin, token)
+    this.opening = opening
+    this.proof = opening?.proof ?? new Proof(origin, token)
   }
 
   /** the server was not proven to hold the token: nothing was sent, and the page says why. A server that does not know the
    *  token is not trusted to make the tab forget it either */
   private unproven(why: Exclude<Proven, 'ok'>) {
-    this.status = why === 'foreign' ? 'foreign' : why === 'token' ? 'token' : 'offline'
+    if (why === 'foreign' || why === 'token') this.status = why
+    else this.away()
     this.bump()
   }
 
@@ -161,7 +190,8 @@ export class Host {
     try {
       return await this.proof.request(path, init)
     } catch (e) {
-      if (e instanceof Unproven) this.unproven(e.why)
+      const why = notProven(e)
+      if (why) this.unproven(why)
       throw e
     }
   }
@@ -173,17 +203,18 @@ export class Host {
     if (this.token && sessionStorage.getItem(TOKEN_KEY) === this.token) sessionStorage.removeItem(TOKEN_KEY)
   }
 
-  /** the token from the address (#t=), kept for the tab and taken out of the address bar */
+  /** with what the opening already has (src/boot.ts), or from the address alone where no opening ran */
   static fromPage(): Host {
-    const h = readHash()
-    let token = h.get('t') || ''
-    if (token) {
-      sessionStorage.setItem(TOKEN_KEY, token)
-      h.delete('t')
-      const rest = h.toString()
-      history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''))
-    } else token = sessionStorage.getItem(TOKEN_KEY) || ''
-    return new Host('', token)
+    const o = globalThis.frostlineOpening
+    return o ? new Host('', o.token, o) : new Host('', takeToken())
+  }
+
+  /** nothing comes from the host, or it does again */
+  private heard(comes: boolean) {
+    const lost = comes ? null : (this.lostAt ?? performance.now())
+    if (lost === this.lostAt) return
+    this.lostAt = lost
+    this.bump()
   }
 
   // ---- React glue ------------------------------------------------------------------------------------------------
@@ -205,11 +236,23 @@ export class Host {
   // ---- devices ---------------------------------------------------------------------------------------------------
   start() {
     if (this.pollTimer) return
+    let turn = 0
+    this.before = heldBefore()
+    setTimeout(() => this.before.clear(), LEASE_MS)
     const loop = async () => {
+      const mine = ++turn
       await this.refresh()
-      this.pollTimer = window.setTimeout(loop, document.hidden ? 10000 : 3000)
+      if (mine !== turn) return // another one began meanwhile
+      // a line that says nothing for longer than it ever does is gone, whatever the browser thinks of it
+      if (this.stream_ && !document.hidden && performance.now() - this.bytesAt > QUIET_MS) this.streamAbort?.abort()
+      this.pollTimer = window.setTimeout(loop, document.hidden ? 10000 : this.lostAt === null && !this.soon ? 3000 : 1000)
     }
     loop()
+    addEventListener('online', () => {
+      clearTimeout(this.pollTimer)
+      loop()
+    })
+    addEventListener('offline', () => this.heard(false))
     const seen = () => {
       clearTimeout(this.restTimer)
       if (document.hidden) {
@@ -226,6 +269,8 @@ export class Host {
     document.addEventListener('visibilitychange', seen)
     if (document.hidden) seen()
     addEventListener('pagehide', () => {
+      // a reload: what this tab held it goes on holding, should the give-back not get out (Safari lets none out of a reload)
+      if (this.leases.size) sessionStorage.setItem(HELD_KEY, JSON.stringify({ at: Date.now(), ids: Object.fromEntries([...this.leases].map(([name, l]) => [name, l.id])) }))
       for (const name of [...this.leases.keys()]) this.release(name, undefined, true)
     })
   }
@@ -237,7 +282,10 @@ export class Host {
       return
     }
     try {
-      const r = await this.authed('/v1/devices', { cache: 'no-store' })
+      const early = this.opening?.devices
+      if (this.opening) this.opening.devices = null
+      this.soon = false
+      const r = await (early ?? this.authed('/v1/devices', { cache: 'no-store', signal: AbortSignal.timeout(ASK_MS) }))
       if (r.status === 401) {
         this.refused()
       } else if (r.ok) {
@@ -248,21 +296,37 @@ export class Host {
         this.replay = !!d.replay
         if (this.sceneWord === null) this.drawn = !!d.drawn
         this.status = 'ok'
+        if (this.stream_ || !this.streamKey) this.heard(true)
         if (!this.appsAsked && this.scope === 'host' && !this.replay) this.loadApps()
         const names = new Map((this.apps || []).map((a) => [a.up, a.name]))
-        this.devices = (d.devices || []).filter((x) => !x.standby && x.state !== 'standby').map((x) => this.withAsk(withDisplay(x, names)))
+        this.devices = (d.devices || []).filter((x) => !x.standby && x.state !== 'standby').map((x) => this.withAsk(withDisplay(x, names))).map((x) => (x.driven === 'other' && (this.before.has(x.name) || performance.now() - (this.letGo.get(x.name) ?? -Infinity) < 5000) ? { ...x, driven: false } : x))
         // a device that is gone takes your control of it along (no renewals for it, no "You have control" left behind)
         for (const [name, l] of [...this.leases]) {
           if (this.devices.some((x) => x.name === name)) continue
           clearTimeout(l.renew)
           this.leases.delete(name)
         }
+        // a phone this page waits for is there (again): a new stream asks for its picture now, not at the server's next look
+        if (this.stream_ && this.ready && this.devices.some((x) => x.state === 'ready' && !this.ready!.has(x.name) && !this.isLive(x.name) && [...this.interest.values()].some((i) => i.name === x.name))) {
+          this.anew = true
+          this.restream()
+        }
+        this.ready = new Set(this.devices.filter((x) => x.state === 'ready').map((x) => x.name))
         for (const name of [...this.stopping]) if (!this.devices.some((x) => x.name === name)) this.stopping.delete(name)
-      } else this.status = 'offline'
+      } else if (r.status === 503) this.soon = true
+      else this.away()
     } catch (e) {
-      if (!(e instanceof Unproven)) this.status = 'offline'
+      const why = notProven(e) // (the opening asked before this page could say why it was refused)
+      if (why) this.unproven(why)
+      else this.away()
     }
     this.bump()
+  }
+
+  /** the host did not answer. Once it has, what it said stays on the page: the phones are still there, the link is not */
+  private away() {
+    if (this.status === 'connecting') this.status = 'offline'
+    this.heard(false)
   }
 
   device(name: string): DeviceRow | undefined {
@@ -379,8 +443,11 @@ export class Host {
         .catch(() => {})
         .finally(() => {
           if (this.streamAbort === ac) {
+            // it ended by itself: this page stops one only to open another
             this.streamAbort = null
             this.streamKey = ''
+            this.stream_ = false
+            this.heard(false)
             window.setTimeout(() => this.restream(), 1000)
           }
         })
@@ -388,7 +455,14 @@ export class Host {
   }
 
   private async read(key: string, ac: AbortController) {
-    const r = await this.authed(`/v1/stream?d=${key}&tiles=1`, { signal: ac.signal, cache: 'no-store' })
+    const early = this.opening?.stream
+    if (this.opening) this.opening.stream = null
+    let r: Response | null = null
+    if (early?.key === key) {
+      ac.signal.addEventListener('abort', () => early.abort.abort())
+      r = await early.answer.catch(() => null)
+    } else early?.abort.abort()
+    r ??= await this.authed(`/v1/stream?d=${key}&tiles=1`, { signal: ac.signal, cache: 'no-store' })
     if (r.status === 401) {
       this.refused()
       this.bump()
@@ -406,10 +480,14 @@ export class Host {
     // the proof holds while this stream is open; once it ends, whatever listens there next proves itself first
     const ended = this.proof.hold()
     ac.signal.addEventListener('abort', () => this.untile())
+    this.stream_ = true
+    this.bytesAt = performance.now()
+    if (this.status === 'ok') this.heard(true)
     try {
       await this.records(r.body.getReader())
     } finally {
       ended()
+      if (this.streamAbort === ac || !this.streamAbort) this.stream_ = false
       if (this.streamAbort === ac) this.untile()
     }
   }
@@ -426,6 +504,7 @@ export class Host {
     for (;;) {
       const { value, done } = await reader.read()
       if (done) return
+      this.bytesAt = performance.now()
       const merged = new Uint8Array(buf.length + value.length)
       merged.set(buf)
       merged.set(value, buf.length)
@@ -514,6 +593,26 @@ export class Host {
     for (const [name, ms] of Object.entries(w.behind || {})) this.state(name).behind = ms
   }
 
+  /** keep a phone's picture for its next opening: the newest one's own bytes, a while after it came, so a phone in motion costs
+   *  nothing. Nothing of a phone that runs a test, of a held screen (locked, at Home), nor for a link to one phone, which ends:
+   *  whoever had it keeps no picture of it */
+  private keep(name: string, type: string, data: Uint8Array) {
+    const waits = this.keeping.has(name)
+    this.keeping.set(name, { type, data })
+    if (waits) return
+    setTimeout(() => {
+      const { type, data } = this.keeping.get(name)!
+      this.keeping.delete(name)
+      const d = this.device(name)
+      const stands = this.stands(name)
+      if (this.scope !== 'host' || this.replay || !d || d.test || this.stopping.has(name) || !stands || this.state(name).screen !== 'shown') return
+      const alone = new Set([...this.interest.values()].map((i) => i.name)).size === 1
+      const put = () => keep(this.token, { name, app: appName(d), up: upName(d), alone, w: stands.w, h: stands.h, turn: stands.turn, at: Date.now() }, type, data)
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(put, { timeout: 2000 })
+      else put()
+    }, KEEP_MS)
+  }
+
   /** the browser's network lets no second connection through: pictures share the one everything else is on */
   oneWay(): boolean {
     return !!this.tiles && this.tiles.alone > 6000
@@ -588,6 +687,7 @@ export class Host {
             s.media = pictureMedia(r.media)
             for (const fn of this.frameSubs.get(rec.device) || []) fn(bmp)
             if (old instanceof ImageBitmap) old.close()
+            this.keep(rec.device, r.type || 'image/jpeg', body)
           })
           .catch(() => {})
         return
@@ -737,6 +837,20 @@ export class Host {
     if (probing) Object.assign(globalThis, { frostlineLocal: l, frostlineTrip: this.tiles?.trip }) // when the page and the device moved
     return l
   }
+  /** the picture this browser kept of the phone the page opened on, until its own comes */
+  kept(name: string): { picture: ImageBitmap; turn: number } | null {
+    const o = this.opening
+    return o?.picture && o.last?.name === name ? { picture: o.picture, turn: o.last.turn } : null
+  }
+  /** the phone the opening stands on before the host has answered: '' when it does not know which, null when it drew none */
+  guess(): string | null {
+    const o = this.opening
+    return o?.drawn ? (o.device ?? '') : null
+  }
+  /** what the opening knew of a phone before the host listed it */
+  knew(name: string) {
+    return this.opening?.last?.name === name ? this.opening.last : null
+  }
   lastFrame(name: string): Picture | null {
     return this.live.get(name)?.bitmap || null
   }
@@ -794,9 +908,10 @@ export class Host {
       const r = await this.authed(`/v1/d/${encodeURIComponent(name)}/lease`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lease: mine?.id ?? null }),
+        body: JSON.stringify({ lease: mine?.id ?? this.before.get(name) ?? null }),
       })
       const j = await r.json().catch(() => ({}))
+      this.before.delete(name)
       if (r.ok && j.lease) {
         clearTimeout(mine?.renew)
         const renew = window.setTimeout(() => this.claim(name), 15000)
@@ -831,6 +946,17 @@ export class Host {
     return true
   }
 
+  /** the phone's screen now, in its own pixels, as a PNG; or why there is none */
+  async shot(name: string): Promise<Blob | string> {
+    try {
+      const r = await this.authed(`/v1/d/${encodeURIComponent(name)}/still?now=1`, { cache: 'no-store' })
+      if (r.ok) return await r.blob()
+      return r.status === 429 ? 'The phone is busy' : 'No picture to take'
+    } catch {
+      return 'No connection'
+    }
+  }
+
   /** give a device back; note: what you did, for the agent that asked (one line, at most 500 characters). The answer says
    *  whether an agent's ask got the note (answered), or why not (message) */
   async release(name: string, note?: string, beacon = false): Promise<{ ok: boolean; answered?: boolean; message?: string } | null> {
@@ -838,6 +964,7 @@ export class Host {
     if (!mine) return null
     clearTimeout(mine.renew)
     this.leases.delete(name)
+    this.letGo.set(name, performance.now())
     if (note) this.told.set(name, note)
     else this.told.delete(name)
     const ask = this.devices.find((x) => x.name === name)?.needs

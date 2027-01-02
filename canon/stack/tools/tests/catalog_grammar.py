@@ -396,6 +396,7 @@ REACHES = {
         "take_over_data": "run",
         "target": "none",
         "timezone": "none",
+        "date": "none",
         "variant": "none",
     },
     "fork": {"name": "device", "url": "none", "for_run": "none"},

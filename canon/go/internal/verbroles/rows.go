@@ -1,7 +1,9 @@
 package verbroles
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -33,12 +35,15 @@ func (c *Catalog) Rows() (string, error) {
 		if err := json.Unmarshal(c.Verbs[name], &row); err != nil {
 			return "", fmt.Errorf("verb %s: %w", name, err)
 		}
-		grammar := string(row.Grammar)
-		if grammar == "null" {
-			grammar = ""
+		var manifest, grammar bytes.Buffer
+		if err := errors.Join(json.Compact(&manifest, row.Manifest), json.Compact(&grammar, row.Grammar)); err != nil {
+			return "", fmt.Errorf("verb %s: %w", name, err)
+		}
+		if grammar.String() == "null" {
+			grammar.Reset()
 		}
 		fmt.Fprintf(&out, "\t{key: %q, name: %q, impl: %q, inherits: %q,\n\t\tmanifest: %q,\n\t\tgrammar: %q},\n", name, row.Name, row.Impl, row.Inherits,
-			string(row.Manifest), grammar)
+			manifest.String(), grammar.String())
 	}
 	out.WriteString("}\n")
 	return out.String(), nil

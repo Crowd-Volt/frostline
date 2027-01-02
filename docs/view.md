@@ -1,8 +1,9 @@
 # Watch and drive your devices in a browser
 
-One page shows every device on your Frostline machine, live. Beside each device are the calls your agent made on it. Click a
-device to take it over from the agent, then give it back with a note. With `frostline view --drawn` the page draws each screen
-in your browser instead of showing pictures of it, so a list moves under your finger before the device has answered.
+Your device stands in the middle of the page, live, with one line under it. The line says whose screen it is and what is true
+of it now; click it for everything you can do. Click an agent's device to take it over, then give it back with a note. With
+`frostline view --drawn` the page draws each screen in your browser instead of showing pictures of it, so a list moves under
+your finger before the device has answered.
 
 ## Open it
 
@@ -60,29 +61,49 @@ does not.
 
 ## What you see
 
-- **All devices**: one tile per device, with its app and what drives it (*Agent*, *Agent session*, a flow run, or you).
-- **A device, open**: its screen at full size. On the right is the **session**: every call made on the device, newest at the
-  bottom, in plain words (*Tap "General"*, *Swipe up*, *Typed 6 characters*). Each row opens to show the call and its
-  result as JSON, and can be copied. Calls that repeat are folded into one row with a count ("Read the screen ×3").
-- **Needs you**: shown in orange when the agent asked for a person (`d.device.ask(why)`), with its reason.
-- With `--drawn`, the corner of a screen says how much of it is drawn and how much is still filled in from the device's
-  picture.
+**One device, and one line under it.** The line starts with the app's name. While there is nothing to say, that is all it says.
+Otherwise it says what is going on:
 
-**On a phone or a small tablet** the open device has the screen to itself. The arrow under it leads back to the list, and the
-button on the other side opens everything else: the session, rotate, the links and stop. What an agent asks you stands between
-the two. Turn your phone on its side and the buttons move beside the device. The page follows your phone's light or dark
-setting. Text goes in with the device's own keyboard, on its screen.
+| The line | What it means |
+| --- | --- |
+| *Connecting*, *Starting the phone*, *Opening the app* | The picture is on its way, and what it waits for. After 4 seconds it also says for how long. |
+| *Tap "Week"* | An agent is using the device, and this is its newest call. |
+| A question, with an orange dot | The agent asked for a person (`frostline device ask`). |
+| *You have control* | You took the device from an agent. Give it back from here, with a note if you like. |
+| *Reconnecting* | Nothing comes from your machine. The page keeps trying. |
+| *Slow connection, 3 s behind* | The picture is older than what the device shows. |
+| *Ended* | The device stopped. **Start again** starts the same app under the same name. |
+
+A bright screen is live. A dimmed one shows the last picture, from before the device was live or after it was.
+
+**Click the line** and it opens into what you can do: **Rotate**, **Screenshot** (saved as a PNG in the device's own pixels),
+**Type**, **Activity**, **Devices**, and behind the three dots **Copy link**, **Share for an hour** and **Stop**. What can't be done
+says why, in place: an app that is locked upright answers Rotate with *This app only works upright*.
+
+- **Activity** shows every call made on the device beside it, the newest at the bottom, in plain words (*Tap "General"*, *Swipe up*,
+  *Typed 6 characters*). Each row opens to show the call and its result, and can be copied as JSON. The same call again is one row
+  with a count. The browser remembers whether you keep it open.
+- **Devices** shows all of them, each with its app and what its agent does. Start another app from there. With one device
+  running, the page opens on it.
+- With the keyboard: Tab reaches the line, Enter opens it, the arrows move in it, Esc closes it.
+
+**On a phone or a small tablet** the device's screen has the page to itself, and the line opens into a list for your thumb.
+**Type** brings up your phone's own keyboard. The page follows the light or dark setting of the machine you look from.
+
+**The last picture of a device stays in your browser,** so that it stands there at once when you open the page again. At most six are
+kept, in the browser's local storage, encrypted with the link's token: without the link nobody can read them, and after
+`--new-token` nobody can. Nothing is kept of a device that runs a test, or from a link that was shared with you.
 
 ## Take over and give back
 
-1. Click the screen of a device the agent is using. The page says **You're driving**. From then on the agent's calls on that
+1. Click the screen of a device the agent is using. The line says **You have control**. From then on the agent's calls on that
    device are held ("Held: a person has the controls") until you give it back.
 2. Click to tap, hold for a long press, drag to swipe, and type to enter text. The device gets a press once you let go. Keys
    such as Return and arrows go through as well.
-3. To hand it back, write a **note for the agent** if you want (one line, at most 500 characters), then press
-   **Give back** or ⌘↩. The agent's pending `ask` is answered with your note, as facts it can read, not as orders.
+3. To hand it back, press **Give back** or ⌘↩. **Add a note** first if you want to tell the agent what you did (one line, at most
+   500 characters). The agent's pending `ask` is answered with your note, as facts it can read, not as orders.
 
-A device you started yourself is yours while you are on it, and leaving it lets it go. **Share access for an hour** copies a
+A device you started yourself is yours while you are on it, and leaving it lets it go. **Share for an hour** copies a
 link that reaches only that device, for one hour. `frostline view --new-token` ends every shared link too.
 
 A shared link reaches the device as it is now. If the device stops, or another device starts under the same name, the

@@ -71,6 +71,7 @@ RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[a-z]
 DEVICE_TYPE_TOKEN = r'devicetype\.[a-z0-9][a-z0-9-]{1,40}'
 LANGUAGE_TOKEN = r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}'
 LOCALE_TOKEN = r'locale\.[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}'
+DATE_TOKEN = r'date\.[0-9]{9,10}'   # frostline up --date: the second since 1970 at which the device's calendar starts
 TIMEZONE_TOKEN = r'tz\.[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32}){0,2}'
 ADDITION_TREES = (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
                   ('additions_xct', 'additions-xct'))
@@ -98,7 +99,7 @@ def check_variant(variant):
               or STATUS_BAR_TIME.fullmatch(tok) is not None
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})*', tok[4:]) is not None)   # arg. alone: an empty argument
               or re.fullmatch(DEVICE_SETTING_TOKEN, tok) is not None   # lab 2 C188
-              or any(re.fullmatch(form, tok) for form in (DEVICE_TYPE_TOKEN, LANGUAGE_TOKEN, LOCALE_TOKEN, TIMEZONE_TOKEN))
+              or any(re.fullmatch(form, tok) for form in (DEVICE_TYPE_TOKEN, LANGUAGE_TOKEN, LOCALE_TOKEN, TIMEZONE_TOKEN, DATE_TOKEN))
               or re.fullmatch(r'(debug)?logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
@@ -808,6 +809,9 @@ def main():
     assert len(tzs) <= 1 and all(re.fullmatch(TIMEZONE_TOKEN, t) for t in tzs), args.variant
     device_timezone = tzs[0][len('tz.'):].replace('.', '/') if tzs else None
     tokens -= set(tzs)
+    dates = [t for t in tokens if t.startswith('date.')]
+    assert len(dates) <= 1 and all(re.fullmatch(DATE_TOKEN, t) for t in dates), args.variant
+    tokens -= set(dates)
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]
     assert len(uis) <= 1, args.variant
     tokens -= set(uis)
@@ -1510,6 +1514,7 @@ def main():
     flags += ['--device-language', device_language, '--device-locale', device_locale] + \
         (['--device-locale-force'] if device_locale_force else [])   # lab 4 t92
     flags += ['--device-timezone', device_timezone] if device_timezone else []   # lab 5 r11
+    flags += ['--start-date', dates[0][len('date.'):]] if dates else []   # frostline up --date
     # canon4.10 H12: lab 3 verdict25 (P89-P94) is on by default for generic apps and XCTest runs, as lab 3 runs them
     # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); the baseline product keeps its validated
     # path.

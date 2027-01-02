@@ -40,6 +40,8 @@ def why_not(
         return "--clear-state starts from an empty device state"
     if not old:
         return "the app was not running"
+    if getattr(a, "app_arguments", None) or s.get("start_arguments"):
+        return "an app replaced alone starts with the arguments of the one before"
     if not host._device_host(s):
         return "the session runs without the device host"
     display = (FRU.read_guest_json(fr / READY, 4096) or {}).get("provider_pid")

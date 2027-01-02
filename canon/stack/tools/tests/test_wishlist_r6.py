@@ -91,6 +91,16 @@ class ServerDeath(unittest.TestCase):
             d, s, "last", None, "lab", "frostline", alive=True, now=10.0
         ), app_run
 
+    def test_a_server_that_wrote_its_stack_is_shown_with_it(self) -> None:
+        """DARLINGSERVER_FATAL_BACKTRACE=1: an allocation that failed once in hundreds of flows says where"""
+        fatal = "darlingserver: d187-fatal-signal sig=6 code=-6 addr=0x1 sender_pid=7"
+        log = ["a", "b", "what():  std::bad_alloc", fatal]
+        stack = [f"/kit/darlingserver(+0x{i:x}) [0x{i:x}]" for i in range(48)]
+        for tail, want in ((log, log[1:]), (log + stack, log[1:] + stack)):
+            with self.subTest(lines=len(tail)):
+                out, _ = self.run_with(dict(self.DEATH, log_tail=tail))
+                self.assertEqual(out["server_died"]["log_tail"], want)
+
     def test_run_show_leads_with_a_dead_server(self):
         out, app_run = self.run_with(self.DEATH)
         self.assertEqual(list(out)[:2], ["ok", "server_died"])

@@ -863,6 +863,8 @@ def _relaunch(
         "state": "relaunching",
         "relaunch_t0": t0,
         "relaunch_abandoned": None,
+        # an app replaced alone would start with them again
+        "start_arguments": bool(getattr(a, "app_arguments", None)),
         # who works on it, and from which app: the supervisor finishes what a command leaves that is killed (relaunch_left)
         "relaunch_by": {
             "t0": t0,
@@ -903,6 +905,10 @@ def _relaunch(
 
     if appdata.begins_a_test(a):
         body["forget_scene"] = True
+    if words := getattr(a, "app_arguments", None):  # of this start alone (a flow's)
+        body["app_arguments"] = list(words)
+    if body["clear_state"] and getattr(a, "keep_permissions", False):
+        body["keep_permissions"] = True
     if staged:  # lab 2 C55: the next app on the same device; lab 4 L4-0140: restaged, verified, never ignored
         body.update(
             app=staged["app"],

@@ -68,14 +68,15 @@ export interface Grid {
  *  open phone has the screen to itself and the session waits behind one button */
 export const inHand = (w: number, h: number) => w < 840 || h < 500
 
-export const BAR = 48 // the row of buttons under an open phone, or the columns beside it when the page lies on its side
+export const BAR = 48 // the columns beside an open phone when the page lies on its side
+export const FOOT = 60 // the line under it when the page stands
 const EDGE = 8
 
 /** the open phone in the hand: as large as the room allows, never above the device's own size at 1x. sideways: the buttons
  *  stand beside it, where the room is */
 export function handSize(W: number, H: number, aspect = ASPECT, maxW = 402): { w: number; h: number; sideways: boolean } {
   const sideways = W > H
-  const [roomW, roomH] = sideways ? [W - 2 * BAR, H - 4] : [W, H - BAR - EDGE]
+  const [roomW, roomH] = sideways ? [W - 2 * BAR, H - 4] : [W - 2 * EDGE, H - FOOT - EDGE]
   const w = Math.max(1, Math.min(maxW, Math.floor(roomW), Math.floor(roomH / aspect)))
   return { w, h: Math.round(w * aspect), sideways }
 }
@@ -99,9 +100,55 @@ export function grid(n: number, W: number, H: number, aspect = ASPECT, minW = MI
   return { w, cols, rows: Math.ceil(n / cols), scrolls: true }
 }
 
-/** the focused phone: as tall as the window allows, never above the device's own size at 1x */
-export function focusSize(W: number, H: number, aspect = ASPECT, maxW = 402): { w: number; h: number } {
-  const h = Math.max(320, H)
-  const w = Math.min(maxW, Math.floor(h / aspect), Math.floor(W))
-  return { w, h: Math.round(w * aspect) }
+// ---- the stage: one phone in the middle of the page and one line under it --------------------------------------------
+// The opening (src/boot.ts) draws the phone before the page's own code is there, and the page then draws it again: both ask
+// here, so that the second phone stands exactly on the first.
+
+/** an iPhone 17's glass and metal around its screen, as a share of the screen's width: 2.45 mm on each side of 66.6 mm */
+export const BODY = 14.8 / 402
+export const LINE = 84 // the room of the one line under the phone, on a desk
+const SKY = 28 // above it
+const SIDE = 24 // beside it, at the least
+export const PANEL = 360 // the calls, beside the phone
+export const PANEL_GAP = 64
+
+export interface Stage {
+  /** the screen, without the body: its size and where it stands on the page */
+  w: number
+  h: number
+  x: number
+  y: number
+  /** how thick the body is around it; 0 in the hand, where the screen has all the room there is */
+  body: number
+  /** in the hand, with the page on its side: the line stands beside the phone */
+  sideways: boolean
+}
+
+export interface Room {
+  w: number
+  h: number
+  safe?: { t: number; r: number; b: number; l: number }
+}
+
+/** where the phone stands. screen: its own, in points (null: not known yet, an iPhone 17's); panel: the calls stand beside it */
+export function stage(vp: Room, screen: Screen | null = null, panel = false): Stage {
+  const safe = vp.safe || { t: 0, r: 0, b: 0, l: 0 }
+  const aspect = screen ? screen.h / screen.w : ASPECT
+  const most = screen ? screen.w : 402
+  if (inHand(vp.w, vp.h)) {
+    const W = vp.w - safe.l - safe.r
+    const H = vp.h - safe.t - safe.b
+    const s = handSize(W, H, aspect, most)
+    const room = s.sideways ? H : H - FOOT
+    return { ...s, x: safe.l + Math.round((W - s.w) / 2), y: safe.t + Math.round((room - s.h) / 2), body: 0 }
+  }
+  const beside = panel ? PANEL + PANEL_GAP : 0
+  // the thickness goes by the phone's narrow side: one on its side is as thick as it was upright
+  const thick = aspect >= 1 ? BODY : BODY * aspect
+  const W = vp.w - beside - 2 * SIDE
+  const H = vp.h - SKY - LINE
+  const w = Math.max(1, Math.floor(Math.min(most, W / (1 + 2 * thick), H / (aspect + 2 * thick))))
+  const h = Math.round(w * aspect)
+  const body = Math.round(w * thick)
+  return { w, h, x: Math.round((vp.w - beside - w) / 2), y: SKY + Math.round((H - h) / 2), body, sideways: false }
 }

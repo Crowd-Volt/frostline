@@ -142,9 +142,9 @@ class FlowVisible(unittest.TestCase):
     def test_a_covered_candidate_past_the_first_sixteen_is_removed_and_an_index_sees_what_is_visible(self):
         # 18 labelled page rows the sheet covers, then the sheet's own row. The old check looked at the first 16 only.
         rows = [node(2 + k, 1, 'RCTViewComponentView', (16, 10 + 30 * k, 370, 24), 'Item %d' % k, hit=False, button=True) for k in range(18)]
-        sheet_row = node(50, 4, 'RCTViewComponentView', (16, 600, 370, 24), 'Item 99', hit=True, button=True)
+        sheet_row = node(50, 40, 'RCTViewComponentView', (16, 600, 370, 24), 'Item 99', hit=True, button=True)
         full = [node(0, -1, 'UIWindow', SCREEN), node(1, 0, 'UITransitionView', SCREEN, hit=False), *rows,
-                node(4, 0, 'UITransitionView', SCREEN, hit=True), node(5, 4, 'UIDimmingView', SCREEN, hit=False), sheet_row]
+                node(40, 0, 'UITransitionView', SCREEN, hit=True), node(41, 40, 'UIDimmingView', SCREEN, hit=False), sheet_row]
         default = [dict(r) for r in rows] + [dict(sheet_row)]
         for n in default:
             n.pop('hit', None)

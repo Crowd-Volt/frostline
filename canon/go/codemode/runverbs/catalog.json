@@ -290,6 +290,7 @@
     "--language",
     "--locale",
     "--timezone",
+    "--date",
     "--status-bar-941",
     "--status-bar-time",
     "--auto-allow-alerts",
@@ -946,7 +947,8 @@
    ],
    "flags": {
     "--hz": "N:240",
-    "--out": "PO"
+    "--out": "PO",
+    "--scale": "W"
    },
    "min_pos": 1,
    "pos": [
@@ -1504,18 +1506,18 @@
     "--minutes": "N:1440",
     "--name": "W",
     "--no-progress-retries": "N",
-    "--retry-tests-on-failure": "F",
-    "--test-iterations": "N",
     "--non-blinking-cursor": "W",
     "--only": "W+",
     "--prediction": "W",
     "--reduce-motion": "W",
     "--replace": "F",
+    "--retry-tests-on-failure": "F",
     "--runtime": "W",
     "--stall": "N",
     "--status-bar-time": "W",
     "--target": "W",
     "--test-hang": "N",
+    "--test-iterations": "N",
     "--time-scale": "N",
     "--xctestrun": "PI"
    },
@@ -1571,6 +1573,7 @@
     "--auto-allow-alerts": "F",
     "--clear-state": "F",
     "--cpus": "N:64",
+    "--date": "W",
     "--dev": "F",
     "--device-type": "W",
     "--instant-navigation": "F",

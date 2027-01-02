@@ -52,11 +52,6 @@ export const More = (p: P) => (
     <circle cx="12.5" cy="8" r=".9" fill="currentColor" stroke="none" />
   </Svg>
 )
-export const Plus = (p: P) => (
-  <Svg {...p}>
-    <path d="M8 3v10M3 8h10" />
-  </Svg>
-)
 export const Copy = (p: P) => (
   <Svg {...p}>
     <rect x="5.25" y="5.25" width="8" height="8" rx="1.75" />

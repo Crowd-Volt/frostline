@@ -223,6 +223,7 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"cleared": "number of cleared prior fakes", "in_force": "a fixed sentence", "hint": "a fixed sentence"},
 	"device-pause":      {"paused": "bool", "already": "bool"},
 	"device-resume":     {"paused": "bool", "already": "bool"},
+	"frame":             {"flags": "sentences of the core; why a frame has no picture may quote at most 80 printable characters of the display host"},
 	"device-home":       {"foreground": "bool", "frame_returned": "bool", "for_s": "number"},
 	"device-foreground": {"foreground": "bool", "frame_returned": "bool", "for_s": "number"},
 	"device-lock":       {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
