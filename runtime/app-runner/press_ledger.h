@@ -394,12 +394,44 @@ static int fl_press_move(const uint32_t *site, int i, uint32_t *out, uint32_t *f
     return 1;
 }
 
+/* Where a direct jump at SITE[i] goes, as an index from SITE; *ALWAYS: it is no condition (b). Anything else: i itself and 0. */
+static int64_t fl_press_jump(const uint32_t *site, int64_t i, int *always) {
+    uint32_t w = site[i];
+    int bits = (w & 0x7e000000u) == 0x36000000u ? 14 : (w & 0x7e000000u) == 0x34000000u || (w & 0xff000000u) == 0x54000000u ? 19 : (w & 0xfc000000u) == 0x14000000u ? 26 : 0;
+    *always = bits == 26;
+    if (!bits) return i;
+    return i + ((int64_t)((uint64_t)(w >> (bits == 26 ? 0 : 5)) << (64 - bits)) >> (64 - bits));
+}
+
+/* Are the 16 bytes at SITE one function's, and its entry alone? A function can be shorter: after an instruction that never goes on (b, brk, udf)
+ * the next word is the next function's, unless something before it jumps there. And a loop can come back to the second, third or fourth word,
+ * which would find half an address: looked for as far as the function's page goes, 1,024 words at most. */
+static int fl_press_fits(const uint32_t *site) {
+    int64_t reached = 0;   /* the last word that something before it leads to */
+    for (int i = 0; i < 4; i++) {
+        if (i > reached) return 0;
+        int always;
+        int64_t to = fl_press_jump(site, i, &always);
+        int ends = always || (site[i] & 0xffe0001fu) == 0xd4200000u || !(site[i] >> 16);
+        if (!ends && reached < i + 1) reached = i + 1;
+        if (to > reached && to < 4) reached = to;
+    }
+    int64_t rest = (int64_t)((4096 - ((uintptr_t)site & 4095)) / 4);
+    for (int64_t i = 4; i < rest && i < 1024; i++) {
+        int always;
+        int64_t to = fl_press_jump(site, i, &always);
+        if (to > 0 && to < 4) return 0;
+    }
+    return 1;
+}
+
 /* The way through a door, 40 words at most: look at the flag; closed: the moved instructions and on; open: fl_press_slow, which comes back
  * to the moved instructions. x16 and x17 are free at a function's entry. */
 enum { FL_PRESS_STUB = 48 };
 static int fl_press_stub(uint32_t *s, fl_door_t *d, uint32_t *site) {
     uint32_t far = 24;
     uint64_t flag = (uint64_t)(fl_press_keeps(d) ? &fl_press.open : &fl_press.armed), slow = (uint64_t)fl_press_slow, self = (uint64_t)d, on = (uint64_t)(site + 4);
+    if (!fl_press_fits(site)) return 0;
     memset(s, 0, FL_PRESS_STUB * 4);
     s[0] = 0x58000000u | 16u << 5 | 16;          /* ldr x16, flag   (word 16) */
     s[1] = 0xb9400210u;                          /* ldr w16, [x16] */

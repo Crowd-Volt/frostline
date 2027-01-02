@@ -5,7 +5,7 @@ A second `tap LABEL` on the same button goes without a wait only when the app sa
 wrong "nothing" is a tap on a page nobody has seen, so every doubt must end at "cannot tell":
 
 1. Doors: a function's first four instructions run at another place, whatever they are (an address load, a branch out, a branch among the
-   four); one that cannot be moved leaves every function as it was. Arguments, results and the registers Swift passes things in survive.
+   four); one that cannot be moved, that is shorter than what is written, or that a loop comes back into leaves every function as it was. Arguments, results and the registers Swift passes things in survive.
 2. Who called: the app's code on the stack counts, its main() under UIApplicationMain does not; a broken chain counts; an app's own
    -sendEvent: stands under what UIKit does and does not count.
 3. What counts: work for another queue, a delayed call, a thread, a timer due in a moment; not work for the main queue from the main thread.
@@ -64,11 +64,23 @@ __asm__(".text\n .balign 16\n"
         ".globl hard_adrp\n hard_adrp: stp x29, x30, [sp, #-16]!\n mov x29, sp\n adrp x9, t_word\n ldr w10, [x9, :lo12:t_word]\n add w0, w0, w10\n ldp x29, x30, [sp], #16\n ret\n"
         " .balign 16\n nop\n .globl hard_out\n hard_out: add x8, x0, #1\n mov w9, #1\n nop\n tbnz x8, #63, 1f\n mov x0, x8\n ret\n 1: mov x0, #-7\n ret\n"
         " .balign 16\n .globl hard_in\n hard_in: mov w4, #0\n b 2f\n 2: add x0, x0, #2\n add x0, x0, x4\n ret\n"
-        " .balign 16\n .globl hard_no\n hard_no: stp x29, x30, [sp, #-16]!\n bl t_leaf\n ldp x29, x30, [sp], #16\n ret\n t_leaf: ret\n");
+        " .balign 16\n .globl hard_no\n hard_no: stp x29, x30, [sp, #-16]!\n bl t_leaf\n ldp x29, x30, [sp], #16\n ret\n t_leaf: ret\n"
+        /* shorter than the 16 bytes that are written: what comes after is another function */
+        " .balign 16\n .globl short_b\n short_b: mov x0, #1\n b t_leaf\n mov x0, #2\n nop\n ret\n"
+        " .balign 16\n .globl short_brk\n short_brk: nop\n nop\n brk #1\n nop\n ret\n"
+        " .balign 16\n .globl short_udf\n short_udf: nop\n udf #0\n nop\n nop\n ret\n"
+        " .balign 16\n .globl short_self\n short_self: nop\n b short_self\n nop\n nop\n ret\n"
+        /* a loop that comes back to the third word */
+        " .balign 16\n .globl loop_in\n loop_in: mov x1, #3\n mov x2, #0\n 1: add x2, x2, #1\n sub x1, x1, #1\n cbnz x1, 1b\n mov x0, x2\n ret\n"
+        /* whole: something before the jump leads past it; the jump is the fourth word; a loop to the first */
+        " .balign 16\n .globl long_past\n long_past: cbz x0, 3f\n sub x0, x0, #1\n b t_leaf\n 3: mov x0, #9\n ret\n"
+        " .balign 16\n .globl long_b\n long_b: add x0, x0, #1\n nop\n nop\n b t_leaf\n"
+        " .balign 16\n .globl long_loop\n long_loop: nop\n nop\n nop\n nop\n sub x0, x0, #1\n cbnz x0, long_loop\n ret\n");
+void short_b(void); void short_brk(void); void short_udf(void); void short_self(void); void loop_in(void); int64_t long_past(int64_t); void long_b(void); void long_loop(void);
 int hard_adrp(int); int64_t hard_out(int64_t); int64_t hard_in(int64_t); void hard_no(void);
 __attribute__((visibility("default"))) uint32_t t_word = 40;
 
-static int refuse;   /* give one door the entry that cannot move */
+static void (*refuse)(void);   /* give one door an entry that cannot move */
 static int calls;
 static uint64_t seen[8];
 __attribute__((noinline)) static uint64_t plain(uint64_t a, uint64_t b, uint64_t c, uint64_t d, double e) {
@@ -80,7 +92,8 @@ static void *find(const char *symbol) {
     for (int i = 0; i < FL_DOORS; i++) if (!strcmp(symbol, fl_doors[i].symbol)) {
         if (!strcmp(symbol, "swift_task_create")) return (void *)hard_adrp;
         if (!strcmp(symbol, "dispatch_semaphore_signal")) return (void *)hard_out;
-        if (!strcmp(symbol, "pthread_cond_signal")) return refuse ? (void *)hard_no : (void *)hard_in;
+        if (!strcmp(symbol, "pthread_cond_signal")) return refuse ? (void *)refuse : (void *)hard_in;
+        if (!strcmp(symbol, "dispatch_group_notify_f")) return (void *)long_past;
         if (!strcmp(symbol, "pthread_create")) return (void *)(uintptr_t)(made + 16 * FL_DOORS);
         return made + 16 * i;
     }
@@ -152,6 +165,7 @@ __attribute__((noinline)) static void tests(void) {
         EXPECT(hard_adrp(2) == 42);
         EXPECT(hard_out(4) == 5 && hard_out(INT64_MIN) == -7);
         EXPECT(hard_in(3) == 5);
+        EXPECT(long_past(0) == 9 && long_past(5) == 4);
         register uint64_t self __asm__("x20") = 0x5e1f, async __asm__("x22") = 0xa51c;
         __asm__ volatile("" : "+r"(self), "+r"(async));
         system_calls("dispatch_after", 1, 2, 3, 4);
@@ -272,11 +286,17 @@ int main(void) {
     pthread_key_create(&fl_press.thread_key, fl_press_thread_ended);
     fl_press.image[0].from = (uintptr_t)__start_app; fl_press.image[0].to = (uintptr_t)__stop_app; fl_press.images = 1;
     /* one door that cannot be moved: nothing at all is written */
-    uint32_t before[4], after[4];
-    memcpy(before, made, 16); refuse = 1;
-    const char *bad = fl_press_open_doors(find);
-    memcpy(after, made, 16); refuse = 0;
-    EXPECT(bad && !strcmp(bad, "pthread_cond_signal") && !memcmp(before, after, 16) && !fl_doors[0].go);
+    void (*const no[])(void) = {hard_no, short_b, short_brk, short_udf, short_self, loop_in};
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) {
+        uint32_t before[4], after[4], entry[8];
+        memcpy(before, made, 16); memcpy(entry, (void *)no[i], 32); refuse = no[i];
+        const char *bad = fl_press_open_doors(find);
+        memcpy(after, made, 16); refuse = NULL;
+        if (!bad || strcmp(bad, "pthread_cond_signal") || memcmp(before, after, 16) || memcmp(entry, (void *)no[i], 32) || fl_doors[0].go) {
+            printf("entry %zu was not refused (%s)\n", i, bad ?: "no word"); return 1;
+        }
+    }
+    EXPECT(fl_press_fits((uint32_t *)(uintptr_t)long_b) && fl_press_fits((uint32_t *)(uintptr_t)long_loop));
     EXPECT(!fl_press_open_doors(find) && fl_doors[0].go);
     uint64_t go = fl_doors[0].go;
     EXPECT(!fl_press_open_doors(find) && fl_doors[0].go == go);   /* again: nothing to do */
