@@ -64,7 +64,7 @@ func Select(o *Options) ([]Flow, error) {
 			chosen = append(chosen, glob)
 		}
 	}
-	if len(chosen) == 0 {
+	if len(left) != 0 && len(chosen) == 0 {
 		return nil, fmt.Errorf("the flows: of %s only leave flows out (!%s), so none would run: add a glob that chooses them, for example \"*\"", filepath.Base(o.Config), left[0])
 	}
 	runs, err := compileGlobs(chosen)

@@ -161,6 +161,13 @@ func TestGlobsLeaveFlowsOutAndChooseAsMaestroDoes(t *testing.T) {
 			t.Errorf("%s chose %v %v, want %s", c.globs, got, err, c.want)
 		}
 	}
+	// a list with nothing in it is no choice: the folder's own flows run
+	for _, empty := range []string{"flows: []\n", "flows:\n", "flows:\nexcludeTags: [lab]\n"} {
+		put(t, filepath.Join(dir, "config.yaml"), empty)
+		if flows, err := suite.Select(&suite.Options{Dir: dir, Config: filepath.Join(dir, "config.yaml")}); err != nil || len(flows) != 1 || flows[0].Rel != "top.yaml" {
+			t.Errorf("%q chose %v %v", empty, flows, err)
+		}
+	}
 	for globs, want := range map[string]string{`"!e2e/*"`: "only leave flows out", `"{e2e/*"`: "not a glob", `"e2e/["`: "not a glob", `"!../x"`: "not a glob"} {
 		put(t, filepath.Join(dir, "config.yaml"), "flows:\n  - \"*\"\n  - "+globs+"\n")
 		if want == "only leave flows out" {
