@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Kind } from './contract'
 import type { Host } from './host'
 
@@ -67,12 +67,15 @@ export function useKeyboard(): number {
   return h
 }
 
-/** the #d= part of the address: which device is in focus */
-export function useHashDevice(): [string | null, (d: string | null, o?: { replace?: boolean }) => void] {
-  const read = () => new URLSearchParams(location.hash.replace(/^#/, '')).get('d')
-  const [d, setD] = useState<string | null>(read)
+/** the address: which device is open (#d=), or that all of them are wanted (#all=1). Neither: the page chooses */
+export function useHashDevice(): [string | null, boolean, (d: string | null, o?: { replace?: boolean }) => void] {
+  const read = () => {
+    const h = new URLSearchParams(location.hash.replace(/^#/, ''))
+    return { d: h.get('d'), all: h.has('all') }
+  }
+  const [at, setAt] = useState(read)
   useEffect(() => {
-    const on = () => setD(read())
+    const on = () => setAt(read())
     addEventListener('hashchange', on)
     addEventListener('popstate', on)
     return () => {
@@ -80,18 +83,19 @@ export function useHashDevice(): [string | null, (d: string | null, o?: { replac
       removeEventListener('popstate', on)
     }
   }, [])
-  const set = (next: string | null, o?: { replace?: boolean }) => {
+  const set = useCallback((next: string | null, o?: { replace?: boolean }) => {
     const h = new URLSearchParams(location.hash.replace(/^#/, ''))
+    h.delete('d')
+    h.delete('all')
     if (next) h.set('d', next)
-    else h.delete('d')
-    const s = h.toString()
+    else h.set('all', '1')
     // zooming in and out are places you can go back to; a device that went away is replaced, not kept
-    const url = location.pathname + location.search + (s ? '#' + s : '')
+    const url = location.pathname + location.search + '#' + h.toString()
     if (o?.replace) history.replaceState(null, '', url)
     else history.pushState(null, '', url)
-    setD(next)
-  }
-  return [d, set]
+    setAt({ d: next, all: !next })
+  }, [])
+  return [at.d, at.all, set]
 }
 
 export function useNow(ms: number): number {

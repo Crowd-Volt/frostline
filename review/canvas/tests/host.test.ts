@@ -146,3 +146,24 @@ test('a phone is shown as its app stands, whoever turned it, and the page hears 
   quiet()
   off()
 })
+
+test('a host too busy to list its phones, or out of reach, takes none of them from the page', async () => {
+  const host = new Host('http://127.0.0.1:1', 'T'.repeat(43))
+  const row = { name: 'phone', app: 'Toy.app', state: 'ready', standby: false }
+  let says = () => Response.json({ devices: [row], scope: 'host', device: null })
+  Object.assign(host, { authed: async () => says(), appsAsked: true })
+  await host.refresh()
+  assert.deepEqual([host.status, host.devices.length, host.lostAt], ['ok', 1, null])
+  says = () => Response.json({ error: 'busy' }, { status: 503 })
+  await host.refresh()
+  assert.deepEqual([host.status, host.devices.length, host.lostAt], ['ok', 1, null], 'busy: nothing is wrong with the link')
+  says = () => {
+    throw new TypeError('Failed to fetch')
+  }
+  await host.refresh()
+  assert.deepEqual([host.status, host.devices.length], ['ok', 1])
+  assert.notEqual(host.lostAt, null, 'the link is down, and since when')
+  says = () => Response.json({ devices: [row], scope: 'host', device: null })
+  await host.refresh()
+  assert.equal(host.lostAt, null)
+})

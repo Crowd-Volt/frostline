@@ -6,11 +6,11 @@ import { useEffect, useRef } from 'react'
 import { type Viewport, useKeyboard } from '../lib/hooks'
 import { cx } from './ui/primitives'
 
-export function Sheet({ open, onClose, sideways, tall, vp, label, children }: { open: boolean; onClose: () => void; sideways: boolean; tall: boolean; vp: Viewport; label: string; children: ReactNode }) {
-  return <AnimatePresence>{open ? <Panel onClose={onClose} sideways={sideways} tall={tall} vp={vp} label={label}>{children}</Panel> : null}</AnimatePresence>
+export function Sheet({ open, onClose, sideways, rows, vp, label, children }: { open: boolean; onClose: () => void; sideways: boolean; rows: number; vp: Viewport; label: string; children: ReactNode }) {
+  return <AnimatePresence>{open ? <Panel onClose={onClose} sideways={sideways} rows={rows} vp={vp} label={label}>{children}</Panel> : null}</AnimatePresence>
 }
 
-function Panel({ onClose, sideways, tall, vp, label, children }: { onClose: () => void; sideways: boolean; tall: boolean; vp: Viewport; label: string; children: ReactNode }) {
+function Panel({ onClose, sideways, rows, vp, label, children }: { onClose: () => void; sideways: boolean; rows: number; vp: Viewport; label: string; children: ReactNode }) {
   const reduce = useReducedMotion()
   const drag = useDragControls()
   const box = useRef<HTMLDivElement>(null)
@@ -27,7 +27,7 @@ function Panel({ onClose, sideways, tall, vp, label, children }: { onClose: () =
   return (
     <div className="pointer-events-auto fixed inset-0 z-50">
       <motion.div
-        className="absolute inset-0 touch-none bg-black/45"
+        className="absolute inset-0 touch-none bg-black/25"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
@@ -48,8 +48,8 @@ function Panel({ onClose, sideways, tall, vp, label, children }: { onClose: () =
         }}
         className={cx('absolute flex flex-col bg-raised shadow-[0_0_60px_rgba(0,0,0,0.35)] outline-none', sideways ? 'top-0 right-0 rounded-l-[20px]' : 'inset-x-0 mx-auto max-w-[520px] rounded-t-[20px]')}
         style={{
-          // with nothing to list yet it is only as high as what it says
-          ...(tall || sideways ? { height: most } : { maxHeight: most }),
+          // as high as what is on it, so that the phone behind it is seen as long as there is room
+          height: sideways ? most : Math.min(most, 64 + Math.max(1, rows) * 46),
           ...(sideways
             ? { width: Math.min(420, Math.round(vp.w * 0.56)) + vp.safe.r, paddingRight: vp.safe.r, paddingTop: vp.safe.t, paddingBottom: keyboard ? 0 : vp.safe.b }
             : { bottom: keyboard, paddingBottom: keyboard ? 0 : vp.safe.b }),

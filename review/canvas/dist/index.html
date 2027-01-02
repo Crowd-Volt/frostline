@@ -7,12 +7,78 @@
     <meta name="referrer" content="no-referrer" />
     <title>Frostline</title>
     <link rel="icon" type="image/svg+xml" href="/canvas/favicon.svg" />
-    <script type="module" crossorigin src="/canvas/assets/index-C9nj7XBs.js"></script>
+    <!-- what the opening draws with (src/boot.ts), before the page's own styles are there; the page's phone wears the same -->
+    <style>
+      :root {
+        --room: #0a0a0a;
+        --plate: #2b2b2e;
+        --body: linear-gradient(100deg, #77777c, #3b3b3e 9%, #2c2c2f 50%, #3b3b3e 91%, #6d6d72);
+        --glass: #050506;
+        --cast: 0 1px 1px rgb(0 0 0 / 0.5), 0 34px 70px -18px rgb(0 0 0 / 0.75);
+        --safe-t: env(safe-area-inset-top, 0px);
+        --safe-r: env(safe-area-inset-right, 0px);
+        --safe-b: env(safe-area-inset-bottom, 0px);
+        --safe-l: env(safe-area-inset-left, 0px);
+      }
+      .devices {
+        --room: #131314;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: light) {
+        .devices {
+          --room: #f4f4f5;
+          --plate: #e8e8eb;
+          --body: linear-gradient(100deg, #a9a9ae, #59595d 9%, #47474a 50%, #59595d 91%, #9c9ca1);
+          --cast: 0 1px 2px rgb(0 0 0 / 0.16), 0 36px 64px -20px rgb(0 0 0 / 0.3);
+        }
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--room);
+      }
+      #opening {
+        position: fixed;
+      }
+      .phone-body {
+        position: absolute;
+        background: var(--body);
+        box-shadow: var(--cast);
+      }
+      /* the glass: all of the body but the metal's own edge */
+      .phone-body::after {
+        content: "";
+        position: absolute;
+        inset: max(1.5px, 0.7%);
+        border-radius: inherit;
+        background: var(--glass);
+      }
+      .phone-screen {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        border-radius: inherit;
+        background: var(--plate);
+      }
+      .phone-screen canvas {
+        position: absolute;
+        left: 0;
+        top: 0;
+      }
+      /* the last picture this browser has of it: sharp, and dimmed, for it is not live yet. The live one wakes the phone */
+      .phone-screen canvas[data-last] {
+        opacity: 0.6;
+      }
+    </style>
+    <script type="module" crossorigin src="/canvas/assets/index-Ca3T7puS.js"></script>
     <link rel="modulepreload" crossorigin href="/canvas/assets/react-DO2UUywl.js">
-    <link rel="modulepreload" crossorigin href="/canvas/assets/motion-DT5Lwtzj.js">
-    <link rel="stylesheet" crossorigin href="/canvas/assets/index-C5hrpAvM.css">
+    <link rel="modulepreload" crossorigin href="/canvas/assets/motion-DbLKJHSi.js">
   </head>
   <body>
+    <script>"use strict";(()=>{var q=new Uint32Array([1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298]);function p(e){let t=e instanceof Uint8Array?e:new Uint8Array(e),n=t.length,r=n-n%64,o=new Uint8Array(n%64<56?64:128);o.set(t.subarray(r)),o[n%64]=128;let i=new DataView(o.buffer);i.setUint32(o.length-8,Math.floor(n/536870912)),i.setUint32(o.length-4,n*8>>>0);let s=new Uint32Array([1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225]),a=new Uint32Array(64),l=(c,d)=>{for(let u=0;u<16;u++,d+=4)a[u]=c[d]<<24|c[d+1]<<16|c[d+2]<<8|c[d+3];for(let u=16;u<64;u++){let b=a[u-15],x=a[u-2],k=(b>>>7|b<<25)^(b>>>18|b<<14)^b>>>3,U=(x>>>17|x<<15)^(x>>>19|x<<13)^x>>>10;a[u]=a[u-16]+k+a[u-7]+U|0}let f=s[0],g=s[2],w=s[3],h=s[4],m=s[5],y=s[6],M=s[7],A=s[1];for(let u=0;u<64;u++){let b=(h>>>6|h<<26)^(h>>>11|h<<21)^(h>>>25|h<<7),x=M+b+(h&m^~h&y)+q[u]+a[u]|0,U=((f>>>2|f<<30)^(f>>>13|f<<19)^(f>>>22|f<<10))+(f&A^f&g^A&g)|0;M=y,y=m,m=h,h=w+x|0,w=g,g=A,A=f,f=x+U|0}s[0]+=f,s[1]+=A,s[2]+=g,s[3]+=w,s[4]+=h,s[5]+=m,s[6]+=y,s[7]+=M};for(let c=0;c<r;c+=64)l(t,c);for(let c=0;c<o.length;c+=64)l(o,c);return Array.from(s,c=>c.toString(16).padStart(8,"0")).join("")}var j="frostline.last";var S=e=>Uint8Array.from(e,t=>t.charCodeAt(0)&255),Y=e=>Uint8Array.from(e.match(/../g)||[],t=>parseInt(t,16)),J=e=>p(S("frostline-view last of "+e)).slice(0,16);function V(e,t,n){let r=p(S(`frostline-view last ${e} ${t}`)),o=new Uint8Array(n.length);for(let i=0;i<n.length;i+=32){let s=Y(p(S(`${r} ${i/32}`)));for(let a=0;a<32&&i+a<n.length;a++)o[i+a]=n[i+a]^s[a]}return o}var E=(e,t,n)=>V(e,t,S(atob(n)));function W(){try{let e=JSON.parse(localStorage.getItem(j)||"[]");return Array.isArray(e)?e.filter(t=>t&&["of","salt","what","type","data"].every(n=>typeof t[n]=="string")):[]}catch{return[]}}function F(e,t){try{let n=JSON.parse(new TextDecoder().decode(E(e,t.salt+"w",t.what)));return typeof n?.name=="string"&&n.w>0&&n.h>0?n:null}catch{return null}}function O(e){let t=J(e);return W().filter(n=>n.of===t).flatMap(n=>{let r=F(e,n);return r?[{...r,picture:()=>{try{return new Blob([E(e,n.salt,n.data)],{type:n.type})}catch{return null}}}]:[]}).sort((n,r)=>r.at-n.at)}var I=2.174129353233831,z=55/402;function R(e,t){let{w:n,h:r}=t||{w:402,h:874};return{height:Math.round(e*r/n),radius:Math.round(e*z*402/n)}}var X=(e,t)=>e<840||t<500,Q=48,N=60,Z=8;function tt(e,t,n=I,r=402){let o=e>t,[i,s]=o?[e-2*Q,t-4]:[e,t-N-Z],a=Math.max(1,Math.min(r,Math.floor(i),Math.floor(s/n)));return{w:a,h:Math.round(a*n),sideways:o}}var T=14.8/402,et=84,$=28,nt=24,rt=360,ot=64;function C(e,t=null,n=!1){let r=e.safe||{t:0,r:0,b:0,l:0},o=t?t.h/t.w:I,i=t?t.w:402;if(X(e.w,e.h)){let w=e.w-r.l-r.r,h=e.h-r.t-r.b,m=tt(w,h,o,i),y=m.sideways?h:h-N;return{...m,x:r.l+Math.round((w-m.w)/2),y:r.t+Math.round((y-m.h)/2),body:0}}let s=n?rt+ot:0,a=o>=1?T:T*o,l=e.w-s-2*nt,c=e.h-$-et,d=Math.max(1,Math.floor(Math.min(i,l/(1+2*a),c/(o+2*a)))),f=Math.round(d*o),g=Math.round(d*a);return{w:d,h:f,x:Math.round((e.w-s-d)/2),y:$+Math.round((c-f)/2),body:g,sideways:!1}}var st=5e3,P=class extends Error{why;constructor(t){super("not sent: "+t),this.name="Unproven",this.why=t}};var B=new TextEncoder;function G(e){return Array.from(e,t=>t.toString(16).padStart(2,"0")).join("")}function H(e){let t=new Uint8Array(e.length/2);for(let n=0;n<t.length;n++)t[n]=parseInt(e.slice(2*n,2*n+2),16);return t}function L(e,t){let n=new Uint8Array(e.length+t.length);return n.set(e),n.set(t,e.length),n}async function _(e,t,n=globalThis.crypto?.subtle??null){let r=B.encode(e),o=B.encode(t);if(n){let a=await n.importKey("raw",r,{name:"HMAC",hash:"SHA-256"},!1,["sign"]);return G(new Uint8Array(await n.sign("HMAC",a,o)))}let i=new Uint8Array(64);i.set(r.length>64?H(p(r)):r);let s=a=>i.map(l=>l^a);return p(L(s(92),H(p(L(s(54),o)))))}function at(e,t){if(e.length!==t.length)return!1;let n=0;for(let r=0;r<e.length;r++)n|=e.charCodeAt(r)^t.charCodeAt(r);return n===0}var v=class{origin;secret;at=-1/0;holding=0;asking=null;fetcher;now;random;constructor(t,n,r={}){this.origin=t,this.secret=n,this.fetcher=r.fetch||((o,i)=>fetch(o,i)),this.now=r.now||(()=>performance.now()),this.random=r.random||(o=>crypto.getRandomValues(new Uint8Array(o)))}get hasToken(){return!!this.secret}valid(){return this.holding>0||this.now()-this.at<st}lost(){this.at=-1/0,this.holding=0}hold(){this.holding++;let t=!1;return()=>{t||(t=!0,this.lost())}}ensure(){return this.secret?this.valid()?Promise.resolve("ok"):(this.asking||(this.asking=this.ask().finally(()=>this.asking=null)),this.asking):Promise.resolve("token")}host(){return(this.origin?new URL(this.origin).host:location.host).toLowerCase()}async ask(){let t=G(this.random(16)),n=(await _(this.secret,"frostline-view id")).slice(0,16),r;try{r=await this.fetcher(`${this.origin}/v1/proof?k=${n}&n=${t}`,{cache:"no-store",credentials:"omit"})}catch{return"offline"}if(r.status===401)return"token";if(r.status===429)return"busy";if(!r.ok)return"foreign";let o=await r.json().catch(()=>null),i=await _(this.secret,`frostline-view proof ${this.host()} ${t}`);return typeof o?.proof!="string"||!at(o.proof,i)?"foreign":(this.at=this.now(),"ok")}async request(t,n={}){let r=await this.ensure();if(r!=="ok")throw new P(r);let o={...n.headers||{},Authorization:"Bearer "+this.secret};try{return await this.fetcher(this.origin+t,{...n,headers:o})}catch(i){throw this.lost(),i}}async token(){return await this.ensure()==="ok"?this.secret:null}};var K="frostline.token";function it(){let e=new URLSearchParams(location.hash.replace(/^#/,"")),t=e.get("t")||"";if(!t)return sessionStorage.getItem(K)||"";sessionStorage.setItem(K,t),e.delete("t");let n=e.toString();return history.replaceState(null,"",location.pathname+location.search+(n?"#"+n:"")),t}function ct(){let e=getComputedStyle(document.documentElement),t=o=>parseFloat(e.getPropertyValue("--safe-"+o))||0,{clientWidth:n,clientHeight:r}=document.documentElement;return{w:n,h:r,safe:{t:t("t"),r:t("r"),b:t("b"),l:t("l")}}}var lt=e=>`${encodeURIComponent(e)}:calls%2Bframes`;function D(){if(/^\/r\//.test(location.pathname))return;document.documentElement.classList.add("devices"),document.querySelector("meta[name=viewport]")?.setAttribute("content","width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover");let e=new URLSearchParams(location.hash.replace(/^#/,"")),t=it();if(!t)return;let n=new v("",t),r=O(t),o=e.has("all"),i=e.get("d")||(!o&&r[0]?.alone?r[0].name:null),s=r.find(l=>l.name===i)||null,a={token:t,proof:n,device:i,picture:null,stream:null,last:s,drawn:!o&&(!!i||!r.length),devices:n.request("/v1/devices",{cache:"no-store"})};a.devices?.catch(()=>{}),i&&ut(a,i),globalThis.frostlineOpening=a,a.drawn&&ht(a,s?.picture()??null)}function ut(e,t){let n=lt(t),r=new AbortController,o=e.proof.request(`/v1/stream?d=${n}&tiles=1`,{signal:r.signal,cache:"no-store"});o.catch(()=>{}),e.stream={key:n,answer:o,abort:r}}function ht(e,t){let n=e.last&&{w:e.last.w,h:e.last.h},r=C(ct(),n),o=document.createElement("div");o.id="opening";let{radius:i}=R(r.w,n);if(o.style.cssText=`left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;border-radius:${i}px`,r.body){let l=document.createElement("i");l.className="phone-body",l.style.cssText=`inset:${-r.body}px;border-radius:${i+r.body}px`,o.append(l)}let s=document.createElement("div");if(s.className="phone-screen",s.dataset.plate="",o.append(s),document.body.append(o),!t||!e.last)return;let a=e.last.turn;createImageBitmap(t).then(l=>{e.picture=l;let c=document.createElement("canvas");c.width=l.width,c.height=l.height,c.dataset.last="",c.style.cssText=ft(r.w,r.h,a),c.getContext("2d")?.drawImage(l,0,0),s.append(c)}).catch(()=>{})}function ft(e,t,n){if(!n)return`width:${e}px;height:${t}px`;let[r,o]=n===180?[e,t]:[t,e];return`width:${r}px;height:${o}px;transform-origin:0 0;transform:translate(${n===270?0:e}px,${n===90?0:t}px) rotate(${n}deg)`}D();})();</script>
+    <link rel="stylesheet" crossorigin href="/canvas/assets/index-BAysqxc-.css">
     <div id="root"></div>
   </body>
 </html>
