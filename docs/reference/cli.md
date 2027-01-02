@@ -374,6 +374,7 @@ Commands
   face-id        enroll a face, or answer an app that asks for Face ID
   profile        which of the app's functions use the CPU, and what held its main thread up
   memory         what the app lost in memory, what stays behind, and who holds an object
+  now-playing    what the app tells the lock screen that it plays, and the buttons there
   location       set a location or a route
   keyboard       use another app's keyboard
   accessibility  text size, contrast, less motion

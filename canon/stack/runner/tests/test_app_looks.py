@@ -123,10 +123,10 @@ class Wiring(unittest.TestCase):
             self.assertNotRegex(source, r'@\([^@;?]*(?:[<>]=?|==|!=|&&|\|\|)[^@;?]*\)[,}]')
 
     def test_built_and_called(self):
-        for name, command in (('cpu_profile.m', 'fl_profile_command'), ('app_memory.m', 'fl_memory_command')):
+        for name, command in (('cpu_profile.m', 'fl_profile_command'), ('app_memory.m', 'fl_memory_command'), ('now_playing.m', 'fl_playing_command')):
             self.assertEqual(RUN.count(f"'{name}')"), 1)
             self.assertIn(f'{command}(verb, argument, result)', TEXT_INPUT)
-        self.assertRegex(TEXT_INPUT, r'hasPrefix:@"profile-"\] \|\| \[verb hasPrefix:@"memory-"\]\)')
+        self.assertRegex(TEXT_INPUT, r'hasPrefix:@"profile-"\] \|\| \[verb hasPrefix:@"memory-"\] \|\| \[verb hasPrefix:@"playing-"\]\)')
 
 
 if __name__ == '__main__':
