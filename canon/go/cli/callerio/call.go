@@ -17,15 +17,18 @@ func WithEnviron(ctx context.Context, environ []string) context.Context {
 	return context.WithValue(ctx, environKey{}, environ)
 }
 
-// KeptEnv is the part of the call's environment a call carries, the variables the catalog keeps: the environment ctx was handed
-// (WithEnviron), else this process's.
-func KeptEnv(ctx context.Context, keep []string) map[string]string {
-	environ, handed := ctx.Value(environKey{}).([]string)
-	if !handed {
-		environ = os.Environ()
+// environ is the environment ctx was handed (WithEnviron), else this process's.
+func environ(ctx context.Context) []string {
+	if handed, ok := ctx.Value(environKey{}).([]string); ok {
+		return handed
 	}
+	return os.Environ()
+}
+
+// KeptEnv is the part of the call's environment a call carries, the variables the catalog keeps.
+func KeptEnv(ctx context.Context, keep []string) map[string]string {
 	env := make(map[string]string)
-	for _, entry := range environ {
+	for _, entry := range environ(ctx) {
 		name, value, _ := strings.Cut(entry, "=")
 		if schema.EnvKept(keep, name, value) {
 			env[name] = value

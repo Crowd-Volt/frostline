@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -467,6 +468,9 @@ func runTry(ctx context.Context, env Env, o *Options, f Flow, h *hostWait, devic
 		args = append(args, "--app", o.App, "--output", out)
 	}
 	args = append(args, o.Pass...)
+	if shard, err := strconv.Atoi(strings.TrimPrefix(device, DevicePrefix)); err == nil { // which of the devices, as Maestro's flows ask
+		args = append(args, "-e", fmt.Sprintf("MAESTRO_SHARD_ID=%d", shard), "-e", fmt.Sprintf("MAESTRO_SHARD_INDEX=%d", shard-1))
+	}
 	for {
 		a0 := env.Now()
 		code, last := callLogged(ctx, env, device, args, fmt.Sprintf("%s.try%d.log", out, n))

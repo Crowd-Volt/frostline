@@ -15049,7 +15049,11 @@ def _flow_when(s, when, env, scope, state=None):
             if str(MAE.substitute(v, env, scope)).lower() != 'ios':
                 return False, 'platform %s' % v
         elif k == 'true':
-            if not MAE.truthy(MAE.substitute(v, env, scope) if isinstance(v, str) else v):
+            try:
+                holds = MAE.truthy(MAE.substitute(v, env, scope) if isinstance(v, str) else v)
+            except MAE.NotSet:   # as in Maestro: `when: {true: ${SMOKE}}` is the way to ask for -e SMOKE=true
+                holds = False
+            if not holds:
                 return False, 'true: false'
         else:
             # Control-only conditions can run before a nested launchApp.
@@ -15131,7 +15135,7 @@ class _FlowRun:
             text = file.read_text('utf-8')
         except (OSError, UnicodeDecodeError) as e:
             raise StepFailed(f'runScript: {file.name} cannot be read as text') from e
-        child = env.child(MAE.substitute(a.get('env') or {}, env, self.scope()))
+        child = env.child(env.values(a.get('env'), self.scope()))
         try:
             said = self.script(text, child)[1]
         except StepFailed as e:
@@ -15224,7 +15228,7 @@ class _FlowRun:
             self.state.pop('_settle_floor', None)  # runner-handled commands bypass _flow_step
         if cmd in ('runFlow', 'retry', 'repeat'):
             a = st['arg']
-            sub, base_env = st.get('sub'), env
+            sub, own = st.get('sub'), st.get('sub_env')
             if cmd == 'repeat':   # Maestro: the condition is checked before each round, at most `times` rounds
                 times, k = int(MAE.substitute(a.get('times', FLOW_MAX_STEPS), env, self.scope())), 0
                 while k < times and (not a.get('when') or _flow_when(self.state.get('session'), a['when'], env, self.scope(), self.state)[0]):
@@ -15249,10 +15253,9 @@ class _FlowRun:
                 p, sub_header, sub = _flow_file(st['base'], rel, stack, {}, {'files': 0, 'commands': collections.Counter()}, {},
                                                self.state.get('flow_app_id'))
                 here = p
-                base_env = env.child(sub_header.get('env') or {})
-            elif st.get('sub_env'):
-                base_env = env.child(st['sub_env'])
-            child = base_env.child(MAE.substitute(a.get('env') or {}, env, self.scope()))
+                own = sub_header.get('env')
+            given = env.values(a.get('env'), self.scope())
+            child = env.child(env.child(given).values(own, self.scope())).child(given)
             self.files.append(here)
             try:
                 if cmd == 'runFlow':
@@ -15470,7 +15473,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if a.dry_run:
         try:
             scripts = {'runScript', 'evalScript'} & set(stats['commands'])
-            variables = sorted(MAE.names_used([st['arg'] for st in steps if st['cmd'] != 'evalScript'], lenient=bool(scripts)))
+            variables = sorted(MAE.names_used([header.get('env'), *(st['arg'] for st in steps if st['cmd'] != 'evalScript')], lenient=bool(scripts)))
         except MAE.ExprError as error:
             raise Fail('usage', str(error), file=a.file) from None
         return {'ok': True, 'file': a.file, 'name': header.get('name'), 'steps': len(steps), 'dry_run': True,
@@ -15487,8 +15490,12 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             box['dir'] = Path(a.output) if a.output else Path(s0['run']) / 'flows' / ('%s-%s' % (name, time.strftime('%H%M%S', time.gmtime())))
             box['dir'].mkdir(parents=True, exist_ok=True)
         return box.get('dir')
-    env = MAE.Env(cli_env).child(header.get('env') or {})
+    cli_env = {**cli_env, **MAE.run_names(Path(a.file), DEVICE, cli_env)}
     runner = _FlowRun(out_dir_fn, MAE.Env(cli_env))
+    try:
+        env = MAE.Env(cli_env).child(MAE.Env(cli_env).values(header.get('env'), runner.scope()))
+    except MAE.ExprError as error:
+        raise Fail('usage', red(str(error)), file=a.file) from None
     runner.state['strict'] = bool(getattr(a, 'strict', False))   # lab 5 r7
     runner.state['observe'] = bool(getattr(a, 'observe', False))
     runner.state['flow_app_id'] = header.get('appId')
