@@ -42,11 +42,16 @@ func TestAFingerThatStopsIsSeenToStop(t *testing.T) {
 			rest = append(rest, at)
 		}
 	}
-	if len(rest) < 4 || rest[0].phase != 1 || rest[1].phase != 1 || rest[2].phase != 3 {
+	if len(rest) < 6 {
 		t.Fatalf("the rest is %+v", rest)
 	}
-	if off := rest[0].y - 440; math.Abs(off-1.0/3) > 1e-9 || rest[1].y != 440 || rest[1].at-rest[0].at != 16 {
-		t.Errorf("it goes back by %g and returns to %g after %d ms", off, rest[1].y, rest[1].at-rest[0].at)
+	for i, thirds := range []float64{1, 2, 1, 0} {
+		if at := rest[i]; at.phase != 1 || math.Abs(at.y-440-thirds/3) > 1e-9 || at.at != rest[0].at+int64(16*i) {
+			t.Errorf("nudge %d is %+v, %g thirds of a point back were due", i, at, thirds)
+		}
+	}
+	if rest[3].y != 440 || rest[4].phase != 3 {
+		t.Errorf("after the nudges it is at %+v, then %+v", rest[3], rest[4])
 	}
 	if last := rest[len(rest)-1]; last.phase != 2 || last.x != 200 || last.y != 440 {
 		t.Errorf("it lifts at %+v", last)
@@ -93,7 +98,7 @@ func TestOneOfTwoFingersStops(t *testing.T) {
 			nudged++
 		}
 	}
-	if nudged != 1 {
+	if nudged != 3 {
 		t.Errorf("the resting finger is off its place %d times", nudged)
 	}
 	before, after := touches(plan, 1), touches(got, 1)

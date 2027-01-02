@@ -5,15 +5,16 @@ import "math"
 const (
 	// A finger on glass is never quite still: when it stops, the digitizer still reports it a fraction of a point to and fro. iOS takes the
 	// speed of a pan from the last touches that moved, however long ago that was. MEASURED 2027-01-02, iOS 26.5: a list and a picker wheel
-	// under a finger that had rested for 1 s, and for 4 s, in one place flew on when it lifted, just as without the rest; with these two
-	// moves, 16 ms apart, they stayed where they were.
-	restNudges  = 2
+	// under a finger that had rested for 1 s, and for 4 s, in one place flew on when it lifted, just as without the rest. Two moves, out
+	// and back, were not enough: an app that reads both in one frame sees none (4 of 16 drags flew on). With these four no two that follow
+	// each other leave the finger where it was, and 16 of 16 stayed.
+	restNudges  = 4
 	restNudge   = 1.0 / 3 // points: one pixel at three to the point, far inside what a long press allows
 	restNudgeMS = 16
 )
 
-// Rested is a plan in which a finger that stops after it moved does so as a hand does: it goes back a third of a point and returns, and then
-// stands still exactly where it was sent. A finger that lifts while it moves, or that has not moved, is left as it is.
+// Rested is a plan in which a finger that stops after it moved does so as a hand does: it goes back two thirds of a point in two steps,
+// returns in two, and then stands still exactly where it was sent. A finger that lifts while it moves, or that has not moved, is left as it is.
 func Rested(steps []Step) []Step {
 	type finger struct {
 		x, y   float64 // where it is
@@ -49,9 +50,8 @@ func Rested(steps []Step) []Step {
 					if f.left > 0 {
 						f.left--
 						t.Reserved, nudged = phaseMove, true
-						if f.left%2 == 1 {
-							t.X, t.Y = t.X+f.dx, t.Y+f.dy
-						}
+						off := float64(min(f.left, restNudges-f.left)) // 1, 2, 1, 0
+						t.X, t.Y = t.X+float64(off*f.dx), t.Y+float64(off*f.dy)
 					}
 				default:
 					f = finger{x: t.X, y: t.Y}
