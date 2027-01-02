@@ -1,6 +1,7 @@
 """selected, checked, focused, a size, containsChild and containsDescendants in a flow's selectors, as Maestro has them"""
 
 import unittest
+from unittest import mock
 
 from test_flow_maestro import F
 
@@ -120,6 +121,51 @@ class Refused(unittest.TestCase):
         ):
             with self.subTest(selector), self.assertRaisesRegex(F.FlowSpecError, words):
                 F._selector("assertVisible", selector, "step 1")
+
+
+class TheWholeTree(unittest.TestCase):
+    """The short tree leaves out views without a name: there a card's texts have no common view"""
+
+    def looked_up(self, **selector: object) -> tuple[list[bool], object]:
+        asked: list[bool] = []
+
+        def read(
+            _s: object, all_nodes: bool = False, *_a: object, **_k: object
+        ) -> dict:
+            asked.append(all_nodes)
+            listed = {
+                n["i"] for n in PAGE if all_nodes or n.get("label") or n.get("id")
+            }
+            return {
+                "nodes": [
+                    dict(n, p=n["p"] if n["p"] in listed else -1)
+                    for n in PAGE
+                    if n["i"] in listed
+                ]
+            }
+
+        with (
+            mock.patch.object(F, "get_tree", read),
+            mock.patch.object(F, "present_count", return_value=None),
+            mock.patch.object(F, "hit_annotate"),
+            mock.patch.object(F, "session_time_scale", return_value=1),
+        ):
+            hit, _ = F.flow_find({}, F._selector("tapOn", selector, "step 1"), 0)
+        return asked, hit and hit["i"]
+
+    def test_it_is_read_for_what_a_view_holds(self) -> None:
+        asked, hit = self.looked_up(
+            containsDescendants=[{"text": "Ada"}, {"text": "Paid"}]
+        )
+        self.assertEqual((set(asked), hit), ({True}, 13))
+        asked, hit = self.looked_up(
+            text="Ada", below={"containsChild": {"text": "Sound"}}
+        )
+        self.assertEqual((set(asked), hit), ({True}, 14))
+
+    def test_every_other_selector_reads_the_short_one(self) -> None:
+        asked, hit = self.looked_up(text="Ada", childOf={"id": "card"})
+        self.assertEqual((set(asked), hit), ({False}, 14))
 
 
 if __name__ == "__main__":

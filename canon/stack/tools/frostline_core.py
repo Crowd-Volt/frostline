@@ -12799,6 +12799,17 @@ def flow_has_size(node: dict[str, Any], sel: dict[str, Any]) -> bool:
         return False
 
 
+def flow_holds(sel: dict[str, Any]) -> bool:
+    """whether SEL, or a selector in it, asks what a node holds. Then the whole tree is read: the short one leaves out the views
+    without a name, so most of what it lists has no parent there"""
+    return any(k in sel for k in ('containsChild', 'containsDescendants')) or any(isinstance(sel.get(rel), dict) and flow_holds(sel[rel]) for rel in MAE.RELATIONS)
+
+
+def flow_nodes(s: dict[str, Any], sel: dict[str, Any]) -> list[dict[str, Any]]:
+    """the nodes of one look for SEL"""
+    return get_tree(s, **({'all_nodes': True} if flow_holds(sel) else {})).get('nodes', [])
+
+
 def flow_around(nodes: list[dict[str, Any]], sel: dict[str, Any]) -> set[int] | None:
     """the nodes that hold what SEL's containsChild and containsDescendants name; None without either. The child of a node is one right below it,
     or one with only nameless views between: the phone's tree has more of those than Apple's"""
@@ -13064,10 +13075,10 @@ class TreeWait:
     """t = TreeWait(s, period); loop: nodes = t.nodes(); ...; if t.expired(deadline): ...; t.pause()
     SEARCH: for something that is there (search_word); then TOP is the last read that began at the top of the screen"""
 
-    def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None, *, search: bool = False):
+    def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None, *, search: bool = False, whole: bool = False):
         self.s, self.period, self.search = s, period, search
         self.capture_deadline = None
-        extra: dict[str, Any] = {'extra': search_word()} if search else {}
+        extra: dict[str, Any] = {'all_nodes': True} if whole else {'extra': search_word()} if search else {}
         self._read = read or (lambda: get_tree(s, **extra, deadline=self.capture_deadline)
                               if self.capture_deadline is not None else get_tree(s, **extra))
         self._count = count or (lambda: present_count(s))
@@ -13295,7 +13306,7 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
     """the element of SEL and the nodes of the look that has it, or None and the last look from the top. At the end of TIMEOUT it still reads the
     rest of a screen that one look had no time for (Go's search). TOP gets the last look from the top: to compare, and never a rest"""
     deadline = time.time() + timeout * session_time_scale(s)   # lab 5 r5: flow timeouts are app time, like every other wait
-    tw, late = TreeWait(s, 0.3, search='index' not in sel), False   # lab 5 r5
+    tw, late = TreeWait(s, 0.3, search='index' not in sel, whole=flow_holds(sel)), False   # lab 5 r5
     while True:
         try:
             tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
@@ -13326,7 +13337,7 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
 
 def flow_pass(s: dict[str, Any], sel: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """the matches of SEL in one pass over the whole screen, in as many looks as that takes (for up to FLOW_REST_S), and what was not read"""
-    tw, end = TreeWait(s, 0.3, search='index' not in sel), time.time() + FLOW_REST_S
+    tw, end = TreeWait(s, 0.3, search='index' not in sel, whole=flow_holds(sel)), time.time() + FLOW_REST_S
     tree, first = tw.read(), True
     while True:
         nodes = tree.get('nodes', [])
@@ -14515,10 +14526,10 @@ def _flow_step(s, st, out_dir, state):
                     state.pop('_pending_settle', None)   # the whole screen was quiet 250 ms: that settle is over
                     scope = 'screen'
                 else:   # guard a: the target's frame must also hold (1 pt) where it was found and in two tree reads after the wait
-                    nodes = get_tree(s).get('nodes', [])
+                    nodes = flow_nodes(s, arg)
                     again = _refind(nodes, arg, None)
                     frame_reads = 1 if ready['quiet'] and not _frame_moved(nd, again) else 0
-                    if frame_reads and not _frame_moved(again, again2 := _refind(later := get_tree(s).get('nodes', []), arg, None)):
+                    if frame_reads and not _frame_moved(again, again2 := _refind(later := flow_nodes(s, arg), arg, None)):
                         frame_reads, nodes, again = 2, later, again2
                     top.update(nodes=nodes)
                     if frame_reads < 2:   # not still there, or it moved: the whole screen decides
@@ -14530,7 +14541,7 @@ def _flow_step(s, st, out_dir, state):
                 ready, scope = _ready_to_tap(s, max(0.0, timeout - (time.monotonic() - t_ready)) if target else timeout,
                                              same=_pixel_seed(s, state), keep=keep), 'screen'
                 if ready['waited'] or lost:
-                    nodes = get_tree(s).get('nodes', [])
+                    nodes = flow_nodes(s, arg)
                     top.update(nodes=nodes)
                     nd = _refind(nodes, arg, None)
                     if nd is None:   # it may stand in the part that one look had no time for; where it stood before is no place to tap
@@ -14581,7 +14592,7 @@ def _flow_step(s, st, out_dir, state):
         if starved:   # {'waited_s', 'gave_up'}: an app that never had its CPU proved nothing by not changing: no retry
             out['starved'] = starved
         if before is not None and before.base is not None and not (starved or {}).get('gave_up'):
-            after = get_tree(s).get('nodes', [])
+            after = flow_nodes(s, arg)
             # p-flow-tap-2 (CI 47911902061 step 195: 20 s later the menu and its row were where the tap went): a tap sent while a
             # broad redraw ran (a transition) can be dropped, and the transition's last frame then draws after it. Once the
             # screen rested, a last update that is broad too is that motion's: the tree decides. A small last update blocks.
@@ -14627,7 +14638,7 @@ def _flow_step(s, st, out_dir, state):
         trace = {'reads': 0, 'changes': [], 'last': None}
         # lazy tap guard b: with a settle pending, an answer counts only when the next tree read, taken at once, gives it again
         # (the same frame within 1 pt; absent again): one read, not the earlier tap's remaining settle; within this step's timeout
-        tw = TreeWait(s, 0.3, search=want and 'index' not in sel and not state.get('_pending_settle'))
+        tw = TreeWait(s, 0.3, search=want and 'index' not in sel and not state.get('_pending_settle'), whole=flow_holds(sel))
         confirm, prev, prev_tree, force, forced_late = bool(state.get('_pending_settle')), None, None, False, False
         # ci-proof-01: a read still queued behind the app's main thread (a cold launch of a large script bundle
         # keeps it busy for 10+ s) is "not visible yet": Maestro keeps polling until the timeout. Before, the observer's
@@ -15024,7 +15035,7 @@ def _flow_when(s, when, env, scope, state=None):
             left = FLOW_WHEN_S * session_time_scale(s) - (time.monotonic() - acted if acted is not None else 0)   # lab 5 r5: app time
             deadline = time.time() + max(0.0, left)
             want, late = k == 'visible', False
-            tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
+            tw = TreeWait(s, 0.25, search=want and 'index' not in sel, whole=flow_holds(sel))   # lab 5 r5
             while True:
                 tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
                 hits, nodes = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
