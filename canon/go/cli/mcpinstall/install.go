@@ -13,13 +13,13 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 
 	"frostline/cli/frontdocs"
 	"frostline/codemode"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/render"
@@ -32,7 +32,7 @@ const (
 	hidden     = "(hidden)"
 )
 
-var deviceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+var deviceName = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 
 // ConnectLine is what `frostline mcp --connect` prints on the box: the command a member runs on their own machine.
 func ConnectLine(getenv func(string) string) string {

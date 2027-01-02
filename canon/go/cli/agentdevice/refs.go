@@ -1,17 +1,18 @@
 package agentdevice
 
 import (
-	"regexp"
 	"strconv"
+
+	"frostline/domain/lazyre"
 )
 
 // refPattern is a ref as an agent-device client sends it: bare (@e3) or pinned to a frame generation, in either spelling the
 // clients use (0.21.41 prints @e3~s12, 0.21.48 prints @e3-s12 and reads both). The bounds are the core's own: at most four
 // index digits, and a generation the core starts at a random value below 2^48 and keeps below maxGeneration.
-var refPattern = regexp.MustCompile(`^@?e([1-9][0-9]{0,3})(?:[~-]s([1-9][0-9]{0,15}))?$`)
+var refPattern = lazyre.New(`^@?e([1-9][0-9]{0,3})(?:[~-]s([1-9][0-9]{0,15}))?$`)
 
 // coreRefPattern is a ref as the core's look rows carry it: @e3~s120970255197993.
-var coreRefPattern = regexp.MustCompile(`^@e([1-9][0-9]{0,3})~s([1-9][0-9]{0,15})$`)
+var coreRefPattern = lazyre.New(`^@e([1-9][0-9]{0,3})~s([1-9][0-9]{0,15})$`)
 
 // maxGeneration is the core's bound on a ref frame generation (2^53-1, exact as a JSON number in the client).
 const maxGeneration = 1<<53 - 1

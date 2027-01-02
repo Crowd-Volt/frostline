@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
@@ -43,9 +43,9 @@ type SSH struct {
 var ErrSSH = errors.New("ssh")
 
 var (
-	sshUserRE  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
-	sshHostRE  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$`)
-	sshIdentRE = regexp.MustCompile(`^[A-Za-z0-9_.~/][A-Za-z0-9_.~/+@-]{0,999}$`)
+	sshUserRE  = lazyre.New(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
+	sshHostRE  = lazyre.New(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$`)
+	sshIdentRE = lazyre.New(`^[A-Za-z0-9_.~/][A-Za-z0-9_.~/+@-]{0,999}$`)
 )
 
 // SSHUsage is the shape connect takes.

@@ -108,8 +108,8 @@ func ManifestFromSchema(cat *schema.Catalog) (*Manifest, error) {
 			return nil, fmt.Errorf("verbs: %s impl %q", name, v.Impl)
 		}
 		verb := Verb{Name: name, Impl: impl, Guard: man.Guard}
-		if v.Grammar != nil {
-			for _, a := range v.Grammar.Arguments {
+		if v.Grammar() != nil {
+			for _, a := range v.Grammar().Arguments {
 				if !a.Reach.Valid() {
 					return nil, fmt.Errorf("verbs: %s argument %s declares no reach (%q)", name, a.Name, a.Reach)
 				}

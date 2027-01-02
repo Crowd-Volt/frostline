@@ -2,11 +2,12 @@ package lifecycle
 
 import (
 	"encoding/json"
-	"regexp"
+
+	"frostline/domain/lazyre"
 )
 
 // unitName is a launch unit as a session record names it (no .service): the only units a standby freeze acts on.
-var unitName = regexp.MustCompile(`^ios-linux-app-[A-Za-z0-9_.@-]+$`)
+var unitName = lazyre.New(`^ios-linux-app-[A-Za-z0-9_.@-]+$`)
 
 // FreeStandby reads a session record: the launch unit of a warm-pool standby that is ready and free (state standby, its standby
 // unclaimed and not expired, no stop asked for), and true; else "" and false. Only such a standby waits frozen
