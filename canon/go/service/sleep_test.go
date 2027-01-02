@@ -264,7 +264,8 @@ func TestTheIdleTimeBeginsWhenTheUpHasAnswered(t *testing.T) {
 // core that stops puts none to sleep any more.
 func TestACoreThatStartsTakesTheSleepersOver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		_, h := sleeperOf("left", "awake")
+		last, h := sleeperOf("left", "awake")
+		last.Close() // its timers would put a device to sleep beside the new one's
 		h.asleep["left"] = true
 		s := &Sleeper{Host: h}
 		s.Start(t.Context())
@@ -283,7 +284,8 @@ func TestACoreThatStartsTakesTheSleepersOver(t *testing.T) {
 // damaged record never.
 func TestAStartThatCannotReadEveryDeviceLooksAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		_, h := sleeperOf("d1")
+		last, h := sleeperOf("d1")
+		last.Close() // what sleeps below is the new core's doing
 		h.fail(errors.New("the record of d1 is damaged"))
 		said, all := &strings.Builder{}, &strings.Builder{}
 		s := &Sleeper{Host: h, Log: slog.New(slog.NewTextHandler(said, nil))}
