@@ -67,7 +67,7 @@ func routeFile(ctx context.Context, args schema.RawArgs) error {
 
 // readGPX reads the track of a GPX file, or its planned route, or its waypoints in order (Xcode's own location files have only those).
 func readGPX(from io.Reader) ([]gpxPoint, error) {
-	kinds := map[string][]gpxPoint{}
+	kinds, last := map[string][]gpxPoint{}, map[string]gpxPoint{}
 	decoder := xml.NewDecoder(from)
 	for {
 		token, err := decoder.Token()
@@ -93,10 +93,11 @@ func readGPX(from io.Reader) ([]gpxPoint, error) {
 			return nil, fmt.Errorf("a point lies at %v,%v", point.Lat, point.Lon) //nolint:err113 // the sentence is the answer
 		}
 		at, _ := time.Parse(time.RFC3339, strings.TrimSpace(point.Time))
-		kind := kinds[start.Name.Local]
-		if n := len(kind); n == 0 || kind[n-1].lat != point.Lat || kind[n-1].lon != point.Lon {
-			kinds[start.Name.Local] = append(kind, gpxPoint{at: at, lat: point.Lat, lon: point.Lon})
+		next := gpxPoint{at: at, lat: point.Lat, lon: point.Lon}
+		if before, ok := last[start.Name.Local]; !ok || before.lat != next.lat || before.lon != next.lon {
+			kinds[start.Name.Local] = append(kinds[start.Name.Local], next)
 		}
+		last[start.Name.Local] = next
 	}
 	for _, kind := range []string{"trkpt", "rtept", "wpt"} {
 		if len(kinds[kind]) >= 2 {
