@@ -1903,9 +1903,9 @@ What did this change do to the app?
 Plays the same steps on the old and the new build, on phones of its own, and sorts what differs:
 what you asked for, what is a surprise, what only moved, what got slower. It reads the elements
 and the pictures of every screen, how the screens move frame by frame, crashes, errors, taps that
-do nothing and pictures that flash by. A difference has to show twice, so what comes and goes by
-itself is left out. It takes one to several minutes and goes on when your call ends: the same call
-finds it again.
+do nothing and pictures that flash by. A difference has to show twice, and the old build is played
+twice more when something unexpected shows, so what comes and goes by itself is left out. It takes
+one to several minutes and goes on when your call ends: the same call finds it again.
 
 Usage
   frostline review BEFORE AFTER --flow FILE [--meant NAME] [flags]
