@@ -12463,6 +12463,13 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             raise FlowSpecError('%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId')))
         if cmd in ('stopApp', 'killApp', 'clearState') and isinstance(arg, str) and arg != header.get('appId'):
             raise FlowSpecError('%s: %s %r: one app per session (%s)' % (where, cmd, arg, header.get('appId')))
+        if cmd == 'launchApp' and isinstance(arg, dict):
+            for key, read in (('arguments', MAE.launch_arguments), ('permissions', MAE.permission_changes)):
+                if arg.get(key) and '${' not in str(arg[key]):
+                    try:
+                        read(arg[key])
+                    except ValueError as e:
+                        raise FlowSpecError('%s: launchApp %s' % (where, e)) from e
         if cmd == 'devicePosture' and not dynamic:
             asked = arg if isinstance(arg, dict) else {'state': arg}
             if asked.get('state') not in FLOW_POSTURES or not isinstance(asked.get('motion', False), bool):
@@ -14078,6 +14085,12 @@ def _flow_step(s, st, out_dir, state):
     a = arg if isinstance(arg, dict) else {}
     if cmd == 'launchApp':
         was_background = state.pop('background', False)   # a cold launch or a relaunch is in the foreground
+        try:
+            words = MAE.launch_arguments(a['arguments']) if a.get('arguments') else []
+            changes, left = MAE.permission_changes(a['permissions'], bool(a.get('clearState'))) if a.get('permissions') else ([], [])
+        except ValueError as error:
+            raise StepFailed('launchApp: ' + flow_diagnostic(state, str(error))) from error
+        up: dict[str, Any] = {}
         first_start = _first_start(state)
         cur = _session_once_down()
         if not cur or cur.get('state') in ('ended', 'failed') or _free_standby(cur) or not supervisor_alive(cur):   # a free standby: nobody's
@@ -14107,7 +14120,11 @@ def _flow_step(s, st, out_dir, state):
             state['session'] = live_session()
             state['launch_failed'] = False
             _prepared('refill', state, a)
-            return {'started': res.get('session'), 'up_s': res.get('up_s')}
+            up = {'started': res.get('session'), 'up_s': res.get('up_s')}
+            if not (words or changes):
+                return {**up, **({'permissions_left': left} if left else {})}
+            # the phone is started without them: an argument of `up` would be every later start's too, and a permission is set on an app that is there
+            a, cur = dict(a, clearState=False), state['session']
         selected = state.get('launch_selection')
         if selected:
             app = cur.get('app') or {}
@@ -14121,20 +14138,29 @@ def _flow_step(s, st, out_dir, state):
         except Fail as error:
             raise StepFailed('launchApp: ' + error.message) from error
         state['session'] = live_session()
-        if a.get('stopApp', True) and not state.get('fresh'):
+        extra: dict[str, Any] = {'permissions_left': left} if left else {}
+        if changes:   # before the start: an app that asks as it comes up finds the answer
+            if not app_pid(state['session']):
+                cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
+                a, state['session'] = dict(a, clearState=False), live_session()
+            extra = flow_permissions(state, changes, left)
+        if a.get('stopApp', True) and (not state.get('fresh') or words or changes):
             # Maestro launchApp stops and starts the native app; bet2: the core's frozen prepared device takes over when it matches.
             if (took := _prepared('take', state, a, first_start)).get('swapped'):
                 state['session'] = live_session()
                 return {'relaunched': 'prepared', 'prepared': took}
-            r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
+            r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start,
+                                                app_arguments=words, keep_permissions=bool(changes and a.get('clearState'))))
             state['session'] = live_session()
             _prepared('refill', state, a)
-            return {'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
+            return {**up, **extra, **({'arguments': len(words)} if words else {}), 'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
         if not app_pid(state['session']):
             raise StepFailed('the app is not running (stopApp: false keeps the current app and screen)')
         if was_background:
             flow_scene('foreground')
-        return {'relaunched': False, **({'foreground': True} if was_background else {})}
+        if words:
+            extra['arguments'] = 'not given: stopApp: false keeps the app that runs'
+        return {**extra, 'relaunched': False, **({'foreground': True} if was_background else {})}
     if cmd == 'stopApp':   # lab 4 L4-0220: the next launchApp / openLink starts the app again
         state['stopped'] = True
         return {'stopped': True, 'note': 'the app is relaunched by the next launchApp or openLink'}
@@ -14616,6 +14642,27 @@ def flow_scene(verb):
         raise StepFailed('device %s failed: %s' % (verb, ' '.join((p.stdout + p.stderr).split())[-300:]))
 
 
+def flow_permissions(state: dict[str, Any], changes: list[tuple[str, str]], left: list[str]) -> dict[str, Any]:
+    """`launchApp: permissions` through `device privacy`, one change after another. A service that this phone does not have (the location, for an app
+    that declares no use of it) is left: no answer of it can reach the app."""
+    bundle, left = state['session']['app']['bundle_id'], list(left)
+    done: list[str] = []
+    for change, service in changes:
+        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', 'privacy', change, bundle, service, '--json']),
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        try:
+            said = json.loads(p.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            said = {}
+        if p.returncode == 0 and said.get('ok'):
+            done.append('%s %s' % (change, service))
+        elif said.get('error') == 'unsupported':
+            left.append(service)
+        else:
+            raise StepFailed('launchApp: permissions: %s %s failed: %s' % (change, service, said.get('message') or ' '.join((p.stdout + p.stderr).split())[-300:]))
+    return {'permissions': done, **({'permissions_left': list(dict.fromkeys(left))} if left else {})}
+
+
 def flow_open_link(s, a, state):
     """Use typed delivery for registered schemes. Keep the opt-in legacy diagnostic flow path."""
     url = str(a['link'])
@@ -14876,10 +14923,8 @@ class _FlowRun:
                 a2['stopApp'] = True
             detail = flow_step(None, dict(st2, arg=a2 or arg), out_dir, self.state)
             self.state['fresh'] = not was_live
-            if isinstance(arg, dict) and arg.get('permissions') is not None:
-                v = (self.state.get('session') or {}).get('variant') or ''
-                detail['permissions'] = 'alerts answered Allow (alertallow)' if 'alertallow' in v else \
-                    'alerts follow the session (frostline up --auto-allow-alerts answers them Allow)'
+            if isinstance(arg, dict) and arg.get('clearKeychain') and not arg.get('clearState'):
+                detail['cleared'] = "all of the app's data: its keychain lives in it"
             return detail
         return flow_step(None, st2, out_dir, self.state)
 
@@ -17460,7 +17505,7 @@ def _run_up(me: list[str], *argv: object, **kw: Any) -> subprocess.CompletedProc
 
 def _prepared(action: str, state: dict[str, Any], a: dict[str, Any], forget_scene: bool = False) -> dict[str, Any]:
     """bet2: the core's prepared devices of this device (Go lifecycle Prepared): `take` one in place of a relaunch, or `refill`"""
-    own = a.get('arguments') or state.get('launch_variant') is not None or state.get('launch_status_bar_time') is not None
+    own = a.get('arguments') or a.get('permissions') or state.get('launch_variant') is not None or state.get('launch_status_bar_time') is not None
     try:
         return SS._call('prepared-' + action, SS.key(DEVICE), doc={'clear_state': bool(a.get('clearState')), 'plain': not own, 'forget_scene': forget_scene})
     except OSError as e:

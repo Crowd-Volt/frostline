@@ -23,7 +23,7 @@ TRUSTD = 'private/var/protected/trustd'
 def load():
     tree = ast.parse(SRC)
     want = {'KEEP_GENERATIONS', 'prune_old_generations', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_note_archive', 'archive_dir',
-            '_open_archive', '_rm_contents', 'DEVICE_CACHES', 'carry_device_data'} | GUEST_HELPERS
+            '_open_archive', '_rm_contents', 'DEVICE_CACHES', 'PERMISSION_ANSWERS', 'carry_device_data'} | GUEST_HELPERS
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in want)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) in want for t in n.targets))]
     ns = {**guest_helper_ns(), 'Path': Path, 'contextlib': contextlib, 'os': os, 'shutil': shutil, 'stat': stat, 'threading': threading}
@@ -68,6 +68,18 @@ class CarryDeviceData(unittest.TestCase):
         self.assertFalse((self.home / 'Documents').exists())   # the app's own data is still cleared
         self.assertFalse((self.p / 'Users/runner.g1').exists())   # and the old archives still pruned
 
+    def test_the_permissions_set_for_this_start_go_along_when_asked(self):
+        answers = self.home / 'Library/TCC/FrostlinePrivacy'
+        answers.parent.mkdir()
+        answers.write_text('a.b kTCCServiceCamera 0\n')
+        self.ns['archive_dir'](self.p, self.home, 'Users/runner.g1')
+        self.home.mkdir()
+        got = self.ns['carry_device_data'](self.p, 'Users/runner.g1', kept={**self.ns['DEVICE_CACHES'], **self.ns['PERMISSION_ANSWERS']})
+        self.assertEqual((got['privacy'], got['notifications'], got['trustd']), ('carried', 'none', 'carried'))
+        self.assertEqual(answers.read_text(), 'a.b kTCCServiceCamera 0\n')
+        self.clear(2)
+        self.assertFalse(answers.exists())   # a plain clear-state asks again
+
     def test_a_linked_component_in_the_archive_is_not_followed(self):
         outside = self.p / 'outside'
         (outside / 'var/protected/trustd').mkdir(parents=True)
@@ -95,8 +107,8 @@ class CarryDeviceData(unittest.TestCase):
     def test_the_clear_state_branch_carries_and_does_not_reseed(self):
         branch = SRC[SRC.index("      if cleared:\n          archive_dir(prefix, users,"):]
         branch = branch[:branch.index("      record['launch']['generations'][-1].update(")]
-        self.assertIn("carry_device_data(prefix, 'Users/runner.g%d' % generation)", branch)
-        self.assertIn("Path(rel).is_relative_to(DEVICE_CACHES[k]) for k, how in carried.items() if how == 'carried'", branch)   # the seed leaves a carried path alone
+        self.assertIn("carry_device_data(prefix, 'Users/runner.g%d' % generation, kept=kept)", branch)
+        self.assertIn("Path(rel).is_relative_to(kept[k]) for k, how in carried.items() if how == 'carried'", branch)   # the seed leaves a carried path alone
         # the device's copy is seeded only for what was not carried: never copied back under the live daemons
         self.assertIn('geo_caches(users, geo_dir, keys=missing, base=args.map_store)', branch)
         self.assertNotIn('geo_caches(users, geo_dir)', branch)
