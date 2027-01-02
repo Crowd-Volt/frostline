@@ -207,12 +207,12 @@ def verb(cmd: str, a: dict[str, Any]) -> list[str]:
             place(a["latitude"], a["longitude"]),
         ]
     points, speed = route(a)
-    return [
+    return [  # the option first: behind `route` it ends the list of words that are no options, and the points would not be read
         "device",
         "location",
-        "route",
         "--speed",
         f"{speed:g}",
+        "route",
         "--json",
         "--",
         " ".join(points),

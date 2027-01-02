@@ -134,7 +134,7 @@ class Run(unittest.TestCase):
             ),
             (
                 {"travel": {"points": ["-1,2", "-1.1, 2"]}},
-                "device location route --speed 4 --json -- -1,2 -1.1,2",
+                "device location --speed 4 route --json -- -1,2 -1.1,2",
             ),
             (
                 {"setPermissions": {"permissions": {"camera": "deny"}}},
