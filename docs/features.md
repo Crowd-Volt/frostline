@@ -152,7 +152,8 @@ frostline agent-device --device d1 -- agent-device snapshot -i
 ```
 
 It finds elements by what they show (`press 'role=button label="Log in"'`), waits for them (`wait id=cart`), checks them
-(`is visible id=cart`) and answers alerts (`alert accept`).
+(`is visible id=cart`) and answers alerts (`alert accept`). It also swipes, opens links, turns the phone, uses the clipboard and
+changes settings (`settings appearance dark`).
 
 ## Check it
 

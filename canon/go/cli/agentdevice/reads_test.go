@@ -79,6 +79,8 @@ func (c *screenCore) Call(_ context.Context, verb string, args json.RawMessage, 
 			out["tree_truncated"] = true
 		}
 		return reply(out), nil
+	case "status":
+		return reply(map[string]any{"ok": true, "state": "ready", "app": map[string]any{"display": "Shop", "bundle_id": "com.example.shop"}}), nil
 	case "tap":
 		for name, to := range c.leads {
 			if ref := c.refOf(name); ref != "" && a["x"] == ref {

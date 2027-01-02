@@ -19,7 +19,8 @@ import (
 // supported is every command slice 1 serves; any other command (and every method but agent_device.command and the lease
 // calls) is refused with UNSUPPORTED_OPERATION before anything runs. capabilities and the refusal tests read this list.
 var supported = []string{"devices", "capabilities", "open", "close", "snapshot", "press", "click", "fill", "type", "scroll", "back",
-	"screenshot", "wait", "find", "is", "get", "alert"}
+	"screenshot", "wait", "find", "is", "get", "alert", "longpress", "swipe", "focus", "home", "shake", "orientation", "clipboard", "keyboard",
+	"appstate", "settings"}
 
 func supportedList() string { return strings.Join(supported, ", ") }
 
@@ -68,6 +69,26 @@ func handlerFor(command string) handler {
 		return cmdGet
 	case "alert":
 		return cmdAlert
+	case "longpress":
+		return cmdLongpress
+	case "swipe":
+		return cmdSwipe
+	case "focus":
+		return cmdFocus
+	case "home":
+		return cmdHome
+	case "shake":
+		return cmdShake
+	case "orientation":
+		return cmdOrientation
+	case "clipboard":
+		return cmdClipboard
+	case "keyboard":
+		return cmdKeyboard
+	case "appstate":
+		return cmdAppstate
+	case "settings":
+		return cmdSettings
 	}
 	return nil
 }
@@ -78,10 +99,12 @@ type session struct {
 	appName    string
 	bundleID   string
 	lease      string
+	browser    string // the core's session of the Safari that a link of this session started
 	nodes      []node
 	viewport   [2]float64
 	generation uint64
 	focus      focus // what the last tap focused, as far as the session's own frame shows it
+	away       bool  // home sent the app to the background
 }
 
 // focus is what the adapter knows of the focused field. Only a tap on a plain field of the session's own frame makes it
@@ -199,17 +222,18 @@ var clientFlags = flagSet("daemonBaseUrl", "daemonAuthToken", "daemonTransport",
 // commandFlags are the flags each command reads. settleQuietMs and timeoutMs are taken and change no wait: the core's tap and
 // type settle the screen themselves, within their own deadline, before they answer.
 var commandFlags = map[string]map[string]bool{
-	"open":     flagSet("relaunch", "timeoutMs"),
-	"snapshot": flagSet("snapshotInteractiveOnly"),
-	"press":    flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
-	"click":    flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
-	"fill":     flagSet("settle", "settleQuietMs", "timeoutMs"),
-	"scroll":   flagSet("pixels", "settle", "settleQuietMs", "timeoutMs"),
-	"back":     flagSet("settle", "settleQuietMs", "timeoutMs"),
-	"wait":     flagSet("timeoutMs"),
-	"find": flagSet("findFirst", "findLast", "first", "last", "action", "query", "locator", "value", "settle", "settleQuietMs",
-		"timeoutMs"),
-	"alert": flagSet("label", "timeoutMs"),
+	"open":      flagSet("relaunch", "timeoutMs"),
+	"snapshot":  flagSet("snapshotInteractiveOnly"),
+	"press":     flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
+	"click":     flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
+	"fill":      flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"scroll":    flagSet("pixels", "settle", "settleQuietMs", "timeoutMs"),
+	"back":      flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"wait":      flagSet("timeoutMs"),
+	"find":      flagSet("findFirst", "findLast", "settle", "settleQuietMs", "timeoutMs"),
+	"alert":     flagSet("label", "timeoutMs"),
+	"longpress": flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"swipe":     flagSet("count", "pauseMs", "pattern", "settle", "settleQuietMs", "timeoutMs"),
 }
 
 func flagSet(names ...string) map[string]bool {
@@ -286,6 +310,7 @@ type statusReply struct {
 		Display  string `json:"display"`
 		BundleID string `json:"bundle_id"`
 	} `json:"app"`
+	Session string `json:"session"`
 	State   string `json:"state"`
 	Standby bool   `json:"standby"` // an unclaimed warm-pool standby: a copy kept for the next up, not the caller's app yet
 }
@@ -363,11 +388,11 @@ var bundleIDPattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$`)
 // openName checks an `open` positional before anything runs: a path, URL, `..` or option-like word is refused.
 func openName(positionals []string) (string, *rpcError) {
 	if len(positionals) != 1 {
-		return "", invalid("open takes one app name from `frostline app list` (URLs and paths are not supported)", "invalid_app")
+		return "", invalid("open takes one app name from `frostline app list`, a link, or both", "invalid_app")
 	}
 	name := positionals[0]
 	if !appNamePattern.MatchString(name) || strings.Contains(name, "..") || strings.HasSuffix(name, ".app") {
-		return "", invalid("open takes an installed app's name or bundle id, never a path, URL or option", "invalid_app")
+		return "", invalid("open takes an installed app's name or bundle id, or a link such as myapp://cart; never a path, a file: link or an option", "invalid_app")
 	}
 	return name, nil
 }
@@ -380,7 +405,17 @@ type appEntry struct {
 
 func cmdOpen(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
 	s.focus = focusUnknown // an up or relaunch that fails may still have changed the screen
-	name, refused := openName(p.Positionals)
+	words, url := p.Positionals, ""
+	if n := len(words); n > 0 && link(words[n-1]) {
+		words, url = words[:n-1], words[n-1]
+		if len(words) == 0 {
+			if err := a.openLink(ctx, s, url); err != nil {
+				return nil, err
+			}
+			return map[string]any{"session": p.Session, "platform": "ios", "appName": s.appName, "appBundleId": s.bundleID, "message": "Opened: " + url}, nil
+		}
+	}
+	name, refused := openName(words)
 	if refused != nil {
 		return nil, refused
 	}
@@ -424,7 +459,14 @@ func cmdOpen(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 		if st, err = a.status(ctx); err != nil {
 			return nil, err
 		}
+	case running && s.away:
+		if _, err = a.call(ctx, "device foreground", map[string]any{}); err != nil {
+			return nil, err
+		}
 	case !running:
+		if err = a.leaveBrowser(ctx, s, &st); err != nil { //nolint:gocritic // govet refuses the shadow that gocritic asks for
+			return nil, err
+		}
 		if _, err = a.call(ctx, "up", map[string]any{"target": app.BundleID}); err != nil {
 			return nil, err
 		}
@@ -442,11 +484,17 @@ func cmdOpen(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 	delete(data, "booted")
 	data["session"], data["device"], data["device_udid"] = p.Session, a.device, a.device
 	data["appName"], data["appBundleId"], data["message"] = display, app.BundleID, "Opened: "+display
+	if url != "" {
+		if err := a.openLink(ctx, s, url); err != nil {
+			return nil, err
+		}
+		data["message"] = "Opened: " + url + " with " + display + " up"
+	}
 	return data, nil
 }
 
 func cmdClose(_ context.Context, _ *Adapter, _ *session, p *commandParams) (any, error) {
-	// The device stays up: the adapter never calls down. Closing ends this session's refs and lease binding.
+	// The device stays up: close never calls down. Closing ends this session's refs and lease binding.
 	return map[string]any{"session": p.Session, "message": "Session closed"}, nil
 }
 

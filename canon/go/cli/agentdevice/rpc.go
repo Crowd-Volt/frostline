@@ -23,6 +23,7 @@ type rpcRequest struct {
 type commandParams struct {
 	Flags       map[string]json.RawMessage `json:"flags"`
 	Meta        map[string]json.RawMessage `json:"meta"`
+	Input       json.RawMessage            `json:"input"`
 	Session     string                     `json:"session"`
 	Command     string                     `json:"command"`
 	Token       string                     `json:"token"`
