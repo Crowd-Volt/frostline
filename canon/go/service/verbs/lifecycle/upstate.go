@@ -72,6 +72,8 @@ const (
 	thawRecheck = 300 * time.Millisecond
 	// replayWall bounds a replay of the run's flow.
 	replayWall = 10 * time.Minute
+	// turnWait is how long a replay waits after its flow for a call that came in between: a launch or a down ends within it.
+	turnWait = time.Minute
 )
 
 // atState is a device's `at_state` note: the state of the kept run it was brought to, and for a copy, the screen it was paused on.
@@ -796,6 +798,11 @@ func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, 
 	var out bytes.Buffer
 	runCtx, stop := context.WithTimeout(ctx, replayWall)
 	defer stop()
+	// A step that is a call on the device itself (pressKey home, setDarkMode, addMedia) would wait for this one's turn for ever.
+	back := func() <-chan struct{} { return nil }
+	if c.StandAside != nil {
+		back = c.StandAside()
+	}
 	ran, err := u.Flows.Run(runCtx, &ports.FlowStep{Env: c.Env, Stdout: &out, Stderr: io.Discard, Output: string(wire.OutputJSON),
 		Device: string(c.Device), Args: args.Argv(), RunOwnerOnly: c.RunOwnerOnly, Tree: copier(cut)})
 	var report struct {
@@ -808,9 +815,23 @@ func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, 
 		OK      bool   `json:"ok"`
 	}
 	_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &report)
+	again := true // the device is this call's again: what comes now looks at its screen and may pause it
+	if resumed := back(); resumed != nil {
+		limit := time.NewTimer(turnWait)
+		defer limit.Stop()
+		select {
+		case <-resumed:
+		case <-ctx.Done():
+			again = false
+		case <-limit.C:
+			again = false
+		}
+	}
 	switch {
 	case err != nil && !ran.Started:
 		return "the flow did not start (" + err.Error() + ")"
+	case ran.Code == 0 && report.OK && !again:
+		return "another call had the device when the flow had ended"
 	case ran.Code == 0 && report.OK:
 		return ""
 	case report.Failure.Cmd != "":
