@@ -219,8 +219,8 @@ def main() -> int:
             while_it_plays=playing,
             after=said("kept"),
         )
-        phone("tap", "Open")
         got = show("green.png", green_png())
+        phone("tap", "Open")  # the app looks for a camera only once
         text = until("seen", "green [1-9]\\d*$")
         check(
             "a picture after a video",
