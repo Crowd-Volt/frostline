@@ -3,6 +3,7 @@ package suite
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,10 +87,11 @@ func ParseTests(g *schema.Grammar, args schema.RawArgs, cwd string, now time.Tim
 	if a.EvidenceDir != nil || a.Part != nil {
 		return bad("a suite on several devices has its results in --output")
 	}
-	if o.Name = "test-" + now.UTC().Format("20060102T150405"); a.Name != nil && *a.Name != "" {
+	own := "-" + strings.ToLower(rand.Text()[:6]) // two suites may begin in the same second, in the same folder
+	if o.Name = "test-" + now.UTC().Format("20060102T150405") + own; a.Name != nil && *a.Name != "" {
 		o.Name = *a.Name
 	}
-	if o.Output = filepath.Join(cwd, "frostline-test-"+now.UTC().Format("20060102-150405")); a.Output != nil && *a.Output != "" {
+	if o.Output = filepath.Join(cwd, "frostline-test-"+now.UTC().Format("20060102-150405")+own); a.Output != nil && *a.Output != "" {
 		o.Output = absolute(*a.Output, cwd)
 	}
 	if a.Junit != nil && *a.Junit != "" {

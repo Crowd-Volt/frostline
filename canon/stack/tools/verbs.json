@@ -11295,7 +11295,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>",
+     "help": "the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>-<random>",
      "metavar": null,
      "const": null,
      "reach": "none"
