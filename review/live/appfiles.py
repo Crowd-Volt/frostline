@@ -5,8 +5,10 @@ dist/index.html, which each server answers at its own page paths (live.py at /, 
 """
 from __future__ import annotations
 
+import base64
 import functools
 import gzip
+import hashlib
 import mimetypes
 import re
 from pathlib import Path
@@ -42,6 +44,15 @@ def body(f: Path, accepts: str | None) -> tuple[bytes, dict[str, str]]:
 @functools.lru_cache(maxsize=32)
 def _packed(f: Path, _mtime_ns: int) -> bytes:
     return gzip.compress(f.read_bytes(), 9, mtime=0)
+
+
+_INLINE = re.compile(rb'<script>(.*?)</script>', re.S)
+
+
+def inline(html: bytes) -> str:
+    """the sources a policy's script-src needs for the scripts inside the page itself (review/canvas/src/boot.ts, the opening):
+    each by its hash, so nothing else inside a page ever runs. '' for a page with none"""
+    return ''.join(" 'sha256-%s'" % base64.b64encode(hashlib.sha256(s).digest()).decode() for s in _INLINE.findall(html))
 
 
 def page(dist: Path) -> tuple[bytes, bool]:

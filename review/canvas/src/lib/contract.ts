@@ -125,6 +125,12 @@ export function appName(d: Pick<DeviceRow, 'app' | 'name' | 'display'>): string 
   return a || (d.name === '-' ? 'This device' : d.name)
 }
 
+/** the name `frostline up` starts the device's app by */
+export function upName(d: Pick<DeviceRow, 'app'>): string {
+  const up = (d.app || '').replace(/\.app$/i, '').trim()
+  return up === 'Preferences' ? 'settings' : up
+}
+
 export function isAgent(d: DeviceRow): boolean {
   return !!d.agent
 }

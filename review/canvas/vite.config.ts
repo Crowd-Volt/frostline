@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import tailwind from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
+import { build as bundle } from 'esbuild'
 import { defineConfig, type Plugin } from 'vite'
 import brand from '../../docs/assets/brand.json'
 
@@ -58,11 +59,31 @@ function licenses(): Plugin {
   }
 }
 
+/** the opening (src/boot.ts), bundled into the page's HTML: it has to run with the first bytes, not a round trip later. The
+ * server allows this one script by its hash (live.py). The page's styles come after it: what it draws does not wait for them,
+ * and the page's own code still does. */
+function opening(): Plugin {
+  return {
+    name: 'frostline-opening',
+    transformIndexHtml: {
+      order: 'post',
+      async handler(html) {
+        const out = await bundle({ entryPoints: ['src/boot.ts'], bundle: true, minify: true, write: false, format: 'iife', target: 'es2022', legalComments: 'none' })
+        const code = out.outputFiles[0].text.trim().replaceAll('</script', '<\\/script')
+        const styles: string[] = []
+        return html
+          .replace(/\n *(<link rel="stylesheet"[^>]*>)/g, (_, link: string) => (styles.push(link), ''))
+          .replace('<!--boot-->', () => `<script>${code}</script>${styles.map((link) => '\n    ' + link).join('')}`)
+      },
+    },
+  }
+}
+
 // One build for both servers: live.py serves it at / (Devices) and serve.py at /r/<id>/ (Change). Its files live under
 // /canvas/, so a bundle's own files under /r/<id>/ never collide with the page's.
 export default defineConfig({
   base: '/canvas/',
-  plugins: [react(), tailwind(), favicon(), licenses()],
+  plugins: [react(), tailwind(), favicon(), licenses(), opening()],
   // the scene renderer's worker (review/live/scene/worker.js) is a classic one, for CanvasKit's loader, and imports its modules
   worker: { format: 'iife', rollupOptions: { output: { inlineDynamicImports: true } } },
   build: {

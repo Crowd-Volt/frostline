@@ -3,6 +3,7 @@ calls lossless and in order) and starting/stopping devices, against a fake `fros
 from __future__ import annotations
 
 import ast
+import base64
 import contextlib
 import gzip
 import hashlib
@@ -166,7 +167,7 @@ elif rest == ["device", "list"]:
         {"device": "spare-0", "session": "agent-77", "standby": True, "state": "ready", "internal": False},
         {"device": "rvabc-0", "session": "r-rv-" + (open(d + "/rv-run").read() if __import__("os").path.exists(d + "/rv-run") else "1"),
          "state": "ready", "paused": {"why": "frozen"}, "internal": False}]}))
-elif rest == ["look", "--now", "--out", "-"]:
+elif rest in (["look", "--now", "--out", "-"], ["look", "--now", "--scale", "native", "--out", "-"]):
     if dev == "rvabc-0":
         sys.stderr.write("the device is paused"); sys.exit(3)
     out.write(b"\\x89PNG-" + dev.encode()); out.flush()
@@ -726,6 +727,17 @@ class LiveTests(unittest.TestCase):
             rows = [json.loads(x) for x in self.calls.read_text().splitlines()] if self.calls.exists() else []
             return sum(r == ['--device', 'tested', what] for r in rows)
         return asked
+
+    def test_the_page_may_run_the_script_inside_it_and_no_other(self):
+        script = b'begin("<b>")'
+        (self.tmp / 'dist/index.html').write_bytes(b'<body><script>' + script + b'</script><div id="root"></div><script type="module" src="/x.js"></script>')
+        code, headers, _ = self.call('GET', '/', token=None)
+        want = base64.b64encode(hashlib.sha256(script).digest()).decode()
+        self.assertEqual(code, 200)
+        self.assertEqual(re.findall(r"script-src ([^;]*);", headers['Content-Security-Policy']), ["'self' 'wasm-unsafe-eval' 'sha256-%s'" % want])
+        self.assertEqual(len(headers.get_all('Content-Security-Policy')), 1)
+        code, headers, _ = self.call('GET', '/canvas/assets/index-abc.js', token=None)
+        self.assertNotIn('sha256-', headers['Content-Security-Policy'])
 
     def test_a_list_that_gave_no_answer_shows_no_phone(self):
         """the phone may run a test: it is shown once the list says that it does not"""
@@ -2499,6 +2511,12 @@ class LiveTests(unittest.TestCase):
         self.records('alpha:frames', lambda g: any(h['source'] == 'frames' for h, _ in g))
         code, headers, body = self.call('GET', '/v1/d/alpha/still')
         self.assertEqual((code, headers['Content-Type'], body), (200, 'image/jpeg', b'\xff\xd8alphaA'))
+        # a screenshot: a look in the device's own pixels, though its frames stream and somebody posted a still
+        self.hub.stills['alpha'] = (b'\x89PNGposted', 'image/png', 1.0, float('inf'), self.hub.sessions()[1].get('alpha'))
+        code, headers, body = self.call('GET', '/v1/d/alpha/still?now=1')
+        self.assertEqual((code, headers['Content-Type'], body), (200, 'image/png', b'\x89PNG-alpha'))
+        self.assertIn(['--device', 'alpha', 'look', '--now', '--scale', 'native', '--out', '-'], [json.loads(x) for x in self.calls.read_text().splitlines()])
+        self.assertEqual(self.hub.stills.pop('alpha')[0], b'\x89PNGposted')   # which stays the poster's
         g = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
         self.assertEqual(self.call('GET', '/v1/d/a-f00d/still', token=g)[0], 403)
 
