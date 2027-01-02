@@ -273,12 +273,18 @@ func (f *film) sheet(call *service.Request, path string, display model.Geometry)
 	if inexact != 0 {
 		say("%s: %d of %d were not drawn in their own step", filmNotAFilm, inexact, len(f.rows))
 	}
+	// The files come from the device and up to SheetMost are held at once: one that takes more than its pixels uncompressed is not kept.
+	most := int(display.Width*display.Height*4) + 64<<10
 	var pictures []motion.SheetFrame
 	for _, at := range f.pick() {
 		row := f.rows[at]
 		body := f.clock.PNG(f.id, row.Index)
 		if !row.Saved || body == nil {
 			say("no picture of the frame at %d ms", filmMS(at))
+			continue
+		}
+		if len(body) > most {
+			say("the picture of the frame at %d ms has %d bytes, more than a screen of %d by %d can take", filmMS(at), len(body), display.Width, display.Height)
 			continue
 		}
 		pictures = append(pictures, motion.SheetFrame{Label: fmt.Sprintf("%d ms", filmMS(at)), PNG: body})
