@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"frostline/api/wire"
 	"frostline/schema"
 )
 
@@ -29,7 +30,7 @@ var (
 )
 
 // FlowEnv reads private env files, then applies explicit overrides in order.
-// The caller sends the resulting values only in the typed flow environment.
+// The caller sends the resulting values, and the MAESTRO_ variables of its shell, only in the typed flow environment.
 func FlowEnv(ctx context.Context, args schema.RawArgs, home string, stdin io.Reader) (map[string]string, error) {
 	var paths, overrides []string
 	if raw := args["env_file"]; len(raw) != 0 {
@@ -61,7 +62,25 @@ func FlowEnv(ctx context.Context, args schema.RawArgs, home string, stdin io.Rea
 	}
 	delete(args, "env_file")
 	delete(args, "env")
+	shellNames(environ(ctx), values)
 	return values, nil
+}
+
+// shellNames adds the MAESTRO_ variables of the caller's shell that the call does not name itself, as Maestro does. The two that say
+// which part of a suite runs are the suite's alone, and the two keys that Maestro itself works with are no flow's: whoever wants a flow
+// to have one names it with -e. One that the flow's environment cannot carry (a line break) stays out: a step that
+// reads it says that it is not set, and a flow that does not read it runs.
+func shellNames(environ []string, values map[string]string) {
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "MAESTRO_") || value == "" || strings.HasPrefix(name, "MAESTRO_SHARD_") ||
+			name == "MAESTRO_CLOUD_API_KEY" || name == "MAESTRO_CLI_AI_KEY" {
+			continue
+		}
+		if _, named := values[name]; !named && wire.ValidateFlowEnv(map[string]string{name: value}) == nil {
+			values[name] = value
+		}
+	}
 }
 
 func privateSecretFile(ctx context.Context, path, home string, permissionErr error) (*os.File, error) {

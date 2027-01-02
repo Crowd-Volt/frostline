@@ -342,6 +342,10 @@ func TestRunSpreadsFlowsOverDevicesAndWritesOneJUnit(t *testing.T) {
 			if c[0] == "" || !slices.Contains(c, "--flow-root") || c[slices.Index(c, "--flow-root")+1] != dir || c[slices.Index(c, "--app")+1] != "X" {
 				t.Errorf("flow call %v", c)
 			}
+			if n := strings.TrimPrefix(c[0], "suite-"); !slices.Contains(c, "MAESTRO_SHARD_ID="+n) ||
+				!slices.Contains(c, map[string]string{"1": "MAESTRO_SHARD_INDEX=0", "2": "MAESTRO_SHARD_INDEX=1"}[n]) {
+				t.Errorf("a flow on %s is not told which device of the suite it runs on: %v", c[0], c)
+			}
 		}
 	}
 	slices.Sort(ups)

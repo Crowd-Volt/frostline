@@ -15049,7 +15049,11 @@ def _flow_when(s, when, env, scope, state=None):
             if str(MAE.substitute(v, env, scope)).lower() != 'ios':
                 return False, 'platform %s' % v
         elif k == 'true':
-            if not MAE.truthy(MAE.substitute(v, env, scope) if isinstance(v, str) else v):
+            try:
+                holds = MAE.truthy(MAE.substitute(v, env, scope) if isinstance(v, str) else v)
+            except MAE.NotSet:   # as in Maestro: `when: {true: ${SMOKE}}` is the way to ask for -e SMOKE=true
+                holds = False
+            if not holds:
                 return False, 'true: false'
         else:
             # Control-only conditions can run before a nested launchApp.
@@ -15094,6 +15098,7 @@ class _FlowRun:
         # lab 4 L4-0253 (4.36 review, #426): one execution stack for every runFlow / retry, static or ${...}-named, and one step
         # budget. Each ${FILE} include used to start a fresh [base] stack, so two files naming each other recursed to RecursionError.
         self.files, self.executed = [], 0
+        self.overruled: set[str] = set()   # names of -e and of a runFlow's env that a flow's header gives another value
         self.scripts: Any = None   # the flow's JavaScript, once it has a runScript or an evalScript
         self.state['_redact'] = self.red
         self.state['_secrets'] = self.secrets
@@ -15131,7 +15136,7 @@ class _FlowRun:
             text = file.read_text('utf-8')
         except (OSError, UnicodeDecodeError) as e:
             raise StepFailed(f'runScript: {file.name} cannot be read as text') from e
-        child = env.child(MAE.substitute(a.get('env') or {}, env, self.scope()))
+        child = env.child(env.values(a.get('env'), self.scope()))
         try:
             said = self.script(text, child)[1]
         except StepFailed as e:
@@ -15224,7 +15229,7 @@ class _FlowRun:
             self.state.pop('_settle_floor', None)  # runner-handled commands bypass _flow_step
         if cmd in ('runFlow', 'retry', 'repeat'):
             a = st['arg']
-            sub, base_env = st.get('sub'), env
+            sub, own = st.get('sub'), st.get('sub_env')
             if cmd == 'repeat':   # Maestro: the condition is checked before each round, at most `times` rounds
                 times, k = int(MAE.substitute(a.get('times', FLOW_MAX_STEPS), env, self.scope())), 0
                 while k < times and (not a.get('when') or _flow_when(self.state.get('session'), a['when'], env, self.scope(), self.state)[0]):
@@ -15249,10 +15254,11 @@ class _FlowRun:
                 p, sub_header, sub = _flow_file(st['base'], rel, stack, {}, {'files': 0, 'commands': collections.Counter()}, {},
                                                self.state.get('flow_app_id'))
                 here = p
-                base_env = env.child(sub_header.get('env') or {})
-            elif st.get('sub_env'):
-                base_env = env.child(st['sub_env'])
-            child = base_env.child(MAE.substitute(a.get('env') or {}, env, self.scope()))
+                own = sub_header.get('env')
+            given = env.values(a.get('env'), self.scope())
+            outer = env.child(given)
+            child = outer.child(own := outer.values(own, self.scope()))
+            self.overruled |= outer.overruled(own)
             self.files.append(here)
             try:
                 if cmd == 'runFlow':
@@ -15470,7 +15476,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     if a.dry_run:
         try:
             scripts = {'runScript', 'evalScript'} & set(stats['commands'])
-            variables = sorted(MAE.names_used([st['arg'] for st in steps if st['cmd'] != 'evalScript'], lenient=bool(scripts)))
+            variables = sorted(MAE.names_used([header.get('env'), *(st['arg'] for st in steps if st['cmd'] != 'evalScript')], lenient=bool(scripts)))
         except MAE.ExprError as error:
             raise Fail('usage', str(error), file=a.file) from None
         return {'ok': True, 'file': a.file, 'name': header.get('name'), 'steps': len(steps), 'dry_run': True,
@@ -15487,8 +15493,14 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             box['dir'] = Path(a.output) if a.output else Path(s0['run']) / 'flows' / ('%s-%s' % (name, time.strftime('%H%M%S', time.gmtime())))
             box['dir'].mkdir(parents=True, exist_ok=True)
         return box.get('dir')
-    env = MAE.Env(cli_env).child(header.get('env') or {})
+    cli_env = {**cli_env, **MAE.run_names(Path(a.file), DEVICE, cli_env)}
     runner = _FlowRun(out_dir_fn, MAE.Env(cli_env))
+    try:
+        given = MAE.Env(cli_env)
+        env = given.child(own := given.values(header.get('env'), runner.scope()))
+        runner.overruled |= given.overruled(own)
+    except MAE.ExprError as error:
+        raise Fail('usage', red(str(error)), file=a.file) from None
     runner.state['strict'] = bool(getattr(a, 'strict', False))   # lab 5 r7
     runner.state['observe'] = bool(getattr(a, 'observe', False))
     runner.state['flow_app_id'] = header.get('appId')
@@ -15580,6 +15592,10 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
               'passed': sum(r.get('status') == 'passed' for r in rows), 'warned': sum(r.get('status') == 'warned' for r in rows),
               'failed': 1 if failed else 0, 'skipped': sum(r.get('status') == 'skipped' for r in rows),
               'retried': sum(r.get('status') == 'retried' for r in rows), 'output': str(out_dir), 'steps': rows, **failure}
+    if runner.overruled:   # names only: a value may be a password
+        report['env_overruled'] = sorted(runner.overruled)
+        report['warning'] = (f"the header of a flow gives {', '.join(sorted(runner.overruled))} another value than the call or the runFlow does, and the header's counts, as in "
+                             'Maestro. To let the other win, write NAME: ${NAME || "..."} there')
     if died:
         report['server_died'] = FRU.server_death_line(died)
     left = flow_left_up()   # DOGFOOD-2 N6: the device a flow started stays up; say so
@@ -15607,7 +15623,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                    **{k: v for k, v in report.items() if k != 'ok'},
                    next=ERR.Step('run', 'show', hint='what died and its last lines. This is no result of the flow: run it again, and --app starts the phone again'))
     if failed:
-        raise Fail('flow-failed', 'step %s (%s) failed: %s%s' % (failed['n'], failed['cmd'], failed['error'], flow_failure_tail(report, failed['error'])),
+        raise Fail('flow-failed', 'step %s (%s) failed: %s%s' % (failed['n'], failed['cmd'], failed['error'], flow_failure_tail(report, failed['error']) + (f". Also: {report['warning']}" if runner.overruled else '')),
                    failure={'step': failed['n'], 'cmd': failed['cmd'], 'error': failed['error'], 'screenshot': failed.get('screenshot')},
                    **{k: v for k, v in report.items() if k != 'ok'},
                    # with nothing seen (no app running) the kind's own next stands

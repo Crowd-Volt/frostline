@@ -45,10 +45,10 @@ class InTheWorker(Flow):
             WHO="cli",
         )
         self.assertEqual(error, "")
-        self.assertEqual([a for _, a in self.steps], ["Ada", 3, "ada-cli"])
+        self.assertEqual([a for _, a in self.steps], ["Ada", 3, "ada-b"])
         self.assertEqual(
             rows[0]["detail"],
-            {"file": "login.js", "said": ['made {"name":"Ada"} <redacted> head']},
+            {"file": "login.js", "said": ['made {"name":"Ada"} 2 head']},
         )
 
     def test_a_scripts_own_variables_end_with_it(self) -> None:
