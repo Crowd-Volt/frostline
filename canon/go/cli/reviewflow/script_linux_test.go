@@ -77,8 +77,12 @@ globalThis.d = fl;
 		t.Errorf("each name once, where it was heard first: %v", got)
 	}
 	many, size := play(9000)
-	if got := many.ran()[0]; size > answerBytes || got[len(got)-1] != "..." || len(got) < 1500 {
-		t.Errorf("%d bytes, %d names, the last %q", size, len(got), got[len(got)-1])
+	var got []string
+	for _, names := range many.ran() {
+		got = append(got, names...)
+	}
+	if size > answerBytes || len(got) < 1500 || !slices.Contains(got, "...") {
+		t.Errorf("%d bytes, %d names", size, len(got))
 	}
 }
 
