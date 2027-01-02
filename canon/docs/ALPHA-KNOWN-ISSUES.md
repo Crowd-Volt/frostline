@@ -166,8 +166,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   not with a copy a browser downloaded.
 - If MCP `execute` is refused, a box admin may have turned Code Mode off (`/etc/frostline/run` contains `off`).
 - **The agent-device adapter is narrow:** it lets an agent-device client drive one device from the machine your
-  agent runs on (127.0.0.1 only). Its help page, `frostline help agent-device`, names
-  the commands it serves; every other one is refused and runs nothing.
+  agent runs on (127.0.0.1 only). Every command that its help page does not name
+  is refused and runs nothing. Its help page: frostline help agent-device.
 - **`frostline appium` serves one app per run:** WebDriverAgent (which you download from Appium) can launch only the
   `--app` it was started with; installing, listing or removing apps, shake and permissions fail. It is refused on a team
   box. Its help page: frostline help appium; the guide: APPIUM.md.
