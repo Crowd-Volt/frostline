@@ -12674,25 +12674,29 @@ def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> li
     """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
     element and one of the same name inside it Maestro takes the inner one"""
     hits = _grouping_dropped(hits, nodes)
-    around, _ = flow_above(hits, nodes)
+    around = flow_above(hits, nodes)
     return [hit for hit in hits if hit.get('i') not in around]
 
 
-def flow_above(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> tuple[set[int], dict[int, int]]:
-    """(the nodes that one of HITS stands in, the window of each of HITS: the node at the top of its tree, the later the higher on the screen)"""
+def flow_above(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> set[int]:
+    """the nodes that one of HITS stands in"""
     parent = {n.get('i'): n.get('p', -1) for n in nodes}
     around: set[int] = set()
-    window: dict[int, int] = {}
     for hit in hits:
-        at = top = hit['i']
+        at = hit['i']
         for _ in range(256):
             at = parent.get(at, -1)
             if at is None or at < 0:
                 break
             around.add(at)
-            top = at
-        window[hit['i']] = top
-    return around, window
+    return around
+
+
+def flow_layer(node: dict[str, Any]) -> tuple[bool, int, int]:
+    """how high on the screen NODE's window is: a system question over another process' sheet over the app, and in one process the later window.
+    The tree leaves nameless windows out, so each node of a window above the first says which it is in (wi)"""
+    hosted = node['i'] - node.get('hi', node['i']) if node.get('synthetic') == 'hosted' else -1
+    return node.get('synthetic') == 'system-alert', hosted, int(node.get('wi') or 0)
 
 
 def flow_matches(nodes, sel):
@@ -12735,10 +12739,10 @@ def flow_matches(nodes, sel):
     if 'index' in sel:
         return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
-    around, window = flow_above(hits, nodes)
+    around = flow_above(hits, nodes)
     # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false); an element before the one it is in
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
-                                        not nd.get('button'), -window[nd['i']], nd['i'] in around, nd['i']))
+                                        not nd.get('button'), tuple(-int(n) for n in flow_layer(nd)), nd['i'] in around, nd['i']))
 
 
 def _grouped_by_labelled_button(n, by_index):
