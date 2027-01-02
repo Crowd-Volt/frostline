@@ -43,7 +43,7 @@ configurations lacked these resources; after derivation both render real UI. App
 and never belong in the product archive, repository or mirror.
 
 MEASURED: `setup --status --json` now exposes `ui_tests.supported=true`,
-`version=1`, `experimental=true` and `runner_assembly=true`.
+`version=1` and `runner_assembly=true`.
 `ready` additionally checks the locally derived runner/automation frameworks and
 presence of AX helper compile/link entries in the native prebuilt index. It is a
 prerequisite check, not certification of an arbitrary product's launch configuration.

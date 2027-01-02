@@ -2975,7 +2975,7 @@ def locate_import(src, row):
 
 def ui_test_capability():
     """C148: implementation capability plus local prerequisites, without starting a session."""
-    out = {'supported': True, 'version': 1, 'experimental': True, 'runner_assembly': True}
+    out = {'supported': True, 'version': 1, 'runner_assembly': True}
     missing = []
     try:
         machine = json.loads((state_dir() / 'machine.json').read_text())
