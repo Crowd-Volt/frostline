@@ -159,6 +159,7 @@ func (f *Front) work(ctx context.Context, socket, script string, asked map[strin
 		return err
 	}
 	defer func() { _ = door.conn.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = door.conn.Close() })() // also for an app that never stops talking of other things
 	_, raw, err := door.ask("Runtime.evaluate", map[string]any{"expression": script + "(" + string(words) + ")", "returnByValue": true})
 	if err != nil {
 		return err

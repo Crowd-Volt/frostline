@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // worldOf has node work out an expression in the app of testdata/react_world.js.
@@ -79,6 +80,21 @@ func TestTheTreeNamesWhoDrawsTheScreen(t *testing.T) {
 	}
 	if last, _ := rows[5].(told); last["more"] != 6.0 {
 		t.Errorf("the last row of the list stands for %v more", last["more"])
+	}
+}
+
+// A large screen takes the app's JavaScript some seconds to tell, and nothing comes meanwhile.
+func TestASlowAppIsWaitedFor(t *testing.T) {
+	world := worldOf(t, "app")
+	slow := func(expression string) string {
+		time.Sleep(debuggerWait + 300*time.Millisecond)
+		return world(expression)
+	}
+	front := debuggedMetroOf(t, "d", []told{debugPage("d-1", true)}, nil, nil, slow, namesLines)
+	front.app.lastBundle = "/index.bundle?platform=ios&dev=true"
+	said := controlSays(t, &session{front: front, opts: &Options{Project: "/work/app"}}, "tree {}")
+	if rows, _ := said["components"].([]any); len(rows) == 0 {
+		t.Errorf("%v", said)
 	}
 }
 
