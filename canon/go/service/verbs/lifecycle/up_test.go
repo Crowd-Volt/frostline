@@ -194,8 +194,8 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	t.Parallel()
 	m := status.UnicodeMarks
 	busy := cliFail("busy", "Demo is already running on device a1.", map[string]any{
-		"why": "One app runs per device (or in the solo session) at a time.", "next_options": []string{"frostline down", "frostline --device d2 up Demo"},
-		"log": "/var/lib/frostline/runs/r1/launch.log", "next": nextstep.Frostline("down").Hint("one of them has to end")})
+		"why": "One app runs per device (or in the solo session) at a time.",
+		"log": "/var/lib/frostline/runs/r1/launch.log", "next": nextstep.Frostline("down").Hint("one of them has to end").Or(nextstep.Frostline("--device", "d2", "up", "Demo"))})
 	want := []string{m.Fail + " Demo is already running on device a1.", "  One app runs per device (or in the solo session) at a time.", "  Next:  frostline down",
 		"  Or:    frostline --device d2 up Demo", "  Hint:  one of them has to end", "  Log:   /var/lib/frostline/runs/r1/launch.log"}
 	if got := launchFailureLines(m, busy); !slices.Equal(got, want) {
@@ -212,12 +212,11 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	}
 }
 
-// next_options is 0.2.0's name for `or`, beside it for one release (frostline_errors.settled): a program gets both lists of the runtime's
-// refusal as they are, and a reader sees each way once.
-func TestARefusalKeepsTheOlderFieldOfTheOtherWays(t *testing.T) {
+// A program gets the next step and the other ways of the runtime's refusal as they are, and a reader sees each way once.
+func TestARefusalKeepsTheOtherWays(t *testing.T) {
 	t.Parallel()
 	ways := []string{"frostline --device d1 wait --for cache-ready", "frostline device list"}
-	fields := map[string]json.RawMessage{"next": mustRaw(ways[0]), "or": mustRaw(ways[1:]), "next_options": mustRaw(ways)}
+	fields := map[string]json.RawMessage{"next": mustRaw(ways[0]), "or": mustRaw(ways[1:])}
 	answer := ports.Report{"ok": mustRaw(false), "error": mustRaw("launch-failed"), "message": mustRaw("home not ready within 60 s")}
 	maps.Copy(answer, fields)
 	for name, runtime := range map[string]ports.Booter{
@@ -238,11 +237,10 @@ func TestARefusalKeepsTheOlderFieldOfTheOtherWays(t *testing.T) {
 			t.Errorf("%s: a reader sees %q", name, text.String())
 		}
 		var said struct {
-			Next    string   `json:"next"`
-			Or      []string `json:"or"`
-			Options []string `json:"next_options"`
+			Next string   `json:"next"`
+			Or   []string `json:"or"`
 		}
-		if err := json.Unmarshal([]byte(out.String()), &said); err != nil || !slices.Equal(said.Options, ways) || !slices.Equal(append([]string{said.Next}, said.Or...), ways) {
+		if err := json.Unmarshal([]byte(out.String()), &said); err != nil || !slices.Equal(append([]string{said.Next}, said.Or...), ways) {
 			t.Errorf("%s: %v: %s", name, err, out.String())
 		}
 	}

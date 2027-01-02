@@ -155,15 +155,6 @@ func launchFailureLines(m status.Marks, f *service.Failure) []string {
 		why = launchWhy[f.Public()]
 	}
 	said := f.Said()
-	var options []string
-	if raw, ok := f.Fields["next_options"]; ok {
-		_ = json.Unmarshal(raw, &options)
-	}
-	for _, alt := range options {
-		if alt != said.Next && !slices.Contains(said.Or, alt) {
-			said.Or = append(said.Or, alt)
-		}
-	}
 	lines := service.FailureLines(m, f.Message, why, said)
 	if log := rawText(f.Fields, "log"); log != "" {
 		lines = append(lines, "  Log:   "+log)
