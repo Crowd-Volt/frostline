@@ -24,8 +24,11 @@ const translateOracle = `{"op": "tap", "args": "{\"x\": 10, \"y\": 20.5}", "argv
 {"op": "tap", "args": "{\"ref\": \"e12~s7\"}", "argv": ["tap", "@e12~s7"], "target": "e12~s7", "kind": "action"}
 {"op": "tap", "args": "{\"label\": \"Sign in\", \"contains\": true, \"index\": 2, \"wait\": 1.5, \"scroll\": 3}", "argv": ["tap", "--contains", "--index", "2", "--wait", "1.5", "--scroll", "3", "--", "Sign in"], "target": "Sign in", "kind": "action"}
 {"op": "tap", "args": "{\"label\": \"OK\", \"wait\": 2}", "argv": ["tap", "--wait", "2.0", "--", "OK"], "target": "OK", "kind": "action"}
+{"op": "tap", "args": "{\"label\": \"Volume\", \"set\": \"80%\"}", "argv": ["tap", "--text=Volume", "--set=80%"], "target": "Volume", "kind": "action"}
+{"op": "tap", "args": "{\"label\": \"8\", \"set\": [\"-\", \"-13\"]}", "argv": ["tap", "--text=8", "--set=-", "--set=-13"], "target": "8", "kind": "action"}
+{"op": "tap", "args": "{\"label\": \"Volume\", \"set\": [5]}", "error": "Refused", "message": "set must be a string"}
 {"op": "tap", "args": "{\"text\": \"Hello\", \"index\": 0}", "argv": ["tap", "--text=Hello", "--index", "0"], "target": "", "kind": "action"}
-{"op": "tap", "args": "{\"label\": \"x\", \"bogus\": 1}", "error": "TypedArgsError", "message": "d.tap does not take bogus. Accepted: d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean }): FrostlineAction"}
+{"op": "tap", "args": "{\"label\": \"x\", \"bogus\": 1}", "error": "TypedArgsError", "message": "d.tap does not take bogus. Accepted: d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; set?: string | string[]; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean }): FrostlineAction"}
 {"op": "tap", "args": "{\"x\": 5000, \"y\": 1}", "error": "ValueError", "message": "x must be <= 4000"}
 {"op": "tap", "args": "{}", "error": "ValueError", "message": "tap needs (x, y), ref, or label"}
 {"op": "type", "args": "{\"text\": \"hi\"}", "argv": ["type", "--", "hi"], "target": "<focused>", "kind": "action"}
@@ -265,7 +268,7 @@ func onTypes(t *testing.T, page map[string]any) string {
 	return ""
 }
 
-const tapAccepted = "d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean }): FrostlineAction"
+const tapAccepted = "d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; set?: string | string[]; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean }): FrostlineAction"
 
 func handled(t *testing.T, b *Broker, envelope string) runjson.Object {
 	t.Helper()

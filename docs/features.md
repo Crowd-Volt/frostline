@@ -118,6 +118,17 @@ frostline key return
 frostline key back                       # the back button, or the edge swipe
 ```
 
+**Set a slider, a switch, a stepper or a picker to a value.** Name the control and say what it shall show. A finger does it on the
+screen, as a person would, and the answer has the value that the app shows afterwards, or says why it did not get there.
+
+```sh
+frostline tap "Volume" --set 80%
+frostline tap "Wi-Fi" --set off
+frostline tap "8 o’clock" --set - --set 9 --set 47 --set PM   # a date picker: one value for each wheel, - leaves one
+```
+
+A picker is named by what it shows now. A date picker that is only a button opens a calendar: tap the day there.
+
 **Act and check in one call.** The command fails if the result does not show up.
 
 ```sh

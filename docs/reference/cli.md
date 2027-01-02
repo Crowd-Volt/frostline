@@ -1112,6 +1112,8 @@ Examples
   frostline tap 200 400 --hold-ms 600
   # one picture with 8 frames of what happens next
   frostline tap "Open" --frames 8 --out open.png
+  # a slider, switch, stepper or picker
+  frostline tap "Volume" --set 80%
   # a ui-tree label first, else OCR of the frame
   frostline tap --text "Continue"
   # a ref from look --only or the last action; fails closed when stale
@@ -1135,6 +1137,9 @@ Flags
                             until the screen stands still (2 s at most), so none is missed on a
                             busy machine; it takes 5 to 20 s. Needs --out
   --out FILE                with --frames: save the picture here (PNG)
+  --set VALUE               bring the slider, switch, stepper or picker that the label names to
+                            this value, with real touches, and read it back; of a picker with
+                            several wheels once for each, from the left (- leaves one as it is)
 
 Expect
   Fail (exit 16, with a screenshot) unless this holds after the input.

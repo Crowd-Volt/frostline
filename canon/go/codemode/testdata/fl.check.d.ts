@@ -137,7 +137,7 @@ type OnArguments = { name: DeviceName };
 type WhenOptions = { event: EventName; handler: EventHandler; once?: boolean };
 type AllArguments = { devices?: DeviceName[] };
 type LookOptions = { image?: boolean; scale?: 1 | "native"; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean; now?: boolean };
-type TapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean };
+type TapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; set?: string | string[]; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean };
 type TypeOptions = { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean; field?: string };
 type SwipeOptions = { fingers?: 2 | 3; settle?: boolean; expect?: Conditions; ms?: number; curve?: "linear" | "ease" | "pan"; holdMs?: number; after?: string };
 type KeyArguments = { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean };
@@ -210,7 +210,7 @@ type GroupUpOptions = { minutes?: number; appearance?: Appearance; clearState?: 
 type GroupDownOptions = { wait?: boolean; timeout?: number };
 type GroupRelaunchOptions = { clearState?: boolean; until?: "first-ui" | "ready"; timeout?: number };
 type GroupLookOptions = { image?: boolean; scale?: 1 | "native"; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean; now?: boolean };
-type GroupTapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean };
+type GroupTapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; set?: string | string[]; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean };
 type GroupTypeOptions = { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean; field?: string };
 type GroupSwipeOptions = { fingers?: 2 | 3; settle?: boolean; expect?: Conditions; ms?: number; curve?: "linear" | "ease" | "pan"; holdMs?: number; after?: string };
 type GroupKeyArguments = { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions; down?: boolean; up?: boolean; allowOccluded?: boolean };
@@ -275,7 +275,7 @@ interface FrostlineDevice {
   when(options: WhenOptions): FrostlineSubscription;
   all(devices?: AllArguments | ((DeviceName | FrostlineDevice)[])): FrostlineGroup;
   look(options?: LookOptions): FrostlineLook;
-  tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; strict?: boolean } | number, options?: TapOptions | number): FrostlineAction;
+  tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; set?: string | string[]; settle?: boolean; frames?: number; strict?: boolean } | number, options?: TapOptions | number): FrostlineAction;
   type(text: string | { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean } | { value: string; field?: string; into?: string }, options?: TypeOptions): FrostlineAction;
   swipe(toward: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions; after?: string } | "up" | "down" | "left" | "right" | number | { x1: number; y1: number; x2: number; y2: number }, options?: SwipeOptions | number, x2?: number, y2?: number, ms?: number): FrostlineAction;
   key(name: KeyArguments | string, options?: KeyOptions): FrostlineAction;
@@ -385,7 +385,7 @@ interface FrostlineGroup {
   relaunch(options?: GroupRelaunchOptions): FrostlineGroupResult<FrostlineLifecycle>;
   status(options?: Record<string, never>): FrostlineGroupResult<FrostlineLifecycle>;
   look(options?: GroupLookOptions): FrostlineGroupResult<FrostlineLook>;
-  tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; strict?: boolean } | number, options?: GroupTapOptions | number): FrostlineGroupResult<FrostlineAction>;
+  tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; set?: string | string[]; settle?: boolean; frames?: number; strict?: boolean } | number, options?: GroupTapOptions | number): FrostlineGroupResult<FrostlineAction>;
   type(text: string | { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean } | { value: string; field?: string; into?: string }, options?: GroupTypeOptions): FrostlineGroupResult<FrostlineAction>;
   swipe(toward: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions; after?: string } | "up" | "down" | "left" | "right" | number | { x1: number; y1: number; x2: number; y2: number }, options?: GroupSwipeOptions | number, x2?: number, y2?: number, ms?: number): FrostlineGroupResult<FrostlineAction>;
   key(name: GroupKeyArguments | string, options?: GroupKeyOptions): FrostlineGroupResult<FrostlineAction>;

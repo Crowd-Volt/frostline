@@ -127,6 +127,8 @@ func TestEveryOtherCallHasItsStep(t *testing.T) {
 		`"device","location","set","--","NaN,18"`:       "",
 		`"device","shake"`:                              "# here: frostline device shake\n",
 		`"gesture","pinch","1","2","3"`:                 "# a pinch was made here",
+		`"tap","Volume","--set=80%"`:                    "# here: Volume was set to 80%; a flow has no step",
+		`"tap","--text=8","--set=9","--set=PM\n- back"`: "# here: 8 was set to 9, PM - back; a flow has no step",
 	} {
 		if got, _ := steps(t, `{"argv":[`+argv+`],"result":{"ok":true}}`); !strings.HasPrefix(got, want) || want == "" && strings.HasPrefix(got, "- ") {
 			t.Errorf("%s: got\n%swant\n%s", argv, got, want)
