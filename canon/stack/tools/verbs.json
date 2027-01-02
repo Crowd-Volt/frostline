@@ -10252,7 +10252,7 @@
     ],
     "fanout": true,
     "doc": "What a person would have felt: the app's impacts, notifications, selections and vibrations since the first time you asked, oldest first, with ago_ms, style (light, medium, heavy, soft, rigid; success, warning, error) and intensity. No picture shows them. Ask once, do something, ask again. Not seen: what Apple's own controls play by themselves (a switch, a wheel), and Core Haptics, which has no engine in a simulator.",
-    "keywords": "haptic haptics feedback vibration vibrate impact UIImpactFeedbackGenerator UINotificationFeedbackGenerator UISelectionFeedbackGenerator sensoryFeedback expo-haptics buzz feel",
+    "keywords": "haptic haptics feedback vibration vibrate impact UIImpactFeedbackGenerator UINotificationFeedbackGenerator UISelectionFeedbackGenerator sensoryFeedback buzz feel",
     "args": {},
     "reply": "FrostlineHaptics",
     "route": "device-haptics",
