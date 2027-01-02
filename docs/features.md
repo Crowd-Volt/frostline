@@ -322,6 +322,9 @@ then open the page, go back and run `frostline device memory`, three times or mo
 grew from round to round and the function that made it. The app stands still for about a tenth of a second at each look. Pictures of
 the drawing service and the memory of web views are not seen.
 
+`frostline device memory warn` sends the app the warning that iOS sends when memory is short, and says how much the app gave back: does
+your picture cache empty itself?
+
 ## Change device conditions
 
 | You want to | Command |

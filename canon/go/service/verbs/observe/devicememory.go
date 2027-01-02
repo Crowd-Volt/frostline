@@ -14,7 +14,7 @@ import (
 	"frostline/service"
 )
 
-// `device memory [start|stop] [--who TYPE]`: which objects of the app nothing leads to any more, what stays behind after each round of the same
+// `device memory [start|stop|warn] [--who TYPE]`: which objects of the app nothing leads to any more, what stays behind after each round of the same
 // steps, and who holds an object. The observer that the runtime loads into every app looks (runtime/linux-ui-observer/app_memory.m), in the app
 // that runs: no build of its own and no switch at its start. The app stands still for a moment while it looks.
 
@@ -34,8 +34,8 @@ func (v *Verbs) memory(ctx context.Context, c *service.Request) (service.Reply, 
 	}
 	word := said(args.Change)
 	switch {
-	case word != "" && word != "start" && word != "stop":
-		return r.failed(fail("usage", "device memory takes start, stop or nothing: device memory --who TYPE asks who holds the objects of a type").WithStep(nextstep.Help("device memory"))), nil
+	case word != "" && word != "start" && word != "stop" && word != "warn":
+		return r.failed(fail("usage", "device memory takes start, stop, warn or nothing: device memory --who TYPE asks who holds the objects of a type").WithStep(nextstep.Help("device memory"))), nil
 	case len(args.Who) > memoryWhoMost || word == "start" && len(args.Who) != 0:
 		return r.failed(fail("usage", fmt.Sprintf("--who takes at most %d types, and not with start", memoryWhoMost)).WithStep(nextstep.Help("device memory"))), nil
 	}
@@ -57,9 +57,25 @@ func (v *Verbs) memory(ctx context.Context, c *service.Request) (service.Reply, 
 			return r.failed(f), nil
 		}
 	}
+	var warned *int64
+	if word == "warn" {
+		raw, f := memorySay(ctx, device, "memory-warn", "", memoryNoteWait)
+		if f != nil {
+			return r.failed(f), nil
+		}
+		var heap struct{ Bytes, Left int64 }
+		if err := json.Unmarshal(raw, &heap); err != nil {
+			return r.failed(fail("device-failed", "The app's answer to the memory warning cannot be read.")), nil
+		}
+		given := max(heap.Bytes-heap.Left, 0)
+		warned = &given
+	}
 	asks := map[string]any{}
 	if len(args.Who) != 0 {
 		asks["who"] = args.Who
+	}
+	if word == "warn" { // no round: it may come right after a look, and a type that grows with each round would stand still for one
+		asks["aside"] = true
 	}
 	if word == "stop" { // without rounds the app says so and does not stand still for a look
 		asks["rounds"] = true
@@ -84,7 +100,11 @@ func (v *Verbs) memory(ctx context.Context, c *service.Request) (service.Reply, 
 			return r.failed(f), nil
 		}
 	}
-	return r.finish(r.remembered(word, report, len(args.Who) != 0)), nil
+	out := r.remembered(word, report, len(args.Who) != 0)
+	if warned != nil {
+		out.set("given_back", *warned)
+	}
+	return r.finish(out), nil
 }
 
 func (r *run) remembered(word string, report *appmemory.Report, who bool) *object {
@@ -137,6 +157,9 @@ func memorySay(ctx context.Context, device ports.URLDevice, verb, argument strin
 			WithStep(nextstep.Frostline("device", "memory").Hint("when the machine is less busy"))
 	case "not-running":
 		return nil, fail("not-found", "No rounds are being counted in this app (a relaunch ends them).").WithStep(nextstep.Frostline("device", "memory", "start"))
+	case "busy":
+		return nil, fail("timeout", "The app's main thread was busy for five seconds: the memory warning waits there and comes when it is free.").
+			WithStep(nextstep.Frostline("device", "profile").Hint("what it is busy with"))
 	case "no-memory":
 		return nil, fail("device-failed", "The app got no memory to look with; nothing was done.")
 	}
@@ -156,7 +179,8 @@ func sizeOf(n int64) string {
 // memoryHuman is the answer in words.
 func memoryHuman(reply *object) string {
 	var m appmemory.Report
-	for key, into := range map[string]any{"bytes": &m.Bytes, "blocks": &m.Blocks, "stood_still_ms": &m.StoodMS, "lost": &m.Lost, "system_lost": &m.SystemLost, "rounds": &m.Rounds,
+	var given int64
+	for key, into := range map[string]any{"given_back": &given, "bytes": &m.Bytes, "blocks": &m.Blocks, "stood_still_ms": &m.StoodMS, "lost": &m.Lost, "system_lost": &m.SystemLost, "rounds": &m.Rounds,
 		"stayed": &m.Stayed, "holders": &m.Holders, "like": &m.Like, "own": &m.Own, "notes": &m.Notes} {
 		_ = json.Unmarshal(reply.values[key], into)
 	}
@@ -166,6 +190,9 @@ func memoryHuman(reply *object) string {
 		if len(calls) != 0 {
 			say("      made in %s", strings.Join(calls, ", called by "))
 		}
+	}
+	if reply.has("given_back") {
+		say("at the memory warning the app gave back %s", sizeOf(given))
 	}
 	if len(m.Lost) == 0 {
 		say("nothing of the app's own is lost")

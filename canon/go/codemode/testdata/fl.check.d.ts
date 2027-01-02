@@ -11,7 +11,7 @@ type KeyboardAction = "add" | "remove" | "list";
 type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
 type OnOff = "on" | "off";
 type ProfileAction = "start" | "stop" | "status";
-type MemoryAction = "start" | "stop";
+type MemoryAction = "start" | "stop" | "warn";
 type FaceIdAction = "enroll" | "unenroll" | "match" | "no-match" | "status";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "location" | "location-always" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -114,7 +114,7 @@ interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePre
 interface FrostlineProfileShare { name: string; library?: string; share: number }
 interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }
 interface FrostlineMemoryKind { type: string; count: number; bytes: number }
-interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
+interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; given_back?: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }

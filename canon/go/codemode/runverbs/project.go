@@ -196,7 +196,7 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-privacy": {"change": "the script's own change word", "bundle": "the script's own bundle id",
 		"services": "the script's own service names"},
 	"device-face-id": {"change": "the script's own change word", "enrolled": "bool", "asking": "bool"},
-	"device-memory": {"bytes": "number", "blocks": "number", "stood_still_ms": "number", "rounds": "number", "lost": "names of the app's own types, properties and functions, with numbers",
+	"device-memory": {"given_back": "number", "bytes": "number", "blocks": "number", "stood_still_ms": "number", "rounds": "number", "lost": "names of the app's own types, properties and functions, with numbers",
 		"system_lost": "numbers", "stayed": "names of the app's own types and functions, with numbers", "holders": "names of types, properties and globals, with a fixed sentence", "like": "names of types",
 		"own": "names of types with numbers", "largest": "names of iOS's types with numbers", "notes": "sentences of the core with numbers", "hint": "a fixed sentence"},
 	"device-profile": {"running": "bool", "rate": "number", "at_most_s": "number", "seconds": "number", "cpu_seconds": "number", "looks": "number", "frostline_seconds": "number",
