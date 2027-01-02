@@ -87,6 +87,14 @@ class Lines(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.relaunch_argument_lines({'record': record, 'start_arguments': ['-x'] * 53}, [])
 
+    def test_a_phone_without_a_device_host_gets_them_too(self):
+        own = ['mldr', '/a/Ice.app/Ice', 'sock', '/p', '-AppleLanguages', '(en)']
+        record = {'launch': {'app_arguments': 2}}
+        self.assertEqual(runner.relaunch_argv({'record': record, 'start_arguments': ['-t', 'a b']}, own), [*own, '-t', 'a b'])
+        self.assertEqual(runner.relaunch_argv({'record': record, 'start_arguments': []}, own), own)   # the next start is without them
+        source = Path(runner.__file__).read_text()
+        self.assertIn('subprocess.Popen(relaunch_argv(S, argv), stdout=out', source)   # the one place that starts such a generation
+
     def test_arguments_that_no_line_carries_are_refused(self):
         for given in ('-x', [1], ['a\nb'], ['a\tb'], ['a\0b']):
             with self.assertRaises(RuntimeError, msg=given):

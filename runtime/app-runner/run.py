@@ -1675,6 +1675,11 @@ def relaunch_argument_lines(S, lines):
     return ['argv\t%d\t%s' % (at + i, x) for i, x in enumerate(given)]
 
 
+def relaunch_argv(S, argv):
+    """ARGV of a generation that this runner starts itself (a phone without a device host), with the same arguments behind its own"""
+    return [*argv, *(line.split('\t', 2)[2] for line in relaunch_argument_lines(S, []))]
+
+
 def claimed_secret_lines(args, launch_secrets):
     """the request line that names the --secret-env file to every generation of a claimed phone: the device host has only what the phone
     started with, and that was no file (a process of the waiting phone could have put one there)"""
@@ -9455,7 +9460,7 @@ def _generations(S):
                     if bootstrap is not None and args.uis_initialization:   # SEC-2571 N2: stage one's reap pipe, as the device host makes it
                         reap_r, reap_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
                         penv = dict(penv, LINUX_DISPLAY_STAGE_REAP_FD=str(reap_w))
-                    proc = subprocess.Popen(argv, stdout=out, stderr=err, cwd=run, start_new_session=True, env=penv,
+                    proc = subprocess.Popen(relaunch_argv(S, argv), stdout=out, stderr=err, cwd=run, start_new_session=True, env=penv,
                                             pass_fds=(reap_w,) if reap_w is not None else ())
                     if reap_w is not None:
                         os.close(reap_w)
