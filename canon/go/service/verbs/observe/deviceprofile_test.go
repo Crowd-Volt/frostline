@@ -4,12 +4,14 @@ import (
 	"context"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/cpuprofile"
 	"frostline/domain/model"
 	"frostline/ports"
 	"frostline/schema"
@@ -120,6 +122,39 @@ func TestAProfileInWords(t *testing.T) {
 	for _, want := range []string{"5 s, in which the app used 1.2 s of CPU (60 looks)", "100.0   100.0  Feed.decode(page:)", "stuck for 200 ms at 0.8 s: it worked in Feed.decode(page:)", "stuck for 150 ms at 2.0 s: it waited in Feed.decode(page:)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q is not in\n%s", want, got)
+		}
+	}
+}
+
+// Frostline's own functions that stand around the app's work are known to the profile by name. The names are C's: one that is renamed
+// there would take the app's work out of every profile without a word, so they are read from there.
+func TestProfileKnowsWhatHandsOnByItsNameInTheRuntime(t *testing.T) {
+	found := func(file, pattern string) string {
+		text, err := os.ReadFile("../../../../../runtime/app-runner/" + file) //nolint:gosec // a file of this tree
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(pattern).FindSubmatch(text)
+		if m == nil {
+			t.Fatalf("%s is no more in %s: what stands under the app's work now?", pattern, file)
+		}
+		return string(m[1])
+	}
+	block := found("press_ledger.h", `void \*counted = (\w+)\(b\);`)
+	found("press_answer.h", `(?s)static void \*`+block+`\(void \*block\) \{[^^}]*(\^)\{ work\(\);[^^]*?\n\}`) // the only block in it, or its name ends in a number
+	for _, name := range []string{
+		"__" + block + "_block_invoke",
+		found("press_ledger.h", `\*run = \(uint64_t\)(\w+);`),
+		found("press_ledger.h", `a\[2\] = \(uint64_t\)(\w+);`),
+		found("text_input.m", `method_setImplementation\(appear, \(IMP\)(\w+)\)`),
+	} {
+		r, err := cpuprofile.Read([]byte(`{"ms":1000,"functions":[["Demo.Feed.decode() -> ()",0],["` + name + `",1],["_pthread_start",2]],"libraries":[["Demo",true],["LinuxUIObserver.dylib",false],` +
+			`["libsystem_pthread.dylib",false]],"stacks":[[12,false,[0,1,2],60,[]]],"threads":{"12":["",600]},"main":"11","stalls":[]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.FrostlineSeconds != 0 || len(r.Functions) != 1 || r.Functions[0].Itself != 100 {
+			t.Errorf("under %s the app's work is not the app's: %+v", name, r)
 		}
 	}
 }

@@ -171,3 +171,46 @@ func TestAnAnswerThatNoSamplerWroteCostsLittle(t *testing.T) {
 		})
 	}
 }
+
+// An app that works on other threads only: 60 looks in a queue's block, 30 in a queue's function, 10 in a thread of its own. Frostline counts
+// such work for `tap` and so stands under each of them, as read out of a built library: the names are those of the symbols there.
+const workers = `{"status":"ok","ms":2000,"ticks":100,"looks":100,"missed":0,"spent_ms":10,
+"functions":[["Demo.Feed.decode() -> ()",0],["Demo.Store.pack() -> ()",0],["Demo.Net.poll() -> ()",0],["memmove",1],
+ ["__fl_press_counted_block_block_invoke",2],["fl_press_work",2],["fl_press_thread",2],["_dispatch_client_callout",3],["_pthread_start",4],["ax_tree_dump",2]],
+"libraries":[["Demo.debug.dylib",true],["libsystem_platform.dylib",false],["LinuxUIObserver.dylib",false],["libdispatch.dylib",false],["libsystem_pthread.dylib",false]],
+"stacks":[[12,false,[3,0,4,7],60,[]],[13,false,[1,5,7],30,[]],[14,false,[2,6,8],10,[]]],
+"left_out":0,"threads":{"11":["main",0],"12":["",600],"13":["",300],"14":["",100]},"main":"11","stalls":[],"full":false,"timed_out":false}`
+
+func TestTheWorkOfTheAppsOtherThreadsIsTheApps(t *testing.T) {
+	r, err := Read([]byte(workers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.CPUSeconds != 1 || r.FrostlineSeconds != 0 || len(r.Notes) != 0 {
+		t.Errorf("cpu %v, frostline %v, notes %q", r.CPUSeconds, r.FrostlineSeconds, r.Notes)
+	}
+	want := []Function{
+		{Name: "Feed.decode()", Library: "Demo.debug.dylib", Itself: 60, All: 60, Looks: 60},
+		{Name: "Store.pack()", Library: "Demo.debug.dylib", Itself: 30, All: 30, Looks: 30},
+		{Name: "Net.poll()", Library: "Demo.debug.dylib", Itself: 10, All: 10, Looks: 10},
+	}
+	if !slices.Equal(r.Functions, want) {
+		t.Errorf("functions %+v", r.Functions)
+	}
+	if text := string(r.Folded()); text != "thread 12;_dispatch_client_callout;Feed.decode();memmove 600\nthread 13;_dispatch_client_callout;Store.pack() 300\nthread 14;_pthread_start;Net.poll() 100\n" {
+		t.Errorf("folded:\n%s", text)
+	}
+}
+
+func TestFrostlinesReadingInsideTheAppsWorkStaysFrostlines(t *testing.T) {
+	r, err := Read([]byte(strings.Replace(workers, "[3,0,4,7],60", "[3,9,4,7],60", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.CPUSeconds != .4 || r.FrostlineSeconds != .6 {
+		t.Errorf("cpu %v, frostline %v", r.CPUSeconds, r.FrostlineSeconds)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "60 %") && strings.Contains(n, "frostline_seconds") }) {
+		t.Errorf("a large part that no number has is not told: %q", r.Notes)
+	}
+}
