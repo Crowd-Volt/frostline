@@ -77,6 +77,11 @@
    "max": 1
   },
   {
+   "reason": "requires a built frostline-goru worker (FROSTLINE_TEST_GORU)",
+   "why": "a flow's scripts in the real contained worker. Of the check's parts only go-jail builds the worker, and it runs these same tests with it (canon/go/codemode/run/flow_script_linux_test.go, which fails when one skips)",
+   "max": 10
+  },
+  {
    "reason": "the headers of LLVM 19 are not here (llvm-19-dev)",
    "why": "these tests compile the compiler for Metal shaders and then shaders with it. Of the check's parts only msl installs llvm-19-dev, and it runs the tests of runtime/indium-metal/msl, the same compiler's own. They run where a person builds apps: buildkit/toolchain/setup.sh installs the package",
    "max": 1

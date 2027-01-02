@@ -2271,11 +2271,13 @@ GO_PIN_SCRIPT = 'canon/stack/kit/go-pins.sh'
 # the broker the worker talks to and the front that admits a run.
 GORU_TOOLS = 'canon/stack/tools/'
 GORU_BROKER = ('canon/go/codemode/run/', 'canon/go/cli/coderun/')
+# the scripts of a flow run in the same worker; flow_script_linux_test.go runs their Python tests with it
+GORU_FLOWS = ('canon/stack/tools/frostline_flow_script.py', 'canon/stack/tools/tests/test_flow_script.py')
 
 
 def goru_input(path):
-    """True for a path that can change what the jail's Go suite proves: the worker, the prelude, the broker, the run front."""
-    if path.startswith(GORU_BROKER):
+    """True for a path that can change what the jail's Go suite proves: the worker, the prelude, the broker, the run front, a flow's scripts."""
+    if path.startswith(GORU_BROKER) or path in GORU_FLOWS:
         return True
     return path.startswith(GORU_TOOLS + 'goru-worker/') or path == GORU_TOOLS + 'prelude.js'
 
