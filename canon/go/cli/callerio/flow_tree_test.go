@@ -112,6 +112,17 @@ func TestAFlowThatRunsOthersBringsItsFolderUnlessThatIsHome(t *testing.T) {
 		t.Errorf("the folder of a flow that runs another did not travel: %q %v", root, staged(t, stage))
 	}
 	_ = os.RemoveAll(stage)
+	for name, flow := range map[string]string{"again.yaml": "- retry: {file: part.yaml}\n", "picture.yaml": "- addMedia: [part.yaml]\n"} {
+		write(t, filepath.Join(dir, name), flow, 0o644)
+		stage, _, _, err = callerio.StageFlowTree(t.Context(), filepath.Join(dir, name), "", "/home/nobody")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, there := staged(t, stage)["part.yaml"]; !there {
+			t.Errorf("%s: the file it opens did not travel: %v", name, staged(t, stage))
+		}
+		_ = os.RemoveAll(stage)
+	}
 	// A flow directly in the home folder, or in a folder that holds it, never takes the folder: it would send the whole home.
 	stage, root, _, err = callerio.StageFlowTree(t.Context(), filepath.Join(dir, "main.yaml"), "", dir)
 	if err != nil {

@@ -29,7 +29,7 @@ const (
 
 // StageFlowTree copies a flow and the folder it brings along into a new private folder, as the caller, once: the files a flow
 // runs are the bytes read here, however the originals change meanwhile. The folder it brings is the enclosing .maestro folder, or
-// the flow's own folder when the flow runs other flows; never the filesystem root, the home folder or a parent of it, or a shared
+// the flow's own folder when the flow opens files there (other flows, addMedia's); never the filesystem root, the home folder or a parent of it, or a shared
 // temporary folder. A link is not followed or kept, .git and .app entries are left out, and so is a file nobody but its owner can
 // read (a secret stays out: they go in --env-file). A named root (--flow-root, which `test flow DIR` passes for each of its flows)
 // is the folder brought instead, so a flow runs flows anywhere in its suite as Maestro does (`runFlow: ../common/login.yaml`); it
@@ -174,13 +174,19 @@ func flowTreeRoot(target string, data []byte, home string) string {
 			return dir
 		}
 	}
-	if bytes.Contains(data, []byte("runFlow")) {
+	if opensFiles(data) {
 		parent := filepath.Dir(target)
 		if parent != "/" && !slices.Contains(sharedTemp, parent) && !isHomeOrParent(parent, home) {
 			return parent
 		}
 	}
 	return ""
+}
+
+// opensFiles is whether the text of a flow names a command that opens a file beside it: another flow, or what addMedia puts on the phone.
+func opensFiles(data []byte) bool {
+	return bytes.Contains(data, []byte("runFlow")) || bytes.Contains(data, []byte("addMedia")) ||
+		bytes.Contains(data, []byte("retry")) && bytes.Contains(data, []byte("file"))
 }
 
 // copyFlowTree copies the regular files and folders of tree into dest, within the limits.

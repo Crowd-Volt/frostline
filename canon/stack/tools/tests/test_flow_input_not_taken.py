@@ -55,7 +55,7 @@ NO_INPUT = {
     "launchApp", "stopApp", "killApp", "openLink", "clearState", "clearKeychain", "devicePosture", "assertVisible", "assertNotVisible",
     "assertPixel", "assertTrue", "extendedWaitUntil", "waitForAnimationToEnd", "takeScreenshot", "startRecording", "stopRecording",
     "copyTextFrom", "runFlow", "retry", "repeat", "assertDarkMode", "assertLightMode", "setDarkMode", "toggleDarkMode", "setClipboard",
-    "setLocation", "travel", "setOrientation", "setPermissions", "hideKeyboard",
+    "setLocation", "travel", "setOrientation", "setPermissions", "hideKeyboard", "addMedia",
 }  # fmt: skip
 ELSEWHERE = {
     "inputText",

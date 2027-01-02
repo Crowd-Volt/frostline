@@ -142,6 +142,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
@@ -946,7 +947,7 @@ class Device:
                 by = row.get('by') if row.get('by') in ('agent', 'person') else None
                 with self.hub.cond:
                     if 'posture' in (row.get('argv') or [])[:4]:
-                        self.hub.listing = (0.0, [])      # folded: the page asks for the devices now, and its buttons name what is left
+                        self.hub.forget_list()            # folded: the page asks for the devices now, and its buttons name what is left
                     sid = self.session
                     head = {'call': rec['call'], 'session': sid, 'by': by, 'row': row}
                     if row.get('status') == 'held':
@@ -1389,6 +1390,7 @@ class Hub:
         self.jobs: list[dict] = []
         self.stopped = threading.Event()
         self.listing: tuple[float, list] = (0.0, [])
+        self.list_asked: Future | None = None        # the `device list` under way, for everybody who asks while it runs
         self.apps: tuple[float, list] = (0.0, [])
         self.stills: dict[str, tuple] = {}   # name -> (body, type, unix, taken (monotonic; posted: inf), a look's session)
         self.queue_of: dict[int, list[int]] = {}      # id of a queued record -> [how many queues hold it, its bytes]
@@ -1840,32 +1842,51 @@ class Hub:
                 self.stills[name] = (*got, time.monotonic(), sessions.get(name))
         return got, ''
 
+    def forget_list(self) -> None:
+        """the devices have changed: the next who asks gets a new list, not one that was under way before. Under self.cond"""
+        self.listing, self.list_asked = (0.0, []), None
+
     def listed(self) -> tuple[bool, list[dict]]:
-        """(answered, the rows of `device list`), at most 1.5 s old"""
+        """(answered, the rows of `device list`), at most 1.5 s old. Pages that ask together share one call to the core, and its
+        answer whatever it is: one each would have the core refuse some, on a machine whose agents ask it too"""
         with self.cond:
             at, rows = self.listing
-        ok = time.monotonic() - at < 1.5
-        if not ok:
-            rc, reply, _ = self.run(['device', 'list'], timeout=30)
-            ok = rc == 0 and reply is not None
-            rows = []
-            for d in (reply or {}).get('devices') or []:
-                if not isinstance(d, dict) or d.get('internal'):
-                    continue
-                name = d.get('device') or SOLO
-                dt = d.get('device_type') or {}
-                needs, client = d.get('needs'), d.get('client')
-                rows.append({'name': name, 'app': d.get('app'), 'state': d.get('state'), 'paused': bool(d.get('paused')),
-                             'label': d.get('label'), 'agent': name.startswith('a-'), 'type': dt.get('name'),
-                             'standby': bool(d.get('standby')) or str(d.get('session') or '').startswith('prewarm-'),
-                             'session': str(d['session']) if d.get('session') else None, 'points': dt.get('points'),
-                             'needs': needs if isinstance(needs, dict) else None,
-                             'client': client if isinstance(client, dict) else None, 'held': bool(d.get('held')),
-                             'test': d.get('test') is True, 'posture': d.get('posture') if d.get('posture') in POSTURES else None})
-            if ok:
-                with self.cond:
-                    self.listing = (time.monotonic(), rows)
-        return ok, rows
+            if time.monotonic() - at < 1.5:
+                return True, rows
+            asked, mine = self.list_asked, self.list_asked is None
+            if mine:
+                asked = self.list_asked = Future()
+        if not mine:
+            return asked.result()
+        answer: tuple[bool, list[dict]] = (False, [])
+        try:
+            answer = self._list()
+        finally:
+            with self.cond:
+                if self.list_asked is asked:             # else the devices changed meanwhile
+                    self.list_asked = None
+                    if answer[0]:
+                        self.listing = (time.monotonic(), answer[1])
+            asked.set_result(answer)
+        return answer
+
+    def _list(self) -> tuple[bool, list[dict]]:
+        rc, reply, _ = self.run(['device', 'list'], timeout=30)
+        rows = []
+        for d in (reply or {}).get('devices') or []:
+            if not isinstance(d, dict) or d.get('internal'):
+                continue
+            name = d.get('device') or SOLO
+            dt = d.get('device_type') or {}
+            needs, client = d.get('needs'), d.get('client')
+            rows.append({'name': name, 'app': d.get('app'), 'state': d.get('state'), 'paused': bool(d.get('paused')),
+                         'label': d.get('label'), 'agent': name.startswith('a-'), 'type': dt.get('name'),
+                         'standby': bool(d.get('standby')) or str(d.get('session') or '').startswith('prewarm-'),
+                         'session': str(d['session']) if d.get('session') else None, 'points': dt.get('points'),
+                         'needs': needs if isinstance(needs, dict) else None,
+                         'client': client if isinstance(client, dict) else None, 'held': bool(d.get('held')),
+                         'test': d.get('test') is True, 'posture': d.get('posture') if d.get('posture') in POSTURES else None})
+        return rc == 0 and reply is not None, rows
 
     def list_devices(self, leases: frozenset[str] = frozenset()) -> list[dict] | None:
         """the device rows; driven is "you" for a device one of leases (the asking page's own) holds. None when `device list` gave
@@ -1915,7 +1936,7 @@ class Hub:
             rc, reply, why = self.run(argv, timeout=timeout)
             with self.cond:
                 j.update(state='done' if rc == 0 else 'failed', why=why or None, error=(reply or {}).get('error') if rc else None, ms=round((time.monotonic() - t) * 1000))
-                self.listing = (0.0, [])
+                self.forget_list()
         threading.Thread(target=go, daemon=True).start()
         return j
 

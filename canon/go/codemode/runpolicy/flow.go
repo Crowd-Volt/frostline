@@ -37,6 +37,10 @@ func PipedFlowRefusal(text string) (why string, refused bool) {
 				continue
 			}
 			seen[n] = true
+			if _, found := n.get(pyStr("addMedia")); found {
+				return "addMedia cannot open a file through a remote `frostline mcp`: only this check's text is on the box. " +
+					"Run the flow with `frostline test flow` beside its files", true
+			}
 			for _, command := range []string{"runFlow", "retry"} {
 				argument, found := n.get(pyStr(command))
 				if !found {
