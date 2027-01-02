@@ -13148,7 +13148,7 @@
    "cli": {
     "prog": "frostline app add",
     "description": null,
-    "epilog": "examples:\n  frostline app add MyApp.app\n  frostline app add ~/Downloads/MyApp.zip\n  frostline app add build.tar.gz --name MyApp\n  frostline app add https://expo.dev/artifacts/eas/….tar.gz      a build behind a link (EAS, a CI job)\n  frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)\n  frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
+    "epilog": "examples:\n  frostline app add MyApp.app\n  frostline app add ~/Downloads/MyApp.zip\n  frostline app add build.tar.gz --name MyApp\n  frostline app add https://ci.example.com/MyApp.tar.gz      a build behind a link (a CI job, a build service)\n  frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)\n  frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
