@@ -9,7 +9,7 @@ writes the sums to its log. Checked, each with a line and a word:
   two stalls     200 ms of computing and 200 ms of sleep on the main thread: both found, in the right function, and which one waited
   one at a time  a second start is refused, status says that one runs, a relaunch ends it
   short threads  some hundred threads a second begin and end for a minute while it looks 250 times a second: afterwards the app is the same process
-                 and answers, and the profile names the threads' own work
+                 and answers, and the profile has all of the CPU time, also of the threads that nobody met
   the price      how much longer the same work takes the app while it is looked at (--rounds stretches of 8 s with and without, by turns)
 Exit 0 when all hold (the price is told, not judged). It starts and ends the device NAME (profile-try), and touches no other."""
 
@@ -77,7 +77,7 @@ def main() -> int:
         time.sleep(4)
         before = took(args.device)
         folded = Path(tempfile.mkdtemp(prefix="profile-try-")) / "app.folded"
-        work = phone("device", "profile", "10", "--out", str(folded))
+        work = phone("device", "profile", "40", "--out", str(folded))  # some 800 looks: a share is then right to 2 points, three times of four
         time.sleep(2)
         clock = parts([b - a for a, b in zip(before, took(args.device), strict=True)])
         by = {f["name"]: f["itself"] for f in work.get("functions") or []}
@@ -115,8 +115,8 @@ def main() -> int:
         phone("tap", "No more threads")
         alive = phone("wait", "Short threads", "--timeout", "10")
         by = {f["name"]: f["itself"] for f in many.get("functions") or []}
-        check("short threads", many.get("ok") and alive.get("ok") and len(processes) <= 1 and last - first >= 6000 and by.get("shortInner()", 0) > 50
-              and sum(by.values()) <= 100.5 and many["looks"] <= 250 * 62, threads=last - first, processes=sorted(processes),
+        check("short threads", many.get("ok") and alive.get("ok") and len(processes) <= 1 and last - first >= 6000 and many["cpu_seconds"] > 5
+              and sum(by.values()) <= 100.5 and "never met" in " ".join(many.get("notes") or []) and many["looks"] <= 250 * 62, threads=last - first, processes=sorted(processes),
               itself=dict(itertools.islice(by.items(), 6)), alive=alive.get("message"), **{k: many.get(k) for k in ("looks", "cpu_seconds", "notes", "message")})
 
         phone("tap", "Work")
