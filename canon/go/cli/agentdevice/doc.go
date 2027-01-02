@@ -20,8 +20,8 @@
 //     before their body is read;
 //   - screenshots are kept in memory, one-shot, and no request names a path on this machine.
 //
-// Slice 1 serves health, devices, capabilities, open, close, snapshot, press/click, fill, type, scroll, back, screenshot and
-// the lease calls; every other command, and every flag a command does not read that asks for something, answers
+// It serves health, devices, capabilities, open, close, snapshot, press/click, fill, type, scroll, back, screenshot, wait,
+// find, is, get, alert and the lease calls; every other command, and every flag a command does not read that asks for something, answers
 // UNSUPPORTED_OPERATION and runs nothing. A secure field (the core's row: role field, the secure field label) gets its text
 // as a secret on the type verb's stdin, never in an argument. Text goes as plain only into a field the session's own frame
 // shows is plain; any other target is read from the screen, and a secure field on it makes the text a secret (focus).

@@ -195,6 +195,9 @@ func (f *fakeCore) Call(_ context.Context, verb string, args json.RawMessage, st
 		if a["image"] == true {
 			return reply(map[string]any{"ok": true, "image_b64": fakePNG}), nil
 		}
+		if a["raw"] == true {
+			return reply(map[string]any{"ok": true, "nodes": fakeScreen(f.shown)}), nil
+		}
 		rows := f.publish()
 		return reply(map[string]any{"ok": true, "rows": rows, "rows_total": len(rows), "gen": f.gen, "w": 393, "h": 852}), nil
 	case "tap":
