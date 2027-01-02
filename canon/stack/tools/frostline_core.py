@@ -10089,6 +10089,33 @@ def system_alert(s):
     return d if d.get('state') == 'visible' else None   # system_alert.m: visible | answered | cancelled
 
 
+# what the flow that runs answers when its app asks to send notifications ('allow', 'deny' or None), and the questions it has answered, as it says them
+FLOW_NOTIFICATIONS: dict[str, Any] = {'answer': None, 'said': [], 'tapped': set()}
+NOTIFICATIONS_QUESTION = 'would like to send you notifications'   # Maestro too goes by these words
+
+
+def flow_answers(s: dict[str, Any], alert: dict[str, Any]) -> bool:
+    """answer ALERT when it is the question for notifications and the flow's `permissions` have an answer, as Maestro does whenever it reads a screen
+    that asks. True: it was answered and is gone."""
+    answer, serial = FLOW_NOTIFICATIONS['answer'], (s.get('id'), alert.get('serial'))
+    buttons = [b for b in alert.get('buttons') or [] if len(b.get('frame') or ()) == 4]
+    if not answer or serial in FLOW_NOTIFICATIONS['tapped'] or not buttons or NOTIFICATIONS_QUESTION not in str(alert.get('title')).lower():
+        return False
+    FLOW_NOTIFICATIONS['tapped'].add(serial)   # once: a question that stays is for the flow to see
+    allow = next((b for b in buttons if str(b.get('title')).lower() == 'allow'), buttons[-1])
+    button = allow if answer == 'allow' else next((b for b in buttons if b is not allow), allow)
+    _ready_to_tap(s, 2.0)
+    x, y, w, h = (float(v) for v in button['frame'])
+    send_plan(s, plan_tap(x + w / 2, y + h / 2, hold_ms=FLOW_TAP_HOLD_MS))
+    until = time.monotonic() + 3.0
+    while (now := system_alert(s)) and now.get('serial') == alert.get('serial'):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.05)
+    FLOW_NOTIFICATIONS['said'].append('%s: %s' % (alert.get('title'), button.get('title')))
+    return True
+
+
 HOSTED_TREE_TIMEOUT_S = 4.0
 # hosted processes asked at once: a view service or two shows at a time, so the read costs one reply timeout at most
 HOSTED_TREE_MAX = 8
@@ -10343,6 +10370,8 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
     # notifications; the prompt covered the app and every flow step tapped beneath it). Its title, message and buttons are added
     # as the topmost nodes (cls FrostlineSystemAlert, synthetic system-alert); tap-label "Allow" answers it like a user.
     al = system_alert(s)
+    if al and flow_answers(s, al):
+        return get_tree(s, all_nodes, extra, forget, deadline=deadline)
     if al:
         nodes = r.setdefault('nodes', [])
         r['system_alert'] = {k: al.get(k) for k in ('title', 'message', 'serial')}
@@ -12729,20 +12758,37 @@ def flow_index(sel: dict[str, Any]) -> int:
 def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
     element and one of the same name inside it Maestro takes the inner one"""
-    hits, parent = _grouping_dropped(hits, nodes), {n.get('i'): n.get('p', -1) for n in nodes}
-    around = set()
-    for hit in hits:
-        up, steps = parent.get(hit.get('i'), -1), 0
-        while up is not None and up >= 0 and steps < 256:
-            around.add(up)
-            up, steps = parent.get(up, -1), steps + 1
+    hits = _grouping_dropped(hits, nodes)
+    around = flow_above(hits, nodes)
     return [hit for hit in hits if hit.get('i') not in around]
+
+
+def flow_above(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> set[int]:
+    """the nodes that one of HITS stands in"""
+    parent = {n.get('i'): n.get('p', -1) for n in nodes}
+    around: set[int] = set()
+    for hit in hits:
+        at = hit['i']
+        for _ in range(256):
+            at = parent.get(at, -1)
+            if at is None or at < 0:
+                break
+            around.add(at)
+    return around
+
+
+def flow_layer(node: dict[str, Any]) -> tuple[bool, int, int]:
+    """how high on the screen NODE's window is: a system question over another process' sheet over the app, and in one process the later window.
+    The tree leaves nameless windows out, so each node of a window above the first says which it is in (wi)"""
+    hosted = node['i'] - node.get('hi', node['i']) if node.get('synthetic') == 'hosted' else -1
+    return node.get('synthetic') == 'system-alert', hosted, int(node.get('wi') or 0)
 
 
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
-    buttons first, then the topmost (latest in window-level / subview order)."""
+    buttons first, then the highest window (an alert, a sheet of another process), in it the first of the tree as Maestro
+    takes it: of five "Delete" that is the top row's, and with `below: Item 2` that item's own. With an index as flow_order counts."""
     hits = []
     anchors = {}
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: Maestro relative selectors, by frames
@@ -12778,9 +12824,10 @@ def flow_matches(nodes, sel):
     if 'index' in sel:
         return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
-    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
+    around = flow_above(hits, nodes)
+    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false); an element before the one it is in
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
-                                        not nd.get('button'), -nd['i']))
+                                        not nd.get('button'), tuple(-int(n) for n in flow_layer(nd)), nd['i'] in around, nd['i']))
 
 
 def _grouped_by_labelled_button(n, by_index):
@@ -14238,6 +14285,8 @@ def _flow_step(s, st, out_dir, state):
             changes, left = MAE.permission_changes(a['permissions'], bool(a.get('clearState'))) if a.get('permissions') else ([], [])
         except ValueError as error:
             raise StepFailed('launchApp: ' + flow_diagnostic(state, str(error))) from error
+        if a.get('permissions'):
+            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])   # the app may ask as it comes up
         up: dict[str, Any] = {}
         first_start = _first_start(state)
         cur = _session_once_down()
@@ -14840,6 +14889,7 @@ def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
             state['copied'] = str(a['text'])
             return {'copied_chars': len(state['copied'])}
         if cmd == 'setPermissions':
+            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])
             return flow_permissions(state, *MAE.permission_changes(a['permissions']), step=cmd)
         if cmd in ('assertDarkMode', 'assertLightMode'):
             dark = flow_dark(s)
@@ -14967,6 +15017,7 @@ class _FlowRun:
         self.scripts: Any = None   # the flow's JavaScript, once it has a runScript or an evalScript
         self.state['_redact'] = self.red
         self.state['_secrets'] = self.secrets
+        FLOW_NOTIFICATIONS.update(answer=None, said=[], tapped=set())
 
     def scope(self):
         js = {'__js__': lambda code, env: self.script(code, env)[0]} if self.scripts else {}   # from the first script on, every ${...} is JavaScript
@@ -15027,6 +15078,9 @@ class _FlowRun:
             if self.executed > FLOW_MAX_STEPS:   # L4-0253
                 raise StepFailed('the flow ran more than %d steps (a runFlow or retry that never ends?)' % FLOW_MAX_STEPS)
             detail = self.execute(st, env, sid)
+            if FLOW_NOTIFICATIONS['said']:
+                detail = {**detail, 'answered': FLOW_NOTIFICATIONS['said'][:]}
+                FLOW_NOTIFICATIONS['said'].clear()
             row.update(status='warned' if detail.get('warning') else ('skipped' if detail.get('skipped') else 'passed'),
                        detail=self.red(detail))
         except _FlowStop as stop:   # a step inside this runFlow / retry failed
@@ -15390,6 +15444,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                     failed = failed or row
             if runner.scripts:
                 runner.scripts.close()
+            FLOW_NOTIFICATIONS['answer'] = None   # the flow is over: a later reader of this screen answers nothing
             shot = shot_join(runner.state, runner.rows)   # always joined, also after a failed step
             failed = failed or shot
     rows = runner.rows

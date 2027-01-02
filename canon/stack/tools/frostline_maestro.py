@@ -652,35 +652,57 @@ def redact_values(value, secrets):
 # Maestro's words for `launchApp: permissions` -> the services of `device privacy`. Those that a phone here has no answer to keep are told, not refused:
 # Maestro too sets what the system has and passes over the rest.
 PERMISSION_SERVICES = {
-    **{name: name for name in ('calendar', 'camera', 'contacts', 'microphone', 'motion', 'notifications', 'photos', 'reminders', 'siri', 'speech')},
-    'medialibrary': 'media-library', 'usertracking': 'tracking', 'location': 'location'}
+    **{name: name for name in ('calendar', 'camera', 'contacts', 'microphone', 'motion', 'photos', 'reminders', 'siri', 'speech')},
+    'medialibrary': 'media-library', 'usertracking': 'tracking'}   # with the location, what `all` sets before the app starts (and faceid, homekit)
 PERMISSION_CHANGES = {'allow': 'grant', 'yes': 'grant', 'deny': 'revoke', 'no': 'revoke', 'unset': 'reset'}
-LOCATION_CHANGES = {'always': ('grant', 'location-always'), 'inuse': ('grant', 'location'), 'never': ('revoke', 'location')}
+LOCATION_CHANGES = {'always': ('grant', 'location-always'), 'inuse': ('grant', 'location'), 'never': ('revoke', 'location'),
+                    'allow': ('grant', 'location-always'), 'yes': ('grant', 'location-always'), 'deny': ('revoke', 'location'), 'no': ('revoke', 'location'),
+                    'unset': ('reset', 'location')}
+
+
+def _permission_words(asked: object) -> dict[str, tuple[str, str]]:
+    """{name in small letters: (the name as written, its word)} of `permissions`, `all` first: what has a name of its own wins over it"""
+    if not isinstance(asked, dict):
+        raise ValueError('permissions is a map, for example {camera: deny}')
+    words = {}
+    for name, value in sorted(asked.items(), key=lambda row: str(row[0]).lower() != 'all'):
+        key, word = str(name).lower(), ('allow' if value is True else 'deny' if value is False else str(value).lower())
+        if word not in (LOCATION_CHANGES if key == 'location' else PERMISSION_CHANGES):
+            raise ValueError(f"permissions: {name} takes allow, deny or unset{' (or always, inuse, never)' if key == 'location' else ''}, not {value!r}")
+        words[key] = (str(name), word)
+    return words
 
 
 def permission_changes(asked: object, cleared: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
     """`launchApp: permissions` ASKED as (the changes of `device privacy` in their order, the names a phone here keeps no answer for).
-    CLEARED: the app starts with no data, and what is not named is asked again. Raises ValueError with the reason."""
-    if not isinstance(asked, dict):
-        raise ValueError('permissions is a map, for example {camera: deny}')
-    changes, left = [], []
-    for name, value in sorted(asked.items(), key=lambda row: str(row[0]).lower() != 'all'):   # what has a name of its own wins over all
-        key, word = str(name).lower(), ('allow' if value is True else 'deny' if value is False else str(value).lower())
-        if key == 'location' and word in LOCATION_CHANGES:
-            changes.append(LOCATION_CHANGES[word])
-        elif word not in PERMISSION_CHANGES:
-            raise ValueError(f"permissions: {name} takes allow, deny or unset{' (or always, inuse, never)' if key == 'location' else ''}, not {value!r}")
+    CLEARED: the app starts with no data, and what is not named is asked again. Raises ValueError with the reason.
+    Notifications are in no change: Maestro answers the system's question for them when the app asks (notifications_answer)."""
+    words, first, changes, left = _permission_words(asked), [], {}, []
+    for key, (name, word) in words.items():
+        if key == 'all' and cleared:   # no answer is there to keep: one change for all, and back what Maestro's `all` leaves alone
+            change = PERMISSION_CHANGES[word]
+            first = [(change, 'all')] + [('reset', service) for service in ('notifications', 'photos-add') if change != 'reset']
+            if change == 'grant':
+                changes['location'] = LOCATION_CHANGES[word]
         elif key == 'all':
-            changes.append((PERMISSION_CHANGES[word], 'all'))
-            if word == 'allow':
-                changes.append(LOCATION_CHANGES['always'])
+            changes = {service: (PERMISSION_CHANGES[word], service) for service in PERMISSION_SERVICES.values()}
+            changes['location'] = LOCATION_CHANGES[word]
+        elif key == 'location':
+            changes[key] = LOCATION_CHANGES[word]
         elif key in PERMISSION_SERVICES:
-            changes.append(LOCATION_CHANGES['always'] if (key, word) == ('location', 'allow') else (PERMISSION_CHANGES[word], PERMISSION_SERVICES[key]))
-        else:
-            left.append(str(name))
-    if cleared and changes and 'all' not in [service for _, service in changes]:
-        changes.insert(0, ('reset', 'all'))
-    return changes, left
+            changes[PERMISSION_SERVICES[key]] = (PERMISSION_CHANGES[word], PERMISSION_SERVICES[key])
+        elif key != 'notifications':
+            left.append(name)
+    if cleared and not first and len(words) > len(left):
+        first = [('reset', 'all')]
+    return [*first, *changes.values()], left
+
+
+def notifications_answer(asked: object) -> str | None:
+    """what `permissions` ASKED answers when the app asks to send notifications: 'allow', 'deny', or None (the question stays on the screen)"""
+    words = _permission_words(asked)
+    _, word = words.get('notifications') or words.get('all') or ('', 'unset')
+    return {'grant': 'allow', 'revoke': 'deny'}.get(PERMISSION_CHANGES[word])
 
 
 def launch_arguments(asked: object) -> list[str]:

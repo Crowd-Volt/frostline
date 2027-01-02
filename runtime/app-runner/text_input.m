@@ -2337,8 +2337,9 @@ static void tree_into(NSMutableDictionary *result, BOOL all, double budget, long
         if (!hosted_skip) {
             tree_walk(w, screen, 0, -1, YES, &state);
             tree_name_fields(&state, first);   /* lab 4 L4-0145 */
-            /* lab 2 t116: in a hosted tree, each node names its window (the CLI places a remote view controller's window) */
-            if (FROSTLINE_HOSTED_TREE) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(summary.count);
+            /* lab 2 t116: in a hosted tree, each node names its window (the CLI places a remote view controller's window); in the app's own those of
+             * the windows above the first do (a selector takes the front window's match first, and nameless windows are not in the tree) */
+            if (FROSTLINE_HOSTED_TREE || summary.count) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(summary.count);
         }
         NSMutableDictionary *row = [@{@"cls": @(class_getName([w class])), @"level": tree_num(w.windowLevel),
                                       @"hidden": @(w.hidden), @"key": @(w.isKeyWindow), @"scene": @(w.windowScene != nil),
@@ -2370,7 +2371,7 @@ static void tree_into(NSMutableDictionary *result, BOOL all, double budget, long
                 if ([state.entered containsObject:w]) tree_walk_front(w, screen, &state);
                 else tree_walk(w, screen, 0, -1, YES, &state);   /* a window the cut never reached */
                 tree_name_fields(&state, first);
-                if (FROSTLINE_HOSTED_TREE) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(index);
+                if (FROSTLINE_HOSTED_TREE || index) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(index);
             }
             if (index < summary.count && state.nodes.count > first)
                 summary[index][@"nodes"] = @([summary[index][@"nodes"] unsignedIntegerValue] + (state.nodes.count - first));
