@@ -9584,7 +9584,7 @@
    "cli": {
     "prog": "frostline device motion",
     "description": null,
-    "epilog": "examples:\n  frostline device motion set --attitude 0,90,0   (upright in portrait)\n  frostline device motion set --attitude -- -30,10,0   (a negative angle: -- first)\n  frostline device motion set --user-accel 0,0.5,0 --rotation 0,0,1.5\n  frostline device motion status   (what the app read)\n  frostline device motion rest",
+    "epilog": "examples:\n  frostline device motion set --attitude 0,90,0   (upright in portrait)\n  frostline device motion set --attitude=-30,10,0   (a negative angle: with =)\n  frostline device motion set --user-accel 0,0.5,0 --rotation 0,0,1.5\n  frostline device motion status   (what the app read)\n  frostline device motion rest",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

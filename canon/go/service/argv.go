@@ -18,10 +18,13 @@ import (
 var ErrUnencodable = errors.New("arguments cannot be written as a command line")
 
 // separatedPositionals says whether a verb's positionals may start with "-": an invite code is random base64url and
-// older codes can lead with "-", and the words after `device spawn PROGRAM` are the tool's own flags. Such a command line
+// older codes can lead with "-", the words after `device spawn PROGRAM` are the tool's own flags, and a place south of the
+// equator has a latitude below 0. Such a command line
 // carries "--" before the positionals, so the CLI reads every positional as a value however it starts. Every other verb
 // still refuses such a value (plainTokens).
-func separatedPositionals(verb string) bool { return verb == "_enroll" || verb == "device spawn" }
+func separatedPositionals(verb string) bool {
+	return verb == "_enroll" || verb == "device spawn" || verb == "device location"
+}
 
 // CanonicalArgv writes a verb's parsed arguments (keyed by argparse destination, as the generated parser produces them)
 // back as one canonical command line for the legacy CLI: options first in grammar order, then positionals, then a
