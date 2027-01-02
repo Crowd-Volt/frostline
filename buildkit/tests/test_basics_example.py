@@ -38,6 +38,25 @@ class BasicsCheck(unittest.TestCase):
                 },
             )
 
+    def test_a_red_test_that_is_not_listed_is_wrong(self) -> None:
+        said = {"test01Tap": "failure: no", "test10TwoFingerTap": "failure: known"}
+        gaps = {"test10TwoFingerTap": "why"}
+        self.assertEqual(check.wrong(said, gaps), {"test01Tap": "failure: no"})
+
+    def test_a_listed_test_that_passes_is_wrong(self) -> None:
+        bad = check.wrong({"test10TwoFingerTap": "ok"}, {"test10TwoFingerTap": "why"})
+        self.assertIn("take it off the list", bad["test10TwoFingerTap"])
+
+    def test_a_listed_test_that_did_not_run_is_wrong(self) -> None:
+        gaps = {"test10TwoFingerTap": "why"}
+        for said in ({"test10TwoFingerTap": "no result"}, {}):
+            self.assertIn("test10TwoFingerTap", check.wrong(said, gaps))
+
+    def test_every_gap_names_a_test_and_says_why(self) -> None:
+        for name, why in check.GAPS.items():
+            self.assertIn(name, check.names())
+            self.assertTrue(why.strip())
+
 
 if __name__ == "__main__":
     unittest.main()
