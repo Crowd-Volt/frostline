@@ -138,7 +138,6 @@ REACHES = {
     "device privacy": {"change": "none", "bundle": "none", "service": "none"},
     "device face-id": {"change": "none", "wait": "none"},
     "test save": {"out": "none"},
-    "device profile": {"change": "none", "seconds": "none", "rate": "none", "out": "none"},
     "device profile": {
         "change": "none",
         "seconds": "none",
