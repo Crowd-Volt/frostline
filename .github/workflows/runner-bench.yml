@@ -1,0 +1,194 @@
+# How many busy iPhones fit on one free GitHub runner, and how fast is a verified tap? Frostline on ubuntu-24.04-arm and
+# x86Sim on ubuntu-24.04, the same app and the same rule. canon/ci/examples/runner-bench/README.md says how to rerun it in
+# your own fork and what each number means.
+#
+# It runs by hand (Actions, runner-bench, Run workflow). A pull request starts it only when it changes this file or the
+# harness. No secrets. The results are signed: gh attestation verify FILE --repo OWNER/frostline
+name: runner-bench
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: Runs of each side, each on its own runner
+        type: choice
+        options: ['[1,2,3]', '[1]', '[1,2,3,4,5]']
+        default: '[1,2,3]'
+      busy_seconds:
+        description: Seconds of nonstop tapping at each count of devices
+        default: '45'
+  pull_request:
+    paths:
+      - .github/workflows/runner-bench.yml
+      - canon/ci/examples/runner-bench/bench.py
+permissions:
+  contents: read
+concurrency:
+  group: runner-bench-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  BENCH: python3 canon/ci/examples/runner-bench/bench.py
+  BENCH_OUT: /tmp/runner-bench
+  BUSY_SECONDS: ${{ inputs.busy_seconds || '45' }}
+  # the sample app of the Frostline release: both sides install this file
+  APP_URL: https://github.com/crowd-volt/frostline/releases/download/v0.2.0/frostline-sample-paritylab-canon4.38.48.tar.gz
+  APP_SHA256: dfaac7aa9ecda95af8ab5aec5616a79f3ffdd13a18ba4844e07b297c06395ea9
+  FROSTLINE_VERSION: v0.2.0
+  X86SIM_VERSION: v0.18.0
+  X86SIM_URL: https://github.com/x86sim/x86sim/releases/download/v0.18.0/x86sim-0.18.0-x86_64.AppImage
+  X86SIM_SHA256: 64bc07a8d1a887876b0814e8fee9350ed1f80aa4d06b5284c179dc64f74247bc
+jobs:
+  frostline:
+    name: Frostline, run ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: ${{ fromJSON(inputs.repeats || '[1,2,3]') }}
+    env:
+      BENCH_LABEL: Frostline
+      BENCH_REPEAT: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The runner as it comes
+        run: $BENCH facts
+      - name: Get the sample app
+        run: |
+          mkdir -p "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
+          curl -fsSL --retry 3 -o app.tgz "$APP_URL" && echo "$APP_SHA256  app.tgz" | sha256sum -c && tar xzf app.tgz
+      - name: Install Frostline with its action
+        uses: ./
+        with:
+          version: ${{ env.FROSTLINE_VERSION }}
+          cache: 'false'
+          comment: 'false'
+      - name: The first verified tap
+        run: $BENCH mark installed && $BENCH first frostline --app "$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app"
+      - name: More busy devices until it stops
+        run: frostline down --all --wait --json && $BENCH ladder frostline --busy-seconds "$BUSY_SECONDS"
+      - name: Write the result
+        if: always()
+        run: $BENCH result frostline --to "runner-bench-frostline-$BENCH_REPEAT.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: runner-bench-frostline-${{ matrix.repeat }}
+          path: runner-bench-frostline-${{ matrix.repeat }}.json
+  x86sim:
+    name: x86Sim ${{ matrix.fidelity }}, run ${{ matrix.repeat }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        fidelity: [fast, high]
+        repeat: ${{ fromJSON(inputs.repeats || '[1,2,3]') }}
+    env:
+      BENCH_LABEL: x86Sim (${{ matrix.fidelity }})
+      BENCH_REPEAT: ${{ matrix.repeat }}
+      X86SIM_CI_FIDELITY: ${{ matrix.fidelity }}
+      X86SIM_CI_RUNTIME: 24B8117 # iOS 27.2, its action's default
+      X86SIM_CI_DIR: /tmp/x86sim-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The runner as it comes
+        run: $BENCH facts
+      # x86Sim's own steps for CI (its docs/CI.md), from a checkout: a runner could not unpack the repository as an action
+      # (README.md has the error). They are the steps its action.yml runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: x86sim/x86sim
+          ref: 629d26c87fa292bdafedea2974c3fece9ad1e837 # v0.18.0
+          path: x86sim-src
+          persist-credentials: false
+      - name: Get the sample app and the x86Sim release
+        run: |
+          mkdir -p "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
+          curl -fsSL --retry 3 -o app.tgz "$APP_URL" && echo "$APP_SHA256  app.tgz" | sha256sum -c && tar xzf app.tgz
+          curl -fsSL --retry 3 -o x86sim.AppImage "$X86SIM_URL" && echo "$X86SIM_SHA256  x86sim.AppImage" | sha256sum -c
+          # as its action.yml picks it: /mnt/x86sim when there is a /mnt and sudo asks no password, else the home directory
+          d=$HOME/.x86sim-bench; if [ -d /mnt ] && sudo -n true; then d=/mnt/x86sim; fi
+          sudo mkdir -p "$d" && sudo chown "$(id -u):$(id -g)" "$d"
+          { echo "X86SIM_DATA=$d/data"; echo "X86SIM_CACHE=$d/cache"; } >> "$GITHUB_ENV"
+      - name: Install and prepare x86Sim, boot one device
+        run: |
+          x86sim-src/ci/x86sim-ci.sh install "$RUNNER_TEMP/app/x86sim.AppImage" && $BENCH mark installed
+          export PATH="$X86SIM_CI_DIR/bin:$PATH"
+          # its preparation leaves the load average over its own limit for a boot (2 a CPU), and it refused the first device
+          # for that; the refusal names this setting
+          x86sim limits set X86SIM_MAX_LOAD=0
+          # in 2 of the first 21 jobs its first device was not at its home screen after 900 s: once more, and the report says so
+          x86sim-src/ci/x86sim-ci.sh prepare || { $BENCH mark 'prepare failed once'; x86sim-src/ci/x86sim-ci.sh prepare; }
+          $BENCH mark prepared
+          x86sim-src/ci/x86sim-ci.sh boot 1 && $BENCH mark booted
+      - name: The first verified tap
+        run: $BENCH first x86sim --app "$RUNNER_TEMP/app/frostline-sample-paritylab/ParityLab.app"
+      - name: Tune it for many devices, as its docs advise
+        run: |
+          x86sim pool down --pool ci --delete --force
+          # USAGE.md: the lean feature set, meant for headless pools, in the state every device is copied from
+          x86sim saved restore ci-base bench-prep
+          x86sim aot --device bench-prep features preset lean
+          x86sim start bench-prep --wait 300 && x86sim --phone bench-prep wait home 900
+          x86sim stop bench-prep && x86sim saved save bench-prep bench-base --replace && x86sim device delete bench-prep
+          # LIMITS.md, many devices on one host: swap on zram only, half of RAM, zstd; KSM at its boot rate
+          sudo swapoff -a
+          sudo modprobe zram || { sudo apt-get update -q && sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" && sudo modprobe zram; }
+          sudo apt-get install -y -q systemd-zram-generator
+          printf '[zram0]\nzram-size = ram / 2\ncompression-algorithm = zstd\nswap-priority = 100\n' | sudo tee /etc/systemd/zram-generator.conf
+          sudo systemctl daemon-reload && sudo systemctl start systemd-zram-setup@zram0.service
+          echo 1000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan; echo 1 | sudo tee /sys/kernel/mm/ksm/run
+          sudo chmod a+w /sys/kernel/mm/ksm/pages_to_scan # so that `pool up` may set its idle rate itself after the last boot
+          swapon --show
+      - name: More busy devices until it stops
+        env:
+          BENCH_APP: ${{ runner.temp }}/app/frostline-sample-paritylab/ParityLab.app
+        run: $BENCH ladder x86sim --busy-seconds "$BUSY_SECONDS"
+      - name: Write the result
+        if: always()
+        run: $BENCH result x86sim --to "runner-bench-x86sim-$X86SIM_CI_FIDELITY-$BENCH_REPEAT.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: runner-bench-x86sim-${{ matrix.fidelity }}-${{ matrix.repeat }}
+          path: runner-bench-x86sim-${{ matrix.fidelity }}-${{ matrix.repeat }}.json
+  report:
+    name: Table and signature
+    needs: [frostline, x86sim]
+    if: '!cancelled()'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the signing certificate: this job only, which runs neither simulator
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: runner-bench-*
+          path: results
+          merge-multiple: true
+      - name: Write the table
+        run: $BENCH report results/*.json --json results/runner-bench-summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-bench-all
+          path: results
+      # a pull request from a fork gets no signing certificate, and a private repository no public attestation
+      - name: Sign the results
+        if: >-
+          github.event.repository.visibility == 'public' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: results/*.json
