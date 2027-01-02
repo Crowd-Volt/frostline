@@ -23,6 +23,7 @@ type rpcRequest struct {
 type commandParams struct {
 	Flags       map[string]json.RawMessage `json:"flags"`
 	Meta        map[string]json.RawMessage `json:"meta"`
+	Input       json.RawMessage            `json:"input"`
 	Session     string                     `json:"session"`
 	Command     string                     `json:"command"`
 	Token       string                     `json:"token"`
@@ -36,10 +37,11 @@ const (
 	codeFailed       = "COMMAND_FAILED"
 	codeUnauthorized = "UNAUTHORIZED"
 	codeNoSession    = "SESSION_NOT_FOUND"
+	codeAmbiguous    = "AMBIGUOUS_MATCH"
 )
 
 var rpcCodes = map[string]int{codeInvalidArgs: -32602, codeUnsupported: -32601, codeFailed: -32000, codeUnauthorized: -32001,
-	codeNoSession: -32000}
+	codeNoSession: -32000, codeAmbiguous: -32000}
 
 // rpcError is a refused or failed request.
 type rpcError struct {
@@ -47,7 +49,8 @@ type rpcError struct {
 	Message string
 	Reason  string
 	Hint    string
-	Keys    []string // details.keys: the request's keys the refusal is about
+	Details map[string]any // more of details
+	Keys    []string       // details.keys: the request's keys the refusal is about
 }
 
 func (e *rpcError) Error() string { return e.Message }
@@ -120,6 +123,9 @@ func rpcFailure(w http.ResponseWriter, id json.RawMessage, err error) {
 		details := map[string]any{"reason": e.Reason}
 		if len(e.Keys) > 0 {
 			details["keys"] = e.Keys
+		}
+		for name, value := range e.Details {
+			details[name] = value
 		}
 		data["details"] = details
 	}

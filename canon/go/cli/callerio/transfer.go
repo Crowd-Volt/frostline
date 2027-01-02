@@ -162,6 +162,11 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 			}
 		}
 	}
+	if grammar.Prog == "frostline device location" {
+		if err := routeFile(ctx, args); err != nil {
+			return nil, err
+		}
+	}
 	if grammar.Prog == "frostline test xctest" {
 		if err := defaultEvidence(args, home); err != nil {
 			return nil, err

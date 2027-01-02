@@ -598,12 +598,15 @@ Examples
   # a southern latitude: -- first
   frostline device location set -- -33.8688,151.2093
   frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15
+  # a recorded track, at its own average speed
+  frostline device location route trip.gpx
   frostline device location clear
 
 Arguments
   CHANGE       set (one point), route (points in order, at --speed) or clear (no simulated
                location) One of: set, route, clear.
-  POINTS       LAT,LON for set; "LAT,LON LAT,LON ..." (one argument, 2 to 100 points) for route
+  POINTS       LAT,LON for set; "LAT,LON LAT,LON ..." (one argument, 2 to 100 points) or a file
+               trip.gpx for route
 
 Flags
   --speed M/S  metres a second along a route (default 20)
@@ -1508,6 +1511,8 @@ Flags
   --region REGION    count changed frames in this rectangle
   --scale SCALE      native (default), 1, 2 or 3
   --video            also write video.mp4 (needs ffmpeg)
+  --touches          with --video: draw a dot wherever a finger touched the screen, at 60 frames a
+                     second
   --native           render every frame at the app's scale (slower)
   --max-mb MB        stop the take after writing this much
   --fps N            keep at most N frames per app second
@@ -2191,20 +2196,54 @@ Examples
   frostline --context team agent-device --device d1 -- claude
 
 Forms
-  -- CMD ARGS...     run CMD with AGENT_DEVICE_DAEMON_BASE_URL and AGENT_DEVICE_DAEMON_AUTH_TOKEN
-                     set; the adapter exits with it
-  (no CMD)           standalone: write a --remote-config file under $XDG_RUNTIME_DIR (mode 0600)
-                     and serve until Ctrl-C
-  --config-out PATH  standalone: write the file here instead; its folder must be yours with mode
-                     0700
+  -- CMD ARGS...               run CMD with AGENT_DEVICE_DAEMON_BASE_URL and
+                               AGENT_DEVICE_DAEMON_AUTH_TOKEN set; the adapter exits with it
+  (no CMD)                     standalone: write a --remote-config file under $XDG_RUNTIME_DIR
+                               (mode 0600) and serve until Ctrl-C
+  --config-out PATH            standalone: write the file here instead; its folder must be yours
+                               with mode 0700
 
 Commands served
-  health, devices, capabilities, open APP [--relaunch], close, snapshot [-i], press/click REF|X Y
-  [--double-tap|--hold-ms MS] [--settle], fill REF TEXT [--settle] (empty TEXT clears the field),
-  type TEXT, scroll up|down|left|right [AMOUNT] [--pixels N], back [--settle], screenshot, and the
-  lease calls. Refs come from the last snapshot (@e3, or pinned: @e3~s12 or @e3-s12). Every other
-  command, and every other flag that asks for something, is refused and runs nothing;
-  --settle-quiet and --timeout are taken, and the core's own settle decides the wait.
+  health, devices, capabilities, open APP|LINK [--relaunch], close, snapshot [-i], press/click
+  TARGET [--double-tap|--hold-ms MS] [--settle], fill TARGET TEXT [--settle] (empty TEXT clears
+  the field), type TEXT, scroll up|down|left|right [AMOUNT] [--pixels N], back [--settle],
+  screenshot, find, get, is, wait, alert, the commands under Gestures and the device, and the
+  lease calls. Every other command, and every other flag that asks for something, is refused and
+  runs nothing; --settle-quiet and the --timeout of a press are taken, and the core's own settle
+  decides the wait.
+
+Targets
+  A target is a ref of the last snapshot (@e3, or pinned: @e3~s12 or @e3-s12), x y, or a selector:
+  terms that must all hold, with || between alternatives (role=button label="Log in" || id=login).
+  Keys: id, role, text, label, value; visible, hidden, editable, selected, checked, focused,
+  enabled, hittable. A selector that names more than one element taps nothing and lists them.
+
+Reading and waiting
+  find [BY] QUERY ACTION       BY: text, label, value, role, id; ACTION: click (default), list,
+                               focus, fill, type, exists, wait, get text|attrs
+  get text|attrs TARGET        one element's text, or all that is known of it, as it is now
+  is CHECK SELECTOR            visible, hidden, exists, absent, editable, selected, checked,
+                               focused, text VALUE; a no fails the command
+  wait FORM [MS]               a time, text TEXT, a ref, a selector, absent SELECTOR, or stable;
+                               10 s unless MS says so, at most 5 minutes
+  alert [get|wait|accept|dismiss]
+                               an alert of the app or of iOS (a permission prompt); --label names
+                               the button when the labels do not say
+
+Gestures and the device
+  longpress TARGET [MS]        hold a target; 800 ms unless MS says so
+  swipe X1 Y1 X2 Y2            --count N, --pause-ms MS, --pattern one-way|ping-pong
+  focus X Y                    tap the field at a point
+  home | appstate | shake      send the app to the background (open brings it back), name the app,
+                               shake the device
+  orientation SIDE             portrait, portrait-upside-down, landscape-left, landscape-right
+  clipboard read | write TEXT  the device's clipboard
+  keyboard [status|dismiss|enter|press KEY]
+                               is it up, hide it, or press a key: a letter, a digit, or a name
+                               such as tab
+  settings NAME STATE          appearance light|dark; text-size SIZE; location on|off|set LAT LON;
+                               faceid|touchid match|nonmatch|enroll|unenroll; permission
+                               grant|deny|reset TARGET
 
 Secure fields
   A password field is listed with password true and no value. Text filled into it, or typed after
@@ -2216,11 +2255,11 @@ Secure fields
   app that moves focus by itself after a tap on a plain field is not seen.
 
 Limits
-  open takes an app installed on the box (frostline app list), never a path or URL. Screenshots
-  stay in memory for one download. Only your own processes outside every device may connect; a
-  client that puts the secret on its command line ends the adapter. In the standalone form another
-  process can take the port once the adapter has stopped, and a SIGKILL leaves the file behind:
-  prefer -- CMD.
+  open takes an app installed on the box (frostline app list), a link (myapp://cart, https://…)
+  for the app that runs, or both; never a path or a file: link. Screenshots stay in memory for one
+  download. Only your own processes outside every device may connect; a client that puts the
+  secret on its command line ends the adapter. In the standalone form another process can take the
+  port once the adapter has stopped, and a SIGKILL leaves the file behind: prefer -- CMD.
 
 See also
   frostline help mcp

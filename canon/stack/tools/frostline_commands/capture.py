@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import frostline_errors as ERR
+import frostline_fingers as FINGERS
 
 from . import up_plan as plan
 from .host import Host
@@ -165,6 +166,7 @@ def _record(
         getattr(a, "start_on_motion", False),
         REC.MOTION_TIMEOUT,
     )
+    touches = getattr(a, "touches", False)
     owner_gone = None
     if getattr(
         a, "owner", None
@@ -488,8 +490,10 @@ def _record(
         # active-density r7: a recording consumes every frame, so DisplayHost draws them while it runs. The lease is taken here,
         # where every recording passes (foreground, the --background worker, a region crop, diffsmoke's record_start), and not in
         # a wrapper only some callers use. --status, --stop and the --background parent returned above and take none.
-        with host.pixel_lease(s):
-            summ = rec.run()
+        watch = FINGERS.Watch(host.frames(s)) if touches else contextlib.nullcontext()
+        with watch as fingers:
+            with host.pixel_lease(s):
+                summ = rec.run()
         authorize(wait=True)
         if crop:
             import frostline_motion as MO
@@ -639,6 +643,20 @@ def _record(
         summ["scale_note"] = (
             f"frames are native {int(summ['scale']):d}x; --scale {a.scale!s} applies to --video (nearest neighbour), native {a.scale!s}x needs DisplayHost phase 2"
         )
+    if fingers and summ.get("video"):
+        fj = json.loads((out / "frames.json").read_text())
+        origin = int(fj.get("origin_ns") or 0)
+        zero = getattr(rec, "video_zero_ns", None) or origin
+        summ["fingers"] = FINGERS.draw(
+            out,
+            fingers.touches,
+            zero,
+            (origin - zero) / 1e9 + float(fj.get("window_ms") or 0) / 1e3,
+            float(summ.get("video_scale") or summ["scale"]),
+            REC,
+            redact,
+        )
+        (out / "summary.json").write_text(json.dumps(redact(summ), indent=1))
     if motion_on or a.strip:
         a.strip = a.strip or bool(a.slowmo)
         host.record_extras(a, s, out, summ, motion_on)

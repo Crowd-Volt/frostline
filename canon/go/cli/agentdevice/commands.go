@@ -13,12 +13,14 @@ import (
 	"unicode/utf8"
 
 	"frostline/domain/lazyre"
+	"frostline/domain/observe"
 )
 
 // supported is every command slice 1 serves; any other command (and every method but agent_device.command and the lease
 // calls) is refused with UNSUPPORTED_OPERATION before anything runs. capabilities and the refusal tests read this list.
 var supported = []string{"devices", "capabilities", "open", "close", "snapshot", "press", "click", "fill", "type", "scroll", "back",
-	"screenshot"}
+	"screenshot", "wait", "find", "is", "get", "alert", "longpress", "swipe", "focus", "home", "shake", "orientation", "clipboard", "keyboard",
+	"appstate", "settings"}
 
 func supportedList() string { return strings.Join(supported, ", ") }
 
@@ -57,6 +59,36 @@ func handlerFor(command string) handler {
 		return cmdBack
 	case "screenshot":
 		return cmdScreenshot
+	case "wait":
+		return cmdWait
+	case "find":
+		return cmdFind
+	case "is":
+		return cmdIs
+	case "get":
+		return cmdGet
+	case "alert":
+		return cmdAlert
+	case "longpress":
+		return cmdLongpress
+	case "swipe":
+		return cmdSwipe
+	case "focus":
+		return cmdFocus
+	case "home":
+		return cmdHome
+	case "shake":
+		return cmdShake
+	case "orientation":
+		return cmdOrientation
+	case "clipboard":
+		return cmdClipboard
+	case "keyboard":
+		return cmdKeyboard
+	case "appstate":
+		return cmdAppstate
+	case "settings":
+		return cmdSettings
 	}
 	return nil
 }
@@ -67,10 +99,12 @@ type session struct {
 	appName    string
 	bundleID   string
 	lease      string
+	browser    string // the core's session of the Safari that a link of this session started
 	nodes      []node
 	viewport   [2]float64
 	generation uint64
 	focus      focus // what the last tap focused, as far as the session's own frame shows it
+	away       bool  // home sent the app to the background
 }
 
 // focus is what the adapter knows of the focused field. Only a tap on a plain field of the session's own frame makes it
@@ -122,7 +156,8 @@ func (a *Adapter) command(ctx context.Context, p *commandParams, leaseID string)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s := a.sessions[p.Session]
+	was := a.sessions[p.Session]
+	s := was
 	if s == nil {
 		s = &session{}
 	}
@@ -140,9 +175,10 @@ func (a *Adapter) command(ctx context.Context, p *commandParams, leaseID string)
 	if err != nil {
 		return nil, err
 	}
-	if p.Command == "close" {
+	switch {
+	case p.Command == "close":
 		delete(a.sessions, p.Session)
-	} else {
+	case a.sessions[p.Session] == was: // a wait lets other commands run: one that closed or opened this session has the last word
 		a.sessions[p.Session] = s
 	}
 	return data, nil
@@ -186,13 +222,18 @@ var clientFlags = flagSet("daemonBaseUrl", "daemonAuthToken", "daemonTransport",
 // commandFlags are the flags each command reads. settleQuietMs and timeoutMs are taken and change no wait: the core's tap and
 // type settle the screen themselves, within their own deadline, before they answer.
 var commandFlags = map[string]map[string]bool{
-	"open":     flagSet("relaunch", "timeoutMs"),
-	"snapshot": flagSet("snapshotInteractiveOnly"),
-	"press":    flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
-	"click":    flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
-	"fill":     flagSet("settle", "settleQuietMs", "timeoutMs"),
-	"scroll":   flagSet("pixels", "settle", "settleQuietMs", "timeoutMs"),
-	"back":     flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"open":      flagSet("relaunch", "timeoutMs"),
+	"snapshot":  flagSet("snapshotInteractiveOnly"),
+	"press":     flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
+	"click":     flagSet("doubleTap", "holdMs", "count", "settle", "settleQuietMs", "timeoutMs"),
+	"fill":      flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"scroll":    flagSet("pixels", "settle", "settleQuietMs", "timeoutMs"),
+	"back":      flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"wait":      flagSet("timeoutMs"),
+	"find":      flagSet("findFirst", "findLast", "settle", "settleQuietMs", "timeoutMs"),
+	"alert":     flagSet("label", "timeoutMs"),
+	"longpress": flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"swipe":     flagSet("count", "pauseMs", "pattern", "settle", "settleQuietMs", "timeoutMs"),
 }
 
 func flagSet(names ...string) map[string]bool {
@@ -269,6 +310,7 @@ type statusReply struct {
 		Display  string `json:"display"`
 		BundleID string `json:"bundle_id"`
 	} `json:"app"`
+	Session string `json:"session"`
 	State   string `json:"state"`
 	Standby bool   `json:"standby"` // an unclaimed warm-pool standby: a copy kept for the next up, not the caller's app yet
 }
@@ -346,11 +388,11 @@ var bundleIDPattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$`)
 // openName checks an `open` positional before anything runs: a path, URL, `..` or option-like word is refused.
 func openName(positionals []string) (string, *rpcError) {
 	if len(positionals) != 1 {
-		return "", invalid("open takes one app name from `frostline app list` (URLs and paths are not supported)", "invalid_app")
+		return "", invalid("open takes one app name from `frostline app list`, a link, or both", "invalid_app")
 	}
 	name := positionals[0]
 	if !appNamePattern.MatchString(name) || strings.Contains(name, "..") || strings.HasSuffix(name, ".app") {
-		return "", invalid("open takes an installed app's name or bundle id, never a path, URL or option", "invalid_app")
+		return "", invalid("open takes an installed app's name or bundle id, or a link such as myapp://cart; never a path, a file: link or an option", "invalid_app")
 	}
 	return name, nil
 }
@@ -363,7 +405,17 @@ type appEntry struct {
 
 func cmdOpen(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
 	s.focus = focusUnknown // an up or relaunch that fails may still have changed the screen
-	name, refused := openName(p.Positionals)
+	words, url := p.Positionals, ""
+	if n := len(words); n > 0 && link(words[n-1]) {
+		words, url = words[:n-1], words[n-1]
+		if len(words) == 0 {
+			if err := a.openLink(ctx, s, url); err != nil {
+				return nil, err
+			}
+			return map[string]any{"session": p.Session, "platform": "ios", "appName": s.appName, "appBundleId": s.bundleID, "message": "Opened: " + url}, nil
+		}
+	}
+	name, refused := openName(words)
 	if refused != nil {
 		return nil, refused
 	}
@@ -407,7 +459,14 @@ func cmdOpen(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 		if st, err = a.status(ctx); err != nil {
 			return nil, err
 		}
+	case running && s.away:
+		if _, err = a.call(ctx, "device foreground", map[string]any{}); err != nil {
+			return nil, err
+		}
 	case !running:
+		if err = a.leaveBrowser(ctx, s, &st); err != nil { //nolint:gocritic // govet refuses the shadow that gocritic asks for
+			return nil, err
+		}
 		if _, err = a.call(ctx, "up", map[string]any{"target": app.BundleID}); err != nil {
 			return nil, err
 		}
@@ -425,42 +484,50 @@ func cmdOpen(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 	delete(data, "booted")
 	data["session"], data["device"], data["device_udid"] = p.Session, a.device, a.device
 	data["appName"], data["appBundleId"], data["message"] = display, app.BundleID, "Opened: "+display
+	if url != "" {
+		if err := a.openLink(ctx, s, url); err != nil {
+			return nil, err
+		}
+		data["message"] = "Opened: " + url + " with " + display + " up"
+	}
 	return data, nil
 }
 
 func cmdClose(_ context.Context, _ *Adapter, _ *session, p *commandParams) (any, error) {
-	// The device stays up: the adapter never calls down. Closing ends this session's refs and lease binding.
+	// The device stays up: close never calls down. Closing ends this session's refs and lease binding.
 	return map[string]any{"session": p.Session, "message": "Session closed"}, nil
 }
 
 // lookReply is the part of a look the adapter reads.
 type lookReply struct {
-	Rows   []lookRow `json:"rows"`
-	Image  []byte    `json:"image_b64"`
-	Gen    uint64    `json:"gen"`
-	Width  float64   `json:"w"`
-	Height float64   `json:"h"`
+	Alert     *observe.SystemAlert `json:"system_alert"`
+	Rows      []lookRow            `json:"rows"`
+	Labels    []labelRow           `json:"labels"`
+	Image     []byte               `json:"image_b64"`
+	Gen       uint64               `json:"gen"`
+	Width     float64              `json:"w"`
+	Height    float64              `json:"h"`
+	Total     int                  `json:"rows_total"`
+	Skipped   int                  `json:"nodes_skipped"`
+	Truncated bool                 `json:"tree_truncated"`
+}
+
+// keep makes a screen the session's frame: the one the client's bare refs name from now on.
+func (s *session) keep(got *screen) {
+	s.nodes, s.generation = got.nodes, got.gen
+	if s.viewport == [2]float64{} && got.size[0] > 0 {
+		s.viewport = got.size
+	}
 }
 
 // look reads the whole tree with refs and records it as the session's frame.
 func (a *Adapter) look(ctx context.Context, s *session) ([]node, error) {
-	out, err := a.call(ctx, "look", map[string]any{"only": "all", "all_labels": true})
+	got, err := a.read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var reply lookReply
-	if json.Unmarshal(out, &reply) != nil {
-		return nil, &rpcError{Code: codeFailed, Message: "the device's screen could not be read"}
-	}
-	nodes, gen := mapRows(reply.Rows, false)
-	if gen == 0 {
-		gen = reply.Gen
-	}
-	s.nodes, s.generation = nodes, gen
-	if s.viewport == [2]float64{} && reply.Width > 0 {
-		s.viewport = [2]float64{reply.Width, reply.Height}
-	}
-	return nodes, nil
+	s.keep(&got)
+	return got.nodes, nil
 }
 
 func cmdSnapshot(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
@@ -494,6 +561,7 @@ type target struct {
 	options map[string]any // more of the tap verb's arguments (count, hold_ms)
 	node    *node
 	ref     string // agent-device spelling, e3; empty for coordinates
+	by      string // the selector that named it; empty for a ref or coordinates
 	center  [2]float64
 	pinned  bool // the client named the ref's generation
 }
@@ -527,7 +595,60 @@ func (s *session) target(positionals []string) (target, []string, *rpcError) {
 			return target{core: int(math.Round(x)), y: int(math.Round(y)), center: [2]float64{x, y}}, positionals[2:], nil
 		}
 	}
-	return target{}, nil, invalid("the target must be a ref (@e3, @e3-s4) or x y coordinates; selectors are not supported", "invalid_target")
+	return target{}, nil, invalid("the target must be a ref (@e3, @e3-s4), x y coordinates or a selector (label=\"Log in\")", "invalid_target")
+}
+
+// target is a node of a screen just read, as a target.
+func (got *screen) target(n *node) target {
+	return target{ref: n.Ref, core: "@" + n.Ref + "~s" + strconv.FormatUint(got.gen, 10), node: n, center: n.center}
+}
+
+// targetOf reads what to act on from the front of positionals: a ref, x y, a selector, or one text an element must show. It
+// leaves the last keep positionals alone.
+func (a *Adapter) targetOf(ctx context.Context, s *session, positionals []string, keep int) (target, []string, error) {
+	sel, rest, ok, refused := splitSelector(positionals, keep)
+	switch {
+	case ok:
+	case refused != nil:
+		return target{}, nil, refused
+	case len(positionals) == 1+keep && plainText(positionals[0]):
+		sel, rest = selector{raw: positionals[0], alts: [][]term{{{key: "text", text: positionals[0]}}}}, positionals[1:]
+	default:
+		t, after, bad := s.target(positionals)
+		if bad != nil {
+			return t, after, bad
+		}
+		return t, after, nil
+	}
+	got, err := a.read(ctx)
+	if err != nil {
+		return target{}, nil, err
+	}
+	n, refused := got.one(sel.raw, sel.matches(got.nodes), false)
+	if refused != nil {
+		return target{}, nil, refused
+	}
+	t := got.target(n)
+	t.by = sel.raw
+	return t, rest, nil
+}
+
+// answer is what every tap says of its target. targetKind is a field the client's own schema requires.
+func (t *target) answer(message string) map[string]any {
+	data := map[string]any{"targetKind": "point", "x": t.center[0], "y": t.center[1], "message": message}
+	switch {
+	case t.by != "":
+		data["targetKind"], data["selector"], data["ref"] = "selector", t.by, t.ref
+	case t.ref != "":
+		data["targetKind"], data["ref"] = "ref", t.ref
+	}
+	return data
+}
+
+// plainText reports whether a target is the text an element shows, and not a ref, a number or a selector gone wrong.
+func plainText(s string) bool {
+	_, ref := parseRef(s)
+	return !ref && strings.TrimSpace(s) != "" && !numeric(s) && !strings.ContainsAny(s, "=|@")
 }
 
 func inScreen(v float64) bool { return v >= 0 && v <= 10000 && !math.IsNaN(v) }
@@ -629,26 +750,33 @@ func pressOptions(p *commandParams) (map[string]any, *rpcError) {
 }
 
 func cmdPress(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
-	t, rest, refused := s.target(p.Positionals)
+	options, refused := pressOptions(p)
 	if refused != nil {
 		return nil, refused
+	}
+	t, rest, err := a.targetOf(ctx, s, p.Positionals, 0)
+	if err != nil {
+		return nil, err
 	}
 	if len(rest) > 0 {
 		return nil, invalid(p.Command+" takes one target", "invalid_args")
 	}
-	if t.options, refused = pressOptions(p); refused != nil {
-		return nil, refused
-	}
+	t.options = options
+	return a.press(ctx, s, p, &t)
+}
+
+func (a *Adapter) press(ctx context.Context, s *session, p *commandParams, t *target) (any, error) {
 	before, started := s.nodes, a.now()
 	s.focus = focusUnknown // a tap that fails may still have landed
-	if err := a.tap(ctx, &t); err != nil {
+	if err := a.tap(ctx, t); err != nil {
 		return nil, err
 	}
 	s.focus = t.focus()
-	data := map[string]any{"x": t.center[0], "y": t.center[1], "message": "Tapped"}
+	message := "Tapped"
 	if t.ref != "" {
-		data["ref"], data["message"] = t.ref, "Tapped @"+t.ref
+		message += " @" + t.ref
 	}
+	data := t.answer(message)
 	return a.withSettle(ctx, s, p, data, before, started)
 }
 
@@ -771,29 +899,43 @@ func (a *Adapter) typeText(ctx context.Context, text string, replace, secure boo
 }
 
 func cmdFill(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
-	t, rest, refused := s.target(p.Positionals)
-	if refused != nil {
-		return nil, refused
+	keep := 1 // the text
+	if len(p.Positionals) < 2 {
+		keep = 0
+	}
+	t, rest, err := a.targetOf(ctx, s, p.Positionals, keep)
+	if err != nil {
+		return nil, err
 	}
 	text, refused := typedText(rest, true)
 	if refused != nil {
 		return nil, refused
 	}
+	return a.fill(ctx, s, p, &t, text)
+}
+
+func typedWords(what, text string) string {
+	return what + " " + strconv.Itoa(utf8.RuneCountInString(text)) + " characters"
+}
+
+func (a *Adapter) fill(ctx context.Context, s *session, p *commandParams, t *target, text string) (any, error) {
 	before, started := s.nodes, a.now()
 	s.focus = focusUnknown // a tap that fails may still have landed
-	if err := a.tap(ctx, &t); err != nil {
+	if err := a.tap(ctx, t); err != nil {
 		return nil, err
 	}
 	s.focus = t.focus()
 	if err := a.typeFocused(ctx, s, text, true); err != nil {
 		return nil, err
 	}
-	data := map[string]any{"message": "Filled " + strconv.Itoa(utf8.RuneCountInString(text)) + " characters"}
+	message := typedWords("Filled", text)
 	if text == "" {
-		data["message"] = "Cleared"
+		message = "Cleared"
 	}
-	if t.ref != "" {
-		data["ref"] = t.ref
+	data := t.answer(message)
+	data["text"] = text
+	if s.focus != focusPlain { // it may have gone as a secret: say how long it was, never what it was
+		data["text"] = "<" + typedWords("secret:", text) + ">"
 	}
 	return a.withSettle(ctx, s, p, data, before, started)
 }
@@ -807,7 +949,7 @@ func cmdType(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 	if err := a.typeFocused(ctx, s, text, false); err != nil {
 		return nil, err
 	}
-	return map[string]any{"message": "Typed " + strconv.Itoa(utf8.RuneCountInString(text)) + " characters"}, nil
+	return map[string]any{"message": typedWords("Typed", text)}, nil
 }
 
 // defaultScrollAmount is the share of the screen a scroll moves when the client names no amount, as the reference does.
@@ -880,7 +1022,7 @@ func cmdScroll(ctx context.Context, a *Adapter, s *session, p *commandParams) (a
 	if _, err := a.call(ctx, "swipe", map[string]any{"x1": x1, "y1": y1, "x2": x2, "y2": y2}); err != nil {
 		return nil, err
 	}
-	return a.withSettle(ctx, s, p, map[string]any{"message": "Scrolled " + p.Positionals[0]}, before, started)
+	return a.withSettle(ctx, s, p, map[string]any{"direction": p.Positionals[0], "message": "Scrolled " + p.Positionals[0]}, before, started)
 }
 
 func cmdBack(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
@@ -892,7 +1034,7 @@ func cmdBack(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 	if _, err := a.call(ctx, "key", map[string]any{"name": "back"}); err != nil {
 		return nil, err
 	}
-	return a.withSettle(ctx, s, p, map[string]any{"message": "Navigated back"}, before, started)
+	return a.withSettle(ctx, s, p, map[string]any{"action": "back", "mode": "in-app", "message": "Navigated back"}, before, started)
 }
 
 // cmdScreenshot reads the screen as a PNG into memory and names it by a one-shot id; a path positional is ignored.
