@@ -51,6 +51,17 @@ class InTheWorker(Flow):
             {"file": "login.js", "said": ['made {"name":"Ada"} <redacted> head']},
         )
 
+    def test_a_scripts_own_variables_end_with_it(self) -> None:
+        """as in Maestro, which takes them out of the one context it keeps: a function kept in `output` finds them gone"""
+        (self.dir / "made.js").write_text(
+            "const who = WHO; output.now = () => `${who} ${WHO}`;"
+        )
+        _, error = self.play(
+            "- runScript: {file: made.js, env: {WHO: Ada}}\n- inputText: ${output.now()}\n"
+        )
+        self.assertEqual(error, "")
+        self.assertEqual([a for _, a in self.steps], ["Ada undefined"])
+
     def test_the_time_goes_on_and_dates_stay_dates(self) -> None:
         start = time.time()
         _, error = self.play(
