@@ -12994,6 +12994,9 @@ def main(config=DEFAULT_CONFIG):
                 # The page in an app's web view, for `frostline device web`: a script run in it, and its console. Nothing runs until somebody asks.
                 record['web_page'] = {'source_sha256': sha(observer_o2('web-page-compile', 'web_page.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device web',
                     'mechanism': "WebKit's public callAsyncJavaScript in the page's own world"}
+                # What the app let a person feel, for `frostline device haptics`. Nothing is touched until somebody asks.
+                record['haptics'] = {'source_sha256': sha(observer_o2('haptics-compile', 'haptics.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device haptics',
+                    'mechanism': "one of ours before UIKit's public feedback methods and, in the app's own import tables, before AudioToolbox's vibration"}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')

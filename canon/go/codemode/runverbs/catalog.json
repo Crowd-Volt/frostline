@@ -53,6 +53,7 @@
   "device memory",
   "device background-task",
   "device web",
+  "device haptics",
   "device motion",
   "device camera",
   "device bluetooth",
@@ -382,6 +383,7 @@
   "device-conditions": "device conditions",
   "device-face-id": "device face-id",
   "device-foreground": "device foreground",
+  "device-haptics": "device haptics",
   "device-home": "device home",
   "device-keyboard": "device keyboard",
   "device-list": "device list",
@@ -667,6 +669,15 @@
    "cli": [
     "device",
     "foreground"
+   ],
+   "flags": {},
+   "pos": [],
+   "scope": "drive"
+  },
+  "device-haptics": {
+   "cli": [
+    "device",
+    "haptics"
    ],
    "flags": {},
    "pos": [],

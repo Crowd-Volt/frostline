@@ -376,6 +376,7 @@ Commands
   memory           what the app lost in memory, what stays behind, and who holds an object
   background-task  run a background task of the app now, or list those it registered
   web              the page in the app's web view: run a script in it, or read its console
+  haptics          what a person would have felt: the app's taps, ticks and vibrations
   location         set a location or a route
   keyboard         use another app's keyboard
   accessibility    text size, contrast, less motion

@@ -198,6 +198,7 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-face-id": {"change": "the script's own change word", "enrolled": "bool", "asking": "bool"},
 	"device-background-task": {"tasks": "identifiers that the app registered, with truth values", "task": "an identifier of the app", "kind": "refresh or processing", "success": "true or false",
 		"expired": "true or false", "took_ms": "number", "left_out": "number", "hint": "a fixed sentence"},
+	"device-haptics": {"felt": "fixed words, with numbers", "count": "number", "began": "true or false", "hint": "a fixed sentence"},
 	"device-web": {"pages": "titles, addresses and places of the app's web pages", "page": "number", "type": "a JavaScript type", "value": "what the script gave, from the app's page", "cut": "true when something is missing",
 		"count": "number", "lines": "what the page wrote to its console", "began": "true or false", "hint": "a fixed sentence"},
 	"device-memory": {"given_back": "number", "bytes": "number", "blocks": "number", "stood_still_ms": "number", "rounds": "number", "lost": "names of the app's own types, properties and functions, with numbers",

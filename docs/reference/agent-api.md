@@ -561,6 +561,16 @@ Example: d.device.web().pages
 Example: d.device.web("document.querySelectorAll('li').length").value
 Example: d.device.web({console: true}).lines
 
+### `d.device.haptics`
+
+```ts
+d.device.haptics(): FrostlineHaptics
+```
+
+What a person would have felt: the app's impacts, notifications, selections and vibrations since the first time you asked, oldest first, with ago_ms, style (light, medium, heavy, soft, rigid; success, warning, error) and intensity. No picture shows them. Ask once, do something, ask again. Not seen: what Apple's own controls play by themselves (a switch, a wheel), and Core Haptics, which has no engine in a simulator.
+Example: d.device.haptics().began
+Example: d.device.haptics().felt.map(one => one.kind)
+
 ### `d.device.motion`
 
 ```ts

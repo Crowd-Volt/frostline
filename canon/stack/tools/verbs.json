@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, web, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, web, haptics, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -434,6 +434,7 @@
     "interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; given_back?: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }",
     "interface FrostlineBackgroundTask extends FrostlineResult { task?: string; kind?: TaskKind; success?: boolean; expired?: boolean; took_ms?: number; tasks?: { task: string; running?: boolean; success?: boolean }[]; left_out?: number }",
     "interface FrostlineWebPage extends FrostlineResult { pages?: { page: number; title: string; url: string; loading: boolean; at: [number, number, number, number] }[]; page?: number; type?: string; value?: unknown; cut?: true; began?: boolean; count?: number; lines?: { at: number; level: \"log\" | \"info\" | \"warn\" | \"error\" | \"debug\"; text: string }[] }",
+    "interface FrostlineHaptics extends FrostlineResult { began: boolean; count: number; felt: { kind: \"impact\" | \"notification\" | \"selection\" | \"alignment\" | \"path-complete\" | \"vibration\"; style?: string; intensity?: number; ago_ms: number }[] }",
     "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -10178,6 +10179,100 @@
     }
    ]
   },
+  "device haptics": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device haptics", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device haptics",
+    "description": null,
+    "epilog": "examples:\n  frostline device haptics   (from now on they are kept)\n  frostline tap \"Pay\" && frostline device haptics   (notification success, 212 ms ago)\nEverything that the app gives UIKit's feedback generators (SwiftUI's sensoryFeedback too) and AudioToolbox's vibration, since the first time that you asked; the newest 200. Not seen: what Apple's own controls play by themselves, as a switch or a wheel, and Core Haptics, which has no engine in a simulator, as on a Mac.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": []},
+     {"title": "options", "description": null, "members": [0, 1]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.haptics",
+    "examples": [
+     "d.device.haptics().began",
+     "d.device.haptics().felt.map(one => one.kind)"
+    ],
+    "fanout": true,
+    "doc": "What a person would have felt: the app's impacts, notifications, selections and vibrations since the first time you asked, oldest first, with ago_ms, style (light, medium, heavy, soft, rigid; success, warning, error) and intensity. No picture shows them. Ask once, do something, ask again. Not seen: what Apple's own controls play by themselves (a switch, a wheel), and Core Haptics, which has no engine in a simulator.",
+    "keywords": "haptic haptics feedback vibration vibrate impact UIImpactFeedbackGenerator UINotificationFeedbackGenerator UISelectionFeedbackGenerator sensoryFeedback expo-haptics buzz feel",
+    "args": {},
+    "reply": "FrostlineHaptics",
+    "route": "device-haptics",
+    "overloads": [""]
+   },
+   "routes": {
+    "device-haptics": {
+     "cli": ["device", "haptics"],
+     "scope": "drive",
+     "pos": [],
+     "flags": {}
+    }
+   },
+   "guesses": [
+    {
+     "words": ["haptic", "haptics", "vibration", "vibrate", "feedback"],
+     "call": "d.device.haptics().felt"
+    }
+   ]
+  },
   "device motion": {
    "exposure": "namespace",
    "site": "box",
@@ -14225,7 +14320,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "background-task", "web", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "background-task", "web", "haptics", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -14273,6 +14368,7 @@
       {"name": "memory", "help": "what the app lost in memory, what stays behind, and who holds an object", "metavar": "memory"},
       {"name": "background-task", "help": "run a background task of the app now, or list those it registered", "metavar": "background-task"},
       {"name": "web", "help": "the page in the app's web view: run a script in it, or read its console", "metavar": "web"},
+      {"name": "haptics", "help": "what a person would have felt: the app's taps, ticks and vibrations", "metavar": "haptics"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},

@@ -157,6 +157,7 @@ REACHES = {
         "console": "none",
         "timeout": "none",
     },
+    "device haptics": {},
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",

@@ -331,6 +331,16 @@ frostline device web --console                                   # ask once, do 
 The script runs with the page's own variables, and a promise is waited for. What stands in a password field is left out of the answer. The
 page of a `SFSafariViewController` and a frame inside a page are not seen. To press or type as a person does, use `tap` and `type`.
 
+**Know what a person would have felt.** No picture shows a haptic. `frostline device haptics` lists them, from the first time that you ask:
+
+```sh
+frostline device haptics                     # they are kept from now on
+frostline tap "Pay" && frostline device haptics   # notification success, 212 ms ago
+```
+
+It hears UIKit's feedback generators, SwiftUI's `sensoryFeedback` and the vibration of AudioToolbox. Core Haptics has no engine here, as in
+Apple's simulator, and what a switch or a wheel plays by itself is not seen.
+
 **Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
 ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps
 an object.
