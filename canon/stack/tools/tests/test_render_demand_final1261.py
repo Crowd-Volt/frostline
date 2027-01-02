@@ -43,13 +43,14 @@ class FakeRecorder:
 
     seen: dict[str, Any] = {}
     frames: Path
+    more: dict[str, Any] = {}  # of the summary, for a test that reads the answer
 
     def __init__(self, *a: object, **k: object) -> None:
         self.stop = False
 
     def run(self) -> dict[str, Any]:
         FakeRecorder.seen["leased"] = D.leased(FakeRecorder.frames)
-        return {"ok": True, "frames": 1, "scale": 1}
+        return {"ok": True, "frames": 1, "scale": 1, **FakeRecorder.more}
 
 
 class RecordHoldsItsLease(Base):
@@ -84,7 +85,9 @@ class RecordHoldsItsLease(Base):
             from frostline_commands import capture
 
             try:
-                capture.record(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
+                FakeRecorder.seen["answer"] = capture.record(
+                    args, F.CommandHost(vars(F), entry_file=F.CLI_FILE)
+                )
             except SystemExit as e:
                 code = e.code if isinstance(e.code, int) else None
             except KeyError:  # the fake recorder's summary has no clock: the take's lease was held and let go by then
@@ -103,6 +106,20 @@ class RecordHoldsItsLease(Base):
         # `record DIR --background ...` (and diffsmoke's record_start) re-runs this command in a worker, without --background
         self.record("--seconds", "1", "--region", "0,100,200,200", worker=True)
         self.assertIs(FakeRecorder.seen.get("leased"), True)
+
+    def test_the_note_about_scale_is_for_a_take_without_a_video(self) -> None:
+        # an encoded video has the scale asked for: the note that only a video would have it belongs to the other takes
+        more = {"scale": 3, "clock": "present", "kept": 1}
+        with (
+            mock.patch.object(FakeRecorder, "more", more),
+            mock.patch.object(REC, "complete_identity", lambda *a: None),
+            mock.patch.object(REC, "encode", lambda *a, **k: {"video": "video.mp4"}),
+        ):
+            for words, noted in (((), True), (("--video",), False)):
+                self.record("--seconds", "1", "--scale", "1", *words)
+                answer = FakeRecorder.seen["answer"]
+                self.assertEqual(answer.get("video") is not None, not noted, answer)
+                self.assertEqual("scale_note" in answer, noted, words)
 
     def test_every_recording_path_converges_on_one_leased_run(self) -> None:
         src = (TOOLS / "frostline_commands/capture.py").read_text()

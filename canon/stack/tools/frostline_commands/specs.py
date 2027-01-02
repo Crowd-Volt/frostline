@@ -128,7 +128,13 @@ class RecordArgs:
         False,
         "--video",
         action="store_true",
-        help="also write video.mp4 (VFR H.264, each frame at its own ms; opens in QuickTime) with ffmpeg if present",
+        help="also write video.mp4 (VFR H.264, each frame at its own ms, with the app's sound; opens in QuickTime) with ffmpeg if present",
+    )
+    touches: bool | None = flag(
+        None,
+        "--touches",
+        action="store_true",
+        help="with --video: draw a dot wherever a finger touched the screen, at 60 frames a second",
     )
     native: bool = flag(
         False,
