@@ -69,9 +69,17 @@ class Gate(unittest.TestCase):
         self.assertIn('often ? 250 * NSEC_PER_MSEC : 2 * NSEC_PER_SEC', pace)
         self.assertRegex(main, r'open\("/frames", O_RDONLY \| O_DIRECTORY \| O_NOFOLLOW \| O_CLOEXEC\)')
         self.assertRegex(main, r'dispatch_source_create\(DISPATCH_SOURCE_TYPE_VNODE, \(uintptr_t\)frames, DISPATCH_VNODE_WRITE, q\)')
-        self.assertEqual(main.count('_set_event_handler(folder, look)') + main.count('_set_event_handler(timer, look)'), 2)
+        self.assertEqual(main.count('_set_event_handler(timer, look)'), 1)
         self.assertEqual(len(re.findall(r'\bpace\(\);', self.src)), 3)   # at the start, at each look, and once an app has said who it is
         self.assertEqual(self.src.count('dispatch_source_set_timer(timer,'), 1)
+
+    def test_a_burst_in_the_folder_is_one_look(self):
+        """A device in use makes some forty changes a second in the folder: the watch rests from the first one until the look that sees them all"""
+        main = re.sub(r'//[^\n]*', '', body(self.src, 'main'))
+        handler = main[main.index('dispatch_source_set_event_handler(folder,'):]
+        order = [handler.index(w) for w in ('dispatch_suspend(folder)', 'dispatch_after(dispatch_time(DISPATCH_TIME_NOW, BURST), q,', 'look();', 'dispatch_resume(folder);')]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(re.findall(r'#define BURST \(\(int64_t\)\((\d+) \* NSEC_PER_MSEC\)\)', self.src), ['100'])   # the core waits 3 s for the answer
 
 
 class Reach(unittest.TestCase):
