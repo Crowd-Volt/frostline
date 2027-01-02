@@ -951,6 +951,9 @@ func TestWhyTheStepsStopped(t *testing.T) {
 	if says != "“Hello, Ada” is not on the screen." || !slices.Equal(on, []string{"Fern", "Email address", "Continue"}) {
 		t.Errorf("%q %q", says, on)
 	}
+	if says, on = stoppedAt("Line 124 (called from line 147, called from line 196) failed after step 67: Error: “Pay” is not on the screen. On the screen: Cart"); says != "“Pay” is not on the screen." || !slices.Equal(on, []string{"Cart"}) {
+		t.Errorf("%q %q", says, on)
+	}
 	if says, on = stoppedAt("mismatch: the field shows 'ca'"); says != "mismatch: the field shows 'ca'" || len(on) != 0 {
 		t.Errorf("%q %q", says, on)
 	}
