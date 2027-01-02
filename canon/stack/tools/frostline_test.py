@@ -988,7 +988,7 @@ def _load_xctest(t: Mapping[str, Any], env: dict[str, str], app: Path) -> dict[s
 OWN_DOWN = 'test: the iteration is over'   # why _cmd_test's own `down` says it stops the phone
 # commands that do nothing to a running phone: anything else that was done to it during a test may be why the test failed
 READS = frozenset(('look', 'uitree', 'scene', 'expect', 'wait', 'logs', 'autopsy', 'status', 'doctor', 'record', 'report', 'net status', 'net probe',
-                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device release', 'device ask', 'device profile', 'device memory', 'test', 'gc'))
+                   'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device release', 'device ask', 'device profile', 'device memory', 'device background-task', 'test', 'gc'))
 # and those that do only with these first words ('' = without any)
 READ_WORDS = {'device camera': ('status',), 'device motion': ('status',), 'device bluetooth': ('status',), 'device keyboard': ('list',),
               'device conditions': ('', 'status', 'list'), 'device face-id': ('status',), 'device accessibility': ('',)}

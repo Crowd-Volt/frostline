@@ -51,6 +51,8 @@
   "device face-id",
   "device shake",
   "device memory",
+  "device background-task",
+  "device web",
   "device motion",
   "device camera",
   "device bluetooth",
@@ -373,6 +375,7 @@
   "device-accessibility": "device accessibility",
   "device-appearance": "device appearance",
   "device-ask": "device ask",
+  "device-background-task": "device background-task",
   "device-bluetooth": "device bluetooth",
   "device-camera": "device camera",
   "device-clipboard": "device clipboard",
@@ -396,6 +399,7 @@
   "device-shake": "device shake",
   "device-types": "device types",
   "device-unlock": "device unlock",
+  "device-web": "device web",
   "doctor": "doctor",
   "down": "down",
   "down-all": "down",
@@ -533,6 +537,22 @@
    "pos": [],
    "required_flags": [
     "--why"
+   ],
+   "scope": "drive"
+  },
+  "device-background-task": {
+   "cli": [
+    "device",
+    "background-task"
+   ],
+   "flags": {
+    "--expire-after": "N:240",
+    "--kind": "T",
+    "--timeout": "N:240"
+   },
+   "min_pos": 0,
+   "pos": [
+    "W"
    ],
    "scope": "drive"
   },
@@ -885,6 +905,22 @@
    ],
    "flags": {},
    "pos": [],
+   "scope": "drive"
+  },
+  "device-web": {
+   "cli": [
+    "device",
+    "web"
+   ],
+   "flags": {
+    "--console": "F",
+    "--page": "N:16",
+    "--timeout": "N:240"
+   },
+   "min_pos": 0,
+   "pos": [
+    "JS"
+   ],
    "scope": "drive"
   },
   "doctor": {

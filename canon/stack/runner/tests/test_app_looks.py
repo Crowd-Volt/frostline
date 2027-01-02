@@ -1,4 +1,5 @@
-"""`device profile` and `device memory`: the two pieces that look at the app from inside (runtime/linux-ui-observer/cpu_profile.m, app_memory.m).
+"""`device profile`, `device memory` and `device background-task`: what looks at the app from inside, or runs a part of it, when it is asked
+(runtime/linux-ui-observer/cpu_profile.m, app_memory.m, background_tasks.m).
 
 1. Reach: no socket, nothing written, no log; app_memory.m opens two lists of its own process, which Linux keeps, and nothing else.
 2. Nobody asked: neither has a constructor, and only their command starts a thread or hooks the allocator.
@@ -12,7 +13,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 OBSERVER = REPO / 'runtime' / 'linux-ui-observer'
-PROFILE, MEMORY = ((OBSERVER / name).read_text() for name in ('cpu_profile.m', 'app_memory.m'))
+PROFILE, MEMORY, TASKS = ((OBSERVER / name).read_text() for name in ('cpu_profile.m', 'app_memory.m', 'background_tasks.m'))
 TEXT_INPUT = (REPO / 'runtime' / 'app-runner' / 'text_input.m').read_text()
 RUN = (REPO / 'runtime' / 'app-runner' / 'run.py').read_text()
 ALLOCATES = re.compile(r'\b(malloc|calloc|realloc|free|strdup|printf|NSLog|dispatch_\w+|pthread_mutex_lock|os_unfair_lock_lock)\(|@"|@\[|@\{|\[[A-Za-z_]+ [a-z]')
@@ -49,6 +50,16 @@ class Reach(unittest.TestCase):
         self.assertIn('*hook = logger', body(MEMORY, 'startNoting'))
         self.assertEqual(MEMORY.count('startNoting()'), 1)
         self.assertIn('startNoting()', body(MEMORY, 'fl_memory_command'))
+
+
+class BackgroundTasks(unittest.TestCase):
+    def test_apples_scheduler_stays_as_it_is(self):
+        """The app is refused a background task as in Apple's simulator: no method of Apple's is replaced, and one that is missing is added only for a run."""
+        self.assertNotRegex(TASKS, r'method_(?:setImplementation|exchangeImplementations)|class_replaceMethod|constructor|\+\s*\(void\)\s*load\b')
+        self.assertEqual(TASKS.count('class_addMethod('), 1)
+        self.assertIn('class_addMethod(', body(TASKS, 'run'))
+        for call in (r'socket\(', r'open\(', 'writeToFile', 'NSLog', r'printf\(', 'os_log'):
+            self.assertNotRegex(TASKS, r'\b' + call, call)
 
 
 class WhileTheThreadsStand(unittest.TestCase):
@@ -123,10 +134,12 @@ class Wiring(unittest.TestCase):
             self.assertNotRegex(source, r'@\([^@;?]*(?:[<>]=?|==|!=|&&|\|\|)[^@;?]*\)[,}]')
 
     def test_built_and_called(self):
-        for name, command in (('cpu_profile.m', 'fl_profile_command'), ('app_memory.m', 'fl_memory_command')):
+        off_the_main_thread = next(line for line in TEXT_INPUT.splitlines() if 'hasPrefix:@"net-"] ||' in line)
+        for name, command, prefix in (('cpu_profile.m', 'fl_profile_command', 'profile-'), ('app_memory.m', 'fl_memory_command', 'memory-'),
+                                      ('background_tasks.m', 'fl_background_command', 'task-'), ('web_page.m', 'fl_web_command', 'web-')):
             self.assertEqual(RUN.count(f"'{name}')"), 1)
             self.assertIn(f'{command}(verb, argument, result)', TEXT_INPUT)
-        self.assertRegex(TEXT_INPUT, r'hasPrefix:@"profile-"\] \|\| \[verb hasPrefix:@"memory-"\]\)')
+            self.assertIn(f'[verb hasPrefix:@"{prefix}"]', off_the_main_thread)
 
 
 if __name__ == '__main__':

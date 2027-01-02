@@ -145,6 +145,18 @@ REACHES = {
         "out": "none",
     },
     "device memory": {"change": "none", "who": "none"},
+    "device background-task": {
+        "task": "none",
+        "kind": "none",
+        "timeout": "none",
+        "expire_after": "none",
+    },
+    "device web": {
+        "script": "none",
+        "page": "none",
+        "console": "none",
+        "timeout": "none",
+    },
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",
