@@ -437,6 +437,9 @@ Frostline runs a subset of Maestro:
 | **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
 | **Not supported** | `runScript`, `evalScript`, airplane mode, the AI commands |
 
+A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
+what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
+
 `--dry-run` checks a file without running it, and names anything that is not supported.
 
 **Run your XCTest and XCUITest bundles.** Build them with Xcode or with our [build tools](../buildkit/docs/tests.md)

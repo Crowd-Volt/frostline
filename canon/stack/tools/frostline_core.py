@@ -12195,7 +12195,8 @@ FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComple
 # what a tap also takes, as Maestro's: it stands beside the words that say where
 TAP_OPTIONS = {'retryTapIfNoChange', 'waitToSettleTimeoutMs', 'waitUntilVisible', 'allowOccluded', 'repeat', 'delay'}
 # lab 4 L4-0220: enabled, and Maestro's relative selectors
-SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf'}
+SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf',
+                 'containsChild', 'containsDescendants', 'selected', 'checked', 'focused', 'width', 'height', 'tolerance'}
 COMMAND_KEYS = {
     'launchApp': {'appId', 'stopApp', 'clearState', 'clearKeychain', 'permissions', 'arguments', 'label', 'optional'},
     'tapOn': SELECTOR_KEYS | TAP_OPTIONS,
@@ -12236,8 +12237,10 @@ NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
+FLOW_STATES = ('selected', 'checked', 'focused')   # what an element is now, as the phone's tree says it
+FLOW_SIZES = ('width', 'height')   # of the element in points, `tolerance` off at most
 # options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
-FLOW_SWITCHES = {'optional', 'enabled', 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
+FLOW_SWITCHES = {'optional', 'enabled', *FLOW_STATES, 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
 FLOW_SWITCH = {'true': True, 'yes': True, 'on': True, 'false': False, 'no': False, 'off': False}
 FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)
 FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
@@ -12292,13 +12295,26 @@ def _selector(cmd, value, where, depth: int = 0):
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
         if rel in out:
             out[rel] = _selector(cmd, out[rel], '%s %s' % (where, rel), depth + 1)
+    if 'containsChild' in out:
+        out['containsChild'] = _selector(cmd, out['containsChild'], f'{where} containsChild', depth + 1)
+    if 'containsDescendants' in out:
+        inside = out['containsDescendants']
+        if not isinstance(inside, list) or not inside:
+            raise FlowSpecError(f'{where}: {cmd} containsDescendants is a list of selectors')
+        out['containsDescendants'] = [_selector(cmd, one, f'{where} containsDescendants', depth + 1) for one in inside]
+    for key in FLOW_STATES:
+        if key in out and not isinstance(out[key], bool) and '${' not in str(out[key]):
+            raise FlowSpecError(f'{where}: {cmd} {key} is true or false, not {out[key]!r}')
+    for key in (*FLOW_SIZES, 'tolerance'):
+        if key in out and '${' not in str(out[key]) and not str(out[key]).isdigit():
+            raise FlowSpecError(f'{where}: {cmd} {key} is a whole number of points, not {out[key]!r}')
     if 'index' in out and '${' not in str(out['index']):
         try:
             flow_index(out)
         except StepFailed as error:
             raise FlowSpecError(f'{where}: {cmd} {error}') from error
-    if not ({'text', 'id', 'point'} & set(out)) and not (set(MAE.RELATIONS) & set(out)):
-        raise FlowSpecError('%s: %s selector needs text, id, point or a relative selector' % (where, cmd))
+    if not {'text', 'id', 'point', 'containsChild', 'containsDescendants', *FLOW_STATES, *FLOW_SIZES, *MAE.RELATIONS} & set(out):
+        raise FlowSpecError('%s: %s selector needs text, id, point, a state, a size or a relative selector' % (where, cmd))
     return out
 
 
@@ -12760,6 +12776,50 @@ def flow_layer(node: dict[str, Any]) -> tuple[bool, int, int]:
     return node.get('synthetic') == 'system-alert', hosted, int(node.get('wi') or 0)
 
 
+def flow_is(state: str, node: dict[str, Any], by_index: dict[int, dict[str, Any]]) -> bool:
+    """whether NODE is `selected`, `checked` or `focused`. The text in a button or a field is what that is: Apple's tree has the two as one element"""
+    at: dict[str, Any] | None = node
+    for _ in range(64):
+        if at is None or at.get('button') or at.get('field'):
+            break
+        at = by_index.get(at.get('p', -1))
+    for one in (node, at or node):
+        if state == 'checked' and str(one.get('value')) == '1' and (one.get('toggle') or one.get('cls') == 'UISwitch'):
+            return True
+        if state != 'checked' and one.get('focus' if state == 'focused' else state):
+            return True
+    return False
+
+
+def flow_has_size(node: dict[str, Any], sel: dict[str, Any]) -> bool:
+    """whether NODE is as wide and as high as SEL says, in whole points as Maestro counts"""
+    try:
+        return all(abs(int(node['f'][n]) - int(sel[key])) <= int(sel.get('tolerance') or 0) for n, key in ((2, 'width'), (3, 'height')) if key in sel)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def flow_around(nodes: list[dict[str, Any]], sel: dict[str, Any]) -> set[int] | None:
+    """the nodes that hold what SEL's containsChild and containsDescendants name; None without either. The child of a node is one right below it,
+    or one with only nameless views between: the phone's tree has more of those than Apple's"""
+    by_index = {n.get('i'): n for n in nodes}
+    asked = [(one, True) for one in ([sel['containsChild']] if 'containsChild' in sel else [])] + [(one, False) for one in sel.get('containsDescendants') or ()]
+    held: set[int] | None = None
+    for one, child in asked:
+        found: set[int] = set()
+        for hit in flow_matches(nodes, one):
+            at = by_index.get(hit.get('p', -1))
+            for _ in range(256):
+                if at is None:
+                    break
+                found.add(at['i'])
+                if child and any(at.get(k) for k in ('label', 'text', 'id')):
+                    break
+                at = by_index.get(at.get('p', -1))
+        held = found if held is None else held & found
+    return held
+
+
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
@@ -12778,6 +12838,9 @@ def flow_matches(nodes, sel):
                 return []
             # Directional membership accepts any matching anchor, per relation; childOf keeps its first-parent behavior.
             anchors[rel] = found[:1] if rel == 'childOf' else found
+    held = flow_around(nodes, sel)
+    states = [key for key in FLOW_STATES if isinstance(sel.get(key), bool)]
+    by_index = {n.get('i'): n for n in nodes} if states else {}
     for nd in nodes:
         if not nd.get('vis') or not nd.get('c'):
             continue
@@ -12792,6 +12855,12 @@ def flow_matches(nodes, sel):
             continue
         # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled". What `enabled: false` leaves, _enabled_hits says: a label has its button's state
         if sel.get('enabled') is True and nd.get('disabled'):
+            continue
+        if held is not None and nd.get('i') not in held:
+            continue
+        if states and (nd.get('axhidden') or any(flow_is(key, nd, by_index) is not sel[key] for key in states)):   # a hidden copy has no state to ask for
+            continue
+        if ('width' in sel or 'height' in sel) and not flow_has_size(nd, sel):
             continue
         if any(not nd.get('f') or not any(a.get('f') and MAE.related(nd, a, rel) for a in candidates)
                for rel, candidates in anchors.items()):
@@ -13282,12 +13351,12 @@ def flow_wait_detail(s, sel, trace):
         hits = _enabled_hits(s, _grouping_dropped([h for h in strict if h.get('i') not in covered], snap) if covered else strict, sel, snap)
         counted = {h.get('i') for h in ([flow_at(hits, sel) or {}] if 'index' in sel else hits)}
         loose = [by_i[m['i']] for m in flow_matches([dict(n, vis=True, c=n.get('c') or [0, 0]) for n in snap],
-                                                    {k: v for k, v in sel.items() if k not in ('index', 'enabled')})]
+                                                    {k: v for k, v in sel.items() if k not in ('index', 'enabled', *FLOW_STATES)})]
         rows = []
         for nd in sorted(loose, key=lambda n: n.get('i') not in counted)[:6]:
             i, up, inside = nd.get('i'), by_i.get(nd.get('p')), []
             why = ('counted' if i in counted else 'vis false: hidden, alpha 0 or outside its clip' if not nd.get('vis') or not nd.get('c') else
-                   'covered by a dimmed modal presentation' if i in covered else 'grouped into a labelled button, disabled, a relation or index')
+                   'covered by a dimmed modal presentation' if i in covered else 'grouped into a labelled button, disabled, another state, a relation or index')
             row = dict(describe(nd), i=i, why=why, hit_by=describe(by_i[nd['hit_by']]) if nd.get('hit') is False and nd.get('hit_by') in by_i
                        else nd.get('hit_by_cls'), **{k: nd[k] for k in ('vis', 'hit') if k in nd})
             while up is not None and (top := by_i.get(up.get('p'))) is not None and top.get('i', -1) < up.get('i', -1):   # parents first
