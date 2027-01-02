@@ -221,6 +221,41 @@ func TestOptionShapedMultiValuesAreRefused(t *testing.T) {
 	}
 }
 
+// Every example of the help is a command line that the core takes: `device location set -- -33.8688,151.2093` was refused.
+func TestEveryExampleOfTheHelpReachesTheCore(t *testing.T) {
+	cat, tried := catalog(t), 0
+	for verb := range cat.Verbs {
+		g := cat.Parser(verb)
+		if g == nil {
+			continue
+		}
+		for line := range strings.Lines(g.Epilog) {
+			words, found := strings.CutPrefix(strings.TrimSpace(line), "frostline ")
+			if words, _, _ = strings.Cut(words, "  "); !found || strings.ContainsAny(words, "'\"|<>$&;#") || strings.Contains(words, "...") || words == "help --all" || !strings.HasPrefix(words+" ", verb+" ") {
+				continue // a line for a shell, a walk through several commands, or what the front answers itself
+			}
+			tried++
+			first, err := argparse.Parse(cat, strings.Fields(words), argparse.Options{Columns: 80})
+			if err != nil {
+				t.Errorf("%s: its help shows %q: %v", verb, words, err)
+				continue
+			}
+			argv, err := CanonicalArgv(cat, first.Verb, first.Args)
+			if err != nil {
+				t.Errorf("%s: its help shows %q: %v", verb, words, err)
+				continue
+			}
+			second, err := argparse.Parse(cat, append(strings.Fields(first.Verb), argv...), argparse.Options{Columns: 80})
+			if err != nil || !sameArgs(first.Args, second.Args) {
+				t.Errorf("%s: %q became %q: %v", verb, words, argv, err)
+			}
+		}
+	}
+	if tried < 50 {
+		t.Errorf("only %d examples were tried", tried)
+	}
+}
+
 // A label that starts with "-" is refused where it stands alone, and the refusal names a call that finds it: one that the encoder takes.
 func TestARefusedLabelNamesTheCallThatFindsIt(t *testing.T) {
 	cat := catalog(t)
