@@ -57,12 +57,17 @@ func (r *records) KeepAction(_ context.Context, record []byte) error {
 type still struct {
 	*fake.Device
 	clock *fake.Clock
-	moves int
+	// baseline, when set, is told that the screen was read as an input was made ready.
+	baseline func()
+	moves    int
 }
 
 func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ model.Budget) (model.Observation, error) {
 	if err := d.clock.WaitUntil(ctx, d.clock.Now()+1e6); err != nil {
 		return nil, err
+	}
+	if scope.After == 0 && d.baseline != nil {
+		d.baseline()
 	}
 	at := d.clock.Now()
 	evidence := model.Evidence(domaintest.Still())
@@ -82,7 +87,7 @@ type box struct { //nolint:govet // read order
 	clock   *fake.Clock
 	keys    heldKeys
 	records records
-	sent    [][]byte
+	sent    [][]byte // the plans made ready; injected: how many of them went to the injector of a labels box
 	awaits  []time.Duration
 	held    *inputverbs.HeldClock
 	// waiting: the frozen device still holds an input it has not played
@@ -103,8 +108,10 @@ type box struct { //nolint:govet // read order
 	labels  *labelScreens
 	gesture *os.File
 	// verbs are the last call's: with keep, the next call is the same core's, and it still knows what the earlier ones left.
-	verbs *inputverbs.Verbs
-	keep  bool
+	verbs    *inputverbs.Verbs
+	keep     bool
+	injected int
+	baseline func()
 	// beforeInject is the target's step before an input, resolve the point a ref resolves to, and screenReads how often the
 	// effect's screen was read.
 	beforeInject func(context.Context) error
@@ -193,7 +200,12 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	var device ports.Device = still
 	if b.labels != nil {
-		device = &anyRequest{still}
+		still.baseline = func() { // with keep, the device is the first call's
+			if b.baseline != nil {
+				b.baseline()
+			}
+		}
+		device = &anyRequest{still, &b.injected}
 	}
 	b.judge.plans = func() int { return len(b.sent) }
 	screens := func(context.Context, model.DeviceID) (ports.Observer, error) {

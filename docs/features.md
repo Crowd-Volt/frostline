@@ -124,6 +124,10 @@ frostline key back                       # the back button, or the edge swipe
 frostline tap "General" --expect-visible "About"
 ```
 
+A second tap on the same button does not wait for what the first one started. If you know that a page comes, name something on it, as
+above. When the app still has something on its way, the second tap's answer says so in `last_tap_pending`: `page`, `request`, `timer` or
+`work`. When something has come over the button in the meantime, nothing is tapped, and the answer (`occluded`) says what it was.
+
 **Pinch, rotate and drag.**
 
 ```sh
