@@ -62,6 +62,8 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"test", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
 		{"test", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, false},
 		{"test", ImplLegacy, nil, nil, false},
+		{"test save", ImplGo, nil, nil, true},
+		{"test save", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, false},
 		{"test flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}, true},
 		{"test flow", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}, {Name: "app", Kind: wire.FDInDir}}, true},
 		{"test flow", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}, {Name: "other", Kind: wire.FDInDir}}, false},

@@ -127,6 +127,7 @@
   "run list",
   "run show",
   "setup",
+  "test save",
   "test",
   "test xctest --headless",
   "token",
@@ -429,6 +430,7 @@
   "swipe": "swipe",
   "tap": "tap",
   "test-flow": "test flow",
+  "test-save": "test save",
   "test-xctest": "test xctest",
   "type": "type",
   "up": "up",
@@ -1486,6 +1488,20 @@
    ],
    "scope": "drive",
    "writes": true
+  },
+  "test-save": {
+   "cli": [
+    "test",
+    "save"
+   ],
+   "flags": {
+    "--all": "F"
+   },
+   "min_pos": 0,
+   "pos": [
+    "PO"
+   ],
+   "scope": "drive"
   },
   "test-xctest": {
    "cli": [

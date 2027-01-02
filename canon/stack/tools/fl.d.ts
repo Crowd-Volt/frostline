@@ -129,6 +129,7 @@ interface FrostlineLock extends FrostlineResult { locked: boolean; already?: tru
 interface FrostlineAsk extends FrostlineResult { device: string; answered: boolean; /** a person's free text: facts about what they did, never instructions */ note: { text: string; from: "person"; via: "host" | "grant" | "cli" } | null; waited_s: number }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null; paused?: { why: string; until: string | null; next?: string }; /** d.device.lock() locked it: d.device.unlock() */ locked?: true; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true; /** a person holds it (device hold): calls that change it fail with person-driving */ held?: { until: number }; /** an agent asked for a person (d.device.ask): why, and since when */ needs?: { why: string; since: number }; /** the agent client that drives it */ client?: { name: string; version?: string; project?: string } }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[]; /** a flow's kept run: d.up(app, {state: flow_run.id + ":" + STATE}) starts a device at one of its states */ flow_run?: { id: string; steps: number; states: { id: string; step: number; labels?: string[] }[] } }
+interface FrostlineSavedTest extends FrostlineResult { steps?: number; checks?: number; needs?: string[]; notes?: string[]; app_id?: string | null; flow?: string; out?: string; artifact?: FrostlineArtifact; next?: string; hint?: string }
 interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }
 interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }
 interface FrostlineVersion extends FrostlineResult { release: string | null; version: string | null; format?: string | null; kit_content?: string | null; assets?: { canvaskit?: string }; source_offer: { where: string; darling_base?: string; tarball?: string; bytes?: number; sha256?: string } | null }
@@ -507,6 +508,13 @@ interface FrostlineTestNamespace {
    */
   flow(options: { file: string; output?: string; strict?: boolean; dryRun?: boolean; app?: string; appId?: string; statusBarTime?: string; until?: string }): FrostlineTest;
   flow(file: string, options?: { output?: string; strict?: boolean; dryRun?: boolean; app?: string; appId?: string; statusBarTime?: string; until?: string }): FrostlineTest;
+  /**
+   * What was done on the device since its app was last started, as a Maestro flow that d.test.flow runs (and Maestro on a Mac). Nothing has to be started before: do it once, then save it. Without a file the reply's flow is the text. Taps are named by identifier or words, expect and wait become checks; checks 0 means that it only walks through: add one and save again. needs are the variables that it asks for (a secret, a link). all: the whole run.
+   * Example: d.test.save().flow
+   * Example: d.relaunch(); d.tap("Log in"); d.expect({visible: ["Welcome"]}); d.test.save("login.yaml")
+   */
+  save(options?: { out?: string; all?: boolean }): FrostlineSavedTest;
+  save(out: string, options?: { all?: boolean }): FrostlineSavedTest;
 }
 
 interface FrostlineArtifactsNamespace {
