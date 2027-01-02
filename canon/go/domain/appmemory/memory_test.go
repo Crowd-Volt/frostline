@@ -127,3 +127,22 @@ func TestAnAnswerThatNoObserverWroteCostsLittle(t *testing.T) {
 		})
 	}
 }
+
+// Whoever writes the app gives its types, properties and functions their names: none of them begins a line of its own or paints in a terminal.
+func TestEveryNameStaysInItsLine(t *testing.T) {
+	const bad = `\n\u001b[2J\u202e`
+	raw := looked
+	for _, name := range []string{"Demo.Page", "helper", "Demo.Cache.shared", "Demo.ThingBox", "Demo.Cache.add", "UILabel", "Demo.debug.dylib"} {
+		raw = strings.ReplaceAll(raw, `"`+name, `"`+name+bad)
+	}
+	// once as it is, and once without the holder, so that the types that are alike are told
+	for _, raw := range []string{raw, strings.Replace(raw, `"who":{"7"`, `"who":{},"nobody":{"7"`, 1)} {
+		r, err := Read([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if said := fmt.Sprintf("%+v", *r); strings.ContainsAny(said, "\n\x1b\u202e") {
+			t.Errorf("a name leaves its line: %q", said)
+		}
+	}
+}

@@ -79,7 +79,11 @@ func array(data []byte, places ...any) error {
 	return json.Unmarshal(data, &places) //nolint:wrapcheck // the decoder's own words
 }
 
-func (p *property) UnmarshalJSON(b []byte) error { return array(b, &p.name, &p.at) }
+func (p *property) UnmarshalJSON(b []byte) error {
+	err := array(b, &p.name, &p.at)
+	p.name = short(p.name)
+	return err
+}
 func (c *class) UnmarshalJSON(b []byte) error {
 	err := array(b, &c.name, &c.library, &c.own, &c.properties)
 	c.name, c.library, c.properties = short(c.name), short(c.library), c.properties[:min(len(c.properties), propertyMost)]
@@ -97,12 +101,12 @@ const (
 	nameMost     = 1000
 )
 
-// short is a type's name cut to what a reader can use of it: one name stands at thousands of blocks.
+// short is a name of the app's in one plain line, cut to what a reader can use of it: one name stands at thousands of blocks.
 func short(name string) string {
-	if len(name) <= nameMost {
-		return name
+	if len(name) > nameMost {
+		name = strings.ToValidUTF8(name[:nameMost], "") + "…"
 	}
-	return strings.ToValidUTF8(name[:nameMost], "") + "…"
+	return cpuprofile.Clip(name)
 }
 
 func (s *seen) sane() bool {
@@ -114,7 +118,9 @@ func (s *seen) sane() bool {
 }
 func (h *held) UnmarshalJSON(b []byte) error { return array(b, &h.class, &h.count, &h.bytes) }
 func (l *lost) UnmarshalJSON(b []byte) error {
-	return array(b, &l.bytes, &l.class, &l.kind, &l.library, &l.twice)
+	err := array(b, &l.bytes, &l.class, &l.kind, &l.library, &l.twice)
+	l.library = short(l.library)
+	return err
 }
 func (h *hold) UnmarshalJSON(b []byte) error { return array(b, &h.from, &h.to, &h.at, &h.into) }
 func (s *step) UnmarshalJSON(b []byte) error { return array(b, &s.class, &s.at, &s.bytes) }
@@ -123,7 +129,9 @@ func (w *way) UnmarshalJSON(b []byte) error {
 	if err := array(b, &w.steps, &begins); err != nil {
 		return err
 	}
-	return errors.Join(json.Unmarshal(begins[0], &w.kind), json.Unmarshal(begins[1], &w.name), json.Unmarshal(begins[3], &w.from))
+	err := errors.Join(json.Unmarshal(begins[0], &w.kind), json.Unmarshal(begins[1], &w.name), json.Unmarshal(begins[3], &w.from))
+	w.name, w.from = short(w.name), short(w.from)
+	return err
 }
 
 // Lost is one kind of loss of the app's own.
@@ -207,6 +215,9 @@ func Read(raw []byte) (*Report, error) {
 	}
 	if !j.sane() {
 		return nil, ErrNoLook
+	}
+	for i, name := range j.Like {
+		j.Like[i] = short(name)
 	}
 	r := &Report{Bytes: j.Bytes, Blocks: j.Blocks, StoodMS: int64(j.StoodMS), Lost: []Lost{}, Own: []Kind{}, Largest: []Kind{}, Like: j.Like}
 	j.hangTogether()

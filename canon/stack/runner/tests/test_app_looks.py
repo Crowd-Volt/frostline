@@ -66,6 +66,15 @@ class WhileTheThreadsStand(unittest.TestCase):
         stands = look[look.index('thread_suspend') : look.index('letGo();\n    r.standMs')]
         self.assertNotRegex(stands, ALLOCATES)
 
+    def test_all_stand_before_anything_is_read(self):
+        look = body(MEMORY, 'look')
+        stop = look[look.index('for (BOOL born') : look.index('r.threads = nt')]
+        self.assertIn('task_threads(', stop)      # asked again after each stop: a thread that still ran may have made another
+        self.assertIn('born = YES', stop)
+        self.assertLess(look.index('readRegions()'), look.index('leaveClosed()'))      # memory that the app closed is known before a block is read
+        self.assertLess(look.index('leaveClosed()'), look.index('blocks[i].at & objc_debug_isa_class_mask'))
+        self.assertIn('HANDS_OFF_MS', body(MEMORY, 'guard'))      # who reads sees that it is over before the others go on
+
     def test_the_allocators_locks_are_given_back_before_the_long_part(self):
         look = body(MEMORY, 'look')
         self.assertLess(look.index('force_lock(q)'), look.index('thread_suspend'))      # a stopped thread would keep them

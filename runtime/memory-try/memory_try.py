@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """memory_try.py MemoryTry.app [--device NAME]: does `device memory` tell the truth? On a machine with Frostline.
 
-The app (MemoryTry/, built with `flb build`) has a button for each way to lose an object, and one that makes 19 kinds of objects which are held in
+The app (MemoryTry/, built with `flb build`) has a button for each way to lose an object, and one that makes 20 kinds of objects which are held in
 one odd place each (a packed cache, a closure that waits, a thread's own memory, ...). Checked, each with a line and a word:
   nothing        a fresh app has lost nothing of its own
   planted        nine kinds in the right number, and the ring of five of them by the names of its properties
-  odd            none of the 19 kinds is called lost, and all are there
+  odd            none of the 20 kinds is called lost, and all are there
   who            an object in a dictionary: the way leads up to the global that holds it
   rounds         a page that a timer still holds: one more after each round, not called lost, and the function that made it
+  hurry          ten looks while some hundred threads a second begin and end: the app goes on, and nothing of it is called lost that was not before
   the app        ten looks more, then ten taps, all answered; how long it stood still at a look
 Exit 0 when all hold. It starts and ends the device NAME (memory-try), and touches no other."""
 
@@ -28,7 +29,7 @@ PLANTED = (
     ("Watched", 0, "WatchedPage", {"me"}),
 )
 ODD = set(
-    "Delegate InEnum Indirect Associated InMap InBlock InTask OnStack InTimer Cached ThreadLocal InRawMemory InThreadDictionary InAny InCache InScript InSource InGroup InSuspended".split()
+    "Delegate InEnum Indirect Associated InMap InBlock InTask OnStack InTimer Cached ThreadLocal InRawMemory InThreadDictionary InAny InCache InScript InSource InGroup InSuspended BesideClosed".split()
 )
 wrong = []
 
@@ -100,6 +101,13 @@ def main() -> int:
         page = stayed.get("ClosedPage") or {}
         check("rounds", page.get("counts") == [0, 1, 2, 3, 4] and any("ClosedPage" in f or "body" in f for f in page.get("made") or []) and not named(last, "ClosedPage"),
               stayed=stayed, rounds=last.get("rounds"))
+
+        phone("tap", "Hurry")
+        before = {x["type"] for x in memory().get("lost") or []}
+        looks = [memory() for _ in range(10)]
+        new = sorted({x["type"] for got in looks for x in got.get("lost") or []} - before)
+        phone("tap", "Hurry")
+        check("hurry", all(got.get("ok") for got in looks) and not new, new=new, stood_still_ms=[got.get("stood_still_ms") for got in looks])
 
         stood = [memory().get("stood_still_ms") for _ in range(10)]
         answered = sum(bool(phone("tap", ("Ring", "Given")[n % 2]).get("ok")) for n in range(10))

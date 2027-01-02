@@ -439,7 +439,7 @@ static void packed(void) {
 // Linux says for each page whether it is there, and whether it is still the file's. In shared memory a page counts when this app has touched it: to
 // read one that nobody has touched would make it
 // (JavaScriptCore keeps 512 MB of such for its compiled code: a look filled them).
-enum { PIECES4K = 1 << 15 };
+enum { PIECES4K = 1 << 13 }; // 32 MB
 static uint64_t *pagemap;
 static int mapFile = -1;
 static uint64_t skipped;
@@ -449,7 +449,7 @@ static void fromWritten(uint64_t p, uint64_t e, BOOL shared) {
         fromMemory(p, e);
         return;
     }
-    for (uint64_t end; p < e; p = end) {
+    for (uint64_t end; p < e && !over(); p = end) {
         uint64_t first = p >> 12;
         end = MIN(e, (first + PIECES4K) << 12);
         size_t n = ((end - 1) >> 12) - first + 1;
@@ -473,7 +473,7 @@ static void fromWritten(uint64_t p, uint64_t e, BOOL shared) {
     }
 }
 static void fromMemory(uint64_t p, uint64_t e) {
-    for (; p < e; p += PIECE) {
+    for (; p < e && !over(); p += PIECE) {
         size_t n = MIN((uint64_t)PIECE, e - p);
         if (copied(p, n)) {
             from((uint64_t)piece, (uint64_t)piece + n, p - (uint64_t)piece);
@@ -537,6 +537,7 @@ static void findWork(void) {
     zeroIsDone = given > 0;
     doneMs = zeroIsDone ? msNow() - a : -1;
 }
+static BOOL readable(uint64_t p, size_t n);
 static BOOL isWork(Region *g) {
     return source && mapFile >= 0 && workAt && g->share == 1 && workAt >= g->from && workAt < g->to && g->to - g->from == WORK &&
            !(g->from & ((1 << 20) - 1));
@@ -546,7 +547,9 @@ static void findKept(uint64_t from) {
     uint64_t there;
     for (int i = 0; i < stacks; i++)
         for (uint64_t at = stack[i].self & ~7ull, e = at + 0x1000; stack[i].self && at < e; at += 8) {
-            if (!(at & 4095) && (pread(mapFile, &there, 8, (at >> 12) * 8) != 8 || !(there >> 62))) break;
+            if ((!(at & 4095) || at == (stack[i].self & ~7ull)) &&
+                (!readable(at, 8) || pread(mapFile, &there, 8, (at >> 12) * 8) != 8 || !(there >> 62)))
+                break; // the thread may have ended since
             uint64_t v = *(uint64_t *)at, first = v;
             if (v < from || v >= from + WORK || v & 63) continue;
             uint32_t n = 0;
@@ -587,7 +590,7 @@ static void fromWork(uint64_t from1, uint64_t p, uint64_t e) {
             fromMemory(p, e);
             return;
         }
-        for (size_t i = 0; i < n; i++) {
+        for (size_t i = 0; i < n && !over(); i++) {
             uint64_t a = p + (i << 12);
             if (!(pagemap[i] >> 62)) {
                 skipped += 4096;
@@ -642,12 +645,13 @@ static BOOL fromLinux(void) {
 }
 // The app must go on, whatever happens to us: a thread that is not stopped lets the others go when the time is over. Each thread is let go once, by
 // whoever comes first
-static _Atomic BOOL is[4096];
-static thread_act_array_t all0;
+enum { THREADS = 4096 };
+static _Atomic BOOL is[THREADS];
+static thread_t all0[THREADS];
 static _Atomic unsigned all0n;
 static _Atomic int stand;
 enum { NOTHING, STANDS, OVER };
-enum { LONGEST_MS = 10000 };
+enum { LONGEST_MS = 10000, HANDS_OFF_MS = 500 }; // the second: for whoever reads to see that it is over, before others may give back what it reads
 static void letGo(void) {
     for (unsigned i = atomic_load(&all0n); i-- > 0;)
         if (atomic_exchange(&is[i], NO)) thread_resume(all0[i]);
@@ -660,7 +664,10 @@ static void *guard(void *port) {
     while (atomic_load(&stand) == STANDS) {
         if (msNow() - from1 > LONGEST_MS) {
             int x = STANDS;
-            if (atomic_compare_exchange_strong(&stand, &x, OVER)) letGo();
+            if (atomic_compare_exchange_strong(&stand, &x, OVER)) {
+                for (from1 = msNow(); over() && msNow() - from1 < HANDS_OFF_MS;) usleep(200);
+                letGo();
+            }
             break;
         }
         usleep(5000);
@@ -708,6 +715,18 @@ static BOOL readable(uint64_t p, size_t n) {
             b = m;
     }
     return regions && p >= region[a].from && p + n <= region[a].to && (region[a].prot & VM_PROT_READ);
+}
+// An app can close memory of its own block (mprotect): what it holds from there on is not read. Both lists go by address
+static void leaveClosed(void) {
+    for (uint32_t i = 0, k = 0; source && k < (uint32_t)regions; k++) {
+        if (region[k].prot & VM_PROT_READ) continue;
+        while (i < many && blocks[i].at + blocks[i].size <= region[k].from) i++;
+        for (uint32_t j = i; j < many && blocks[j].at < region[k].to; j++) {
+            uint32_t open = blocks[j].at < region[k].from ? (uint32_t)MIN(region[k].from - blocks[j].at, (uint64_t)blocks[j].size) : 0;
+            unread += blocks[j].size - open;
+            blocks[j].size = open;
+        }
+    }
 }
 static int byFrom(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
@@ -783,8 +802,10 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     malloc_statistics_t st;
     malloc_zone_statistics(NULL, &st);
     r.statistics = st.size_in_use;
-    thread_act_array_t t = NULL;
-    mach_msg_type_number_t nt = 0;
+    enum { ROUNDS = 16 };
+    thread_act_array_t list[ROUNDS] = {NULL}, t = all0;
+    mach_msg_type_number_t listed[ROUNDS] = {0}, nt = 0;
+    int asks = 0;
     thread_t me = mach_thread_self();
     othersNames[0] = 0;
     unsigned asked = 0;
@@ -815,18 +836,27 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     }
     double b = msNow();
     r.lockMs = b - a;
-    if (!task_threads(mach_task_self(), &t, &nt)) {
-        nt = MIN(nt, 4096);
-        all0 = t;
-        for (mach_msg_type_number_t i = 0; i < nt; i++) atomic_store(&is[i], NO);
-        atomic_store(&all0n, nt);
-        for (mach_msg_type_number_t i = 0; i < nt && !over(); i++)
-            if (t[i] != me && t[i] != watch && !thread_suspend(t[i])) {
-                atomic_store(&is[i], YES);
-                r.stopped++;
-            }
-        if (over()) letGo();
+    for (BOOL born = YES; born && !over(); asks++) { // one that still ran may have made another: until a list has nobody new in it
+        if (asks == ROUNDS || task_threads(mach_task_self(), &list[asks], &listed[asks])) {
+            int x = STANDS;
+            atomic_compare_exchange_strong(&stand, &x, OVER); // not all stand: nothing may be read
+            break;
+        }
+        born = NO;
+        for (mach_msg_type_number_t i = 0, k; i < listed[asks] && nt < THREADS && !over(); i++) {
+            thread_t one = list[asks][i];
+            for (k = 0; k < nt && t[k] != one; k++) {}
+            if (k < nt) continue;
+            t[nt] = one;
+            atomic_store(&is[nt], NO);
+            atomic_store(&all0n, ++nt);
+            if (one == me || one == watch || thread_suspend(one)) continue;
+            atomic_store(&is[nt - 1], YES);
+            r.stopped++;
+            born = YES;
+        }
     }
+    if (over()) letGo();
     r.threads = nt;
     a = msNow();
     r.stopMs = a - b;
@@ -847,7 +877,9 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     sortBlocks();
     indexBlocks();
     readRegions();
+    leaveClosed();
     for (uint32_t i = 0; i < many; i++) { // what each block is
+        if (!(i & 4095) && over()) goto out;
         r.bytes += blocks[i].size;
         flag[i] = 0;
         if (blocks[i].size < 8) continue;
@@ -872,6 +904,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
         classBytes[blocks[i].class] += blocks[i].size;
     }
     for (uint32_t i = 0; i < many; i++) {
+        if (!(i & 4095) && over()) goto out;
         uint64_t s = sideOf(i);
         if (s) {
             flag[s - 1] |= SIDE;
@@ -893,7 +926,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     // Where a program can start from: the threads' registers and stacks as far as they are in use, then all memory that can be written and is neither
     // the allocator's nor ours
     for (int i = 0; i < mines; i++) addCut((uint64_t)mine[i].at, (uint64_t)mine[i].at + mine[i].size);
-    for (mach_msg_type_number_t i = 0; i < nt && i < 4096; i++) {
+    for (mach_msg_type_number_t i = 0; i < nt; i++) {
         uint64_t top = 0, low = 0, sp = myStack;
         for (int k = 0; k < stacks; k++)
             if (stack[k].port == t[i]) {
@@ -977,7 +1010,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
             lost[losts++] = i;
         } else
             todo[i] = UINT32_MAX;
-    for (uint32_t k = 0; k < losts; k++) { // who among the lost holds whom; what the first word says
+    for (uint32_t k = 0; k < losts && !over(); k++) { // who among the lost holds whom; what the first word says
         uint32_t i = lost[k];
         uint64_t *w = (uint64_t *)blocks[i].at;
         word0[k] = blocks[i].size >= 8 ? w[0] : 0;
@@ -1023,8 +1056,10 @@ out:
     atomic_store(&all0n, 0);
     if (watched) pthread_join(w1, NULL);
     if (watch) mach_port_deallocate(mach_task_self(), watch);
-    for (mach_msg_type_number_t i = 0; i < nt; i++) mach_port_deallocate(mach_task_self(), t[i]);
-    if (t) vm_deallocate(mach_task_self(), (vm_address_t)t, nt * sizeof *t);
+    for (int k = 0; k < ROUNDS; k++) {
+        for (mach_msg_type_number_t i = 0; i < listed[k]; i++) mach_port_deallocate(mach_task_self(), list[k][i]);
+        if (list[k]) vm_deallocate(mach_task_self(), (vm_address_t)list[k], listed[k] * sizeof *list[k]);
+    }
     mach_port_deallocate(mach_task_self(), me);
     return r;
 }
@@ -1099,11 +1134,11 @@ static void logger(uint32_t type, uintptr_t zone, uintptr_t a, uintptr_t b, uint
     uint64_t f[DEEP] = {0};
     if (type & 2 && result) {
         pthread_t me = pthread_self();
-        uint64_t top = (uint64_t)pthread_get_stackaddr_np(me), p = (uint64_t)__builtin_frame_address(0);
+        uint64_t top = (uint64_t)pthread_get_stackaddr_np(me), low = top - pthread_get_stacksize_np(me), p = (uint64_t)__builtin_frame_address(0);
         int n = 0, k = 0;
         for (; n < DEEP && k < DEEP + 2; k++) {
             uint64_t up;
-            if (p & 7 || p + 16 > top) break;
+            if (p & 7 || p < low || p + 16 > top) break; // also on a stack that is not the thread's own
             up = ((uint64_t *)p)[0] & ~(1ull << 60);
             if (k > 1) f[n++] = ((uint64_t *)p)[1];
             if (up <= p) break;

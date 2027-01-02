@@ -80,6 +80,7 @@ final class OddInScript: NSObject { let load = bytes(1_000) }      // JavaScript
 final class OddInSource { let load = bytes(1_000) }      // work that waits, in libdispatch's own memory
 final class OddInGroup { let load = bytes(1_000) }
 final class OddInSuspended { let load = bytes(1_000) }
+final class OddBesideClosed { let load = bytes(1_000) }      // held from the open half of a block whose other half the app has closed to everybody
 enum Spare { case one(OddInEnum), two(OddInEnum), three(OddInEnum), nothing }
 indirect enum Boxed { case end, more(OddIndirect, Boxed) }
 
@@ -100,6 +101,17 @@ nonisolated(unsafe) var script: JSContext?
 nonisolated(unsafe) var source: DispatchSourceTimer?
 nonisolated(unsafe) let group = DispatchGroup()
 nonisolated(unsafe) let suspended = DispatchQueue(label: "never")
+nonisolated(unsafe) var halfClosed: UnsafeMutableRawPointer?
+nonisolated(unsafe) var hurry = false
+// Threads that live for a moment, some hundred a second, and with each a large block that is taken and given back
+func shortThreads() {
+  Thread.detachNewThread {
+    while hurry {
+      for _ in 0..<2 { Thread.detachNewThread { var b = bytes(300_000); b[7] = 2; real(OddDelegate()).load.forEach { b[8] &+= $0 } } }
+      usleep(3000)
+    }
+  }
+}
 let forever = DispatchSemaphore(value: 0)
 
 @inline(never) func waitWithALocal() { let mine = real(OddOnStack()); forever.wait(); withExtendedLifetime(mine) {} }
@@ -119,6 +131,8 @@ let forever = DispatchSemaphore(value: 0)
   cache["x"] = OddCached()
   pthread_key_create(&threadKey, nil); pthread_setspecific(threadKey, Unmanaged.passRetained(OddThreadLocal()).toOpaque())
   let r = OddInRawMemory(); raw = .allocate(capacity: 1); raw!.initialize(to: { print(r.load.count) })
+  posix_memalign(&halfClosed, 16384, 65536); halfClosed!.storeBytes(of: Unmanaged.passRetained(OddBesideClosed()).toOpaque(), as: UnsafeMutableRawPointer.self)
+  mprotect(halfClosed! + 32768, 32768, PROT_NONE)
   Thread.current.threadDictionary["x"] = OddInThreadDictionary()
   anything = OddInAny()
   let s = OddInSource(); source = DispatchSource.makeTimerSource(); source!.setEventHandler { print(s.load.count) }; source!.schedule(deadline: .now() + 5000); source!.resume()
@@ -161,6 +175,11 @@ final class Count: ObservableObject { @Published var made = 0 }
         }
         Button("Pictures") {
           pictures = Pictures()
+          count.made += 1
+        }
+        Button("Hurry") {
+          hurry.toggle()
+          if hurry { shortThreads() }
           count.made += 1
         }
         Button("Odd") {
