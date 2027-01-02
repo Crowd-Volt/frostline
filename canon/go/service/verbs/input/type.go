@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,15 @@ func (v *Verbs) Type() *Type { return &Type{verbs: v} }
 type Typing struct {
 	Open       ports.TypistOpener
 	Controlled []string
+}
+
+// Sealer holds size bytes of src in a file without a name, to be read from its start.
+type Sealer func(label string, src io.Reader, size int64) (*os.File, error)
+
+// WithClocks sets what opens a device's clock, which --frames steps, and what the picture of those frames is sent in.
+func (v *Verbs) WithClocks(open ports.ClockOpener, seal Sealer) *Verbs {
+	v.clocks, v.seal = open, seal
+	return v
 }
 
 // WithTyping sets what `type` needs.

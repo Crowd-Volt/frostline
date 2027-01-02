@@ -23,7 +23,7 @@ func argKeys(op string) (string, bool) {
 	keys, ok := map[string]string{
 		"artifacts": "action id cursor limit range",
 		"record":    "action target layers analyze seconds frames scale expectedEnd",
-		"tap":       "ref label text x y contains index wait scroll hold_ms settle",
+		"tap":       "ref label text x y contains index wait scroll hold_ms settle frames",
 		"type":      "into text submit clear via settle",
 		"swipe":     "x1 y1 x2 y2 ms curve fingers hold_ms settle toward", "key": "name count hold_ms settle",
 		"wait": "label gone contains still ms timeout or_after for hold",
@@ -389,6 +389,13 @@ func translateTap(args map[string]any) ([]string, string, string, error) {
 			return nil, "", "", err
 		}
 		hold = []string{"--hold-ms", strconv.FormatInt(n, 10)}
+	}
+	if args["frames"] != nil {
+		n, err := integer(args["frames"], "frames", 1, 24) // the core says what one sheet takes
+		if err != nil {
+			return nil, "", "", err
+		}
+		hold = append(hold, "--frames", strconv.FormatInt(n, 10))
 	}
 	common := func(argv []string, scroll bool) ([]string, error) {
 		if runjson.Truthy(args["contains"]) {

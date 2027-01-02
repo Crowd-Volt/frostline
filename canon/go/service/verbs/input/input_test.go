@@ -123,6 +123,10 @@ type box struct { //nolint:govet // read order
 	origin wire.Origin
 	// nudgeErr is what the device answers the second input with (back's status-bar nudge).
 	nudgeErr error
+	// stepper is the device's clock, which --frames steps.
+	stepper ports.ClockControl
+	// pictures are what the calls sent to their --out.
+	pictures [][]byte
 }
 
 func newBox(t *testing.T) *box {
@@ -242,6 +246,19 @@ func (b *box) run(id string, argv ...string) *answer {
 		verbs = fresh
 	}
 	b.verbs = verbs
+	if b.stepper != nil {
+		verbs.WithClocks(func(context.Context, model.DeviceID, ports.Waiter) (ports.ClockControl, error) { return b.stepper, nil },
+			func(_ string, src io.Reader, size int64) (*os.File, error) {
+				file, err := os.CreateTemp(t.TempDir(), "")
+				if err == nil {
+					_, err = io.CopyN(file, src, size)
+				}
+				if err == nil {
+					_, err = file.Seek(0, io.SeekStart)
+				}
+				return file, err
+			})
+	}
 	verbs.Pace(20 * time.Microsecond) // back's own waits fifty times shorter
 	if b.pace != 0 {
 		verbs.Pace(b.pace)
@@ -289,7 +306,15 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	call := &service.Request{Verb: wire.VerbName(argv[0]), Args: args, InputFile: b.gesture,
 		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: output, RequestID: model.RequestID(id), Stdin: stdin,
-		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker()}
+		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker(),
+		Artifact: func(a wire.Artifact, file *os.File) error {
+			body, err := io.ReadAll(file)
+			if a.Name != "out" || a.Size != int64(len(body)) {
+				t.Errorf("a file of %d bytes is sent as %+v", len(body), a)
+			}
+			b.pictures = append(b.pictures, body)
+			return err
+		}}
 	call.Origin = b.origin
 	reply, _ := served(t.Context(), call)
 	out := &answer{outcome: reply}

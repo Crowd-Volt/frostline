@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"image"
 	"image/png"
+	"strings"
 	"testing"
 
 	"frostline/codemode/runjson"
@@ -39,6 +40,39 @@ func TestAFailedExpectationAttachesItsScreenInline(t *testing.T) {
 	reasons := b.ImageReasons()
 	if len(reasons) != 1 || pyStr(reasons[0]["index"]) != "1" || reasons[0]["reason"] != "failed-expectation" {
 		t.Fatalf("image reasons %v", reasons)
+	}
+	if outcome := b.Outcome(); len(outcome.Images) != 1 {
+		t.Fatalf("images %d", len(outcome.Images))
+	}
+}
+
+// d.tap(target, {frames: 8}) attaches the sheet and leaves its bytes out of what the script reads.
+func TestAFilmedTapAttachesItsSheet(t *testing.T) {
+	var sheet bytes.Buffer
+	if err := png.Encode(&sheet, image.NewRGBA(image.Rect(0, 0, 40, 80))); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(sheet.Bytes())
+	var argv []string
+	caller := &fakeCaller{reply: func(words []string) jsonValue {
+		argv = words
+		return runjson.Object{"ok": true, "label": "Open", "frames": map[string]any{"png_b64": encoded, "at_ms": []any{float64(0), float64(17)}, "stepped": float64(50)}}
+	}}
+	b, err := NewBroker(&BrokerOptions{Caller: caller, RunID: "film-fixture", CaptureImages: true, State: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := runjson.Decode([]byte(`{"op": "device", "args": {"path": "tap", "options": {"target": "Open", "frames": 8}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := b.HandleValue(context.Background(), req)
+	film, _ := result["frames"].(map[string]any)
+	if words := strings.Join(argv, " "); !strings.Contains(words, "--frames 8") || !strings.Contains(words, "Open") {
+		t.Errorf("called with %v", argv)
+	}
+	if result["ok"] != true || film["image_attached"] != true || film["png_b64"] != nil {
+		t.Fatalf("result %v, called with %v", result, argv)
 	}
 	if outcome := b.Outcome(); len(outcome.Images) != 1 {
 		t.Fatalf("images %d", len(outcome.Images))

@@ -164,6 +164,10 @@ type Verbs struct { //nolint:govet // read order
 	// millisecond is one millisecond of `back`'s own waits; tests shorten it.
 	millisecond time.Duration
 	typing      Typing
+	// clocks opens the device's clock for --frames; nil: this core steps no frames.
+	clocks ports.ClockOpener
+	// seal makes the file in which a picture goes to the caller, who writes it to --out.
+	seal Sealer
 	// finder is the search `tap LABEL` looks for its label with.
 	finder service.Finder
 	// copies bounds the gesture files read for `gesture multitouch`: a read can stay in the kernel after its call ends.
@@ -328,6 +332,10 @@ type common struct {
 	hard *float64
 	// expect is the call's --expect-*, nil without a condition.
 	expect *service.Conditions
+	// out is --out, the caller's file for the sheet of --frames.
+	out string
+	// frames is how many pictures of what the input sets off go on that sheet, 0 for none.
+	frames int
 	// settle is --settle: the call waits for the screen to settle and answers with the effect. Without it the call answers at
 	// the input's first effect and the server runs the rest of the settle (deferred).
 	settle bool
@@ -444,7 +452,9 @@ const injectorMargin = 10 * time.Second
 
 // sent is what one injected plan came back with.
 type sent struct {
-	watched  *Watched
+	watched *Watched
+	// filmed is the sheet of an input with --frames.
+	filmed   *Filmed
 	queued   bool
 	plan     model.PlanID
 	deviceNS model.HostDurationNS
@@ -482,7 +492,19 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	if o.device.Held == nil {
 		await = injectorMargin + time.Duration(gesture.Duration(steps)*o.scale())*time.Millisecond
 	}
+	var taken *film
+	if o.options.frames > 0 {
+		await = 0 // the plan waits for the frames that are stepped
+	}
 	backend, digest := o.device.Send(body, await, nil)
+	if o.options.frames > 0 {
+		var err error
+		if taken, err = v.film(ctx, o, backend, gesture.Duration(steps)); err != nil {
+			return out, err
+		}
+		defer taken.clock.Close()
+		backend = taken
+	}
 	// A held clock: the take runs the plan at its next step, so there is no screen to wait for or to read.
 	later := o.options.deferred(call) && o.device.Held == nil
 	wait := model.WaitSettle
@@ -530,6 +552,9 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	info, _ := model.ReceiptOf(res.Receipt)
 	out.plan, out.stretched = info.InjectorPlan, info.StretchedMS
 	_, out.queued = res.Receipt.(model.QueuedReceipt)
+	if taken != nil {
+		out.filmed = taken.sheet(call, o.options.out)
+	}
 	if later {
 		began := time.Now()
 		if out.watched, handed, err = v.settleLater(ctx, o, res.Receipt, release); err != nil {
@@ -553,6 +578,8 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 
 // footer is the end of every input reply, in the Python reply's key order.
 type footer struct { //nolint:govet // wire key order
+	// Filmed is the sheet of an input with --frames.
+	Filmed *Filmed `json:"frames,omitempty"`
 	// Expect is what the call's expectation found, when it had one.
 	Expect    json.RawMessage `json:"expect,omitempty"`
 	Command   string          `json:"cmd"`
@@ -573,7 +600,7 @@ func tenth(v float64) float64 { return math.RoundToEven(v*10) / 10 }
 // footer closes a reply: cmd, ms, the time block of the durations the call was given, and the take that holds the clock.
 func (o *opened) footer(s *sent) *footer {
 	out := &footer{Command: string(o.request.Call.Verb), Millis: tenth(float64(time.Since(o.request.Start)) / float64(time.Millisecond)),
-		FrameStep: o.device.Held}
+		FrameStep: o.device.Held, Filmed: s.filmed}
 	if s.watched != nil {
 		if settle := settleTime(o.scale()); settle != nil {
 			maps.Copy(o.times, settle.Durations)
