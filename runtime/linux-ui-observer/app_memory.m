@@ -1261,7 +1261,7 @@ static void keepLost(void) {
     wases = tooMany ? 0 : losts;
 }
 
-static void answer(uint64_t myStack, NSArray *who, NSMutableDictionary *result) {
+static void answer(uint64_t myStack, NSArray *who, BOOL aside, NSMutableDictionary *result) {
     static NSObject *probed;
     if (!probed) probed = [NSObject new];
     probe = probed;
@@ -1357,7 +1357,7 @@ static void answer(uint64_t myStack, NSArray *who, NSMutableDictionary *result) 
         for (NSArray *key in mine1) [ownBy addObject:@[key[0], key[1], mine1[key]]];
         result[@"made"] = @{@"ways": ways, @"lost": lostBy, @"own": ownBy, @"full": @(madeFull)};
     }
-    if (rounds) {
+    if (rounds && !aside) {
         [rounds addObject:round];
         NSMutableDictionary *counts = [NSMutableDictionary new];
         for (unsigned i = 1; i <= nc; i++) {
@@ -1407,7 +1407,8 @@ static void answer(uint64_t myStack, NSArray *who, NSMutableDictionary *result) 
 }
 
 /* The host's commands, off the main thread, one at a time (the lock).
- *   memory-look JSON    two looks; {"who": [type, ...]} asks for the holders of these types; with {"rounds": true} only while rounds are counted
+ *   memory-look JSON    two looks; {"who": [type, ...]} asks for the holders of these types; with {"rounds": true} only while rounds are counted;
+ *                       {"aside": true} is a look that is no round (the one after a warning)
  *   memory-note         from here on each look is a round, and the app notes where each block is made
  *   memory-end          ends that */
 @interface NSObject (FrostlineMemoryWarning)   /* UIApplication's */
@@ -1468,7 +1469,7 @@ void fl_memory_command(NSString *verb, NSString *argument, NSMutableDictionary *
         mapFile = open("/Volumes/SystemRoot/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
         regionFile = open("/Volumes/SystemRoot/proc/self/maps", O_RDONLY | O_CLOEXEC);
         if (!ready()) result[@"status"] = @"no-memory";
-        else @autoreleasepool { answer((uint64_t)__builtin_frame_address(0), o[@"who"], result); }
+        else @autoreleasepool { answer((uint64_t)__builtin_frame_address(0), o[@"who"], [o[@"aside"] isEqual:@YES], result); }
         if (mapFile >= 0) close(mapFile);
         if (regionFile >= 0) close(regionFile);
         mapFile = regionFile = -1;
