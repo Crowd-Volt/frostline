@@ -109,8 +109,8 @@ func (a *Aim) flip(c *Control) (Touch, bool, error) {
 }
 
 func (a *Aim) step(c *Control) (Touch, bool, error) {
-	want, err := strconv.ParseFloat(strings.TrimSpace(a.want[0]), 64)
-	if err != nil || math.IsNaN(want) || math.IsInf(want, 0) {
+	want, number1 := amount(a.want[0])
+	if !number1 || strings.Contains(a.want[0], "%") {
 		return Touch{}, false, refuse("a stepper takes a number, not %q", a.want[0])
 	}
 	now, ok := number(c.Value)
@@ -137,8 +137,8 @@ func (a *Aim) step(c *Control) (Touch, bool, error) {
 
 func (a *Aim) slide(c *Control) (Touch, bool, error) {
 	text := strings.TrimSpace(a.want[0])
-	want, err := strconv.ParseFloat(strings.TrimSuffix(text, "%"), 64)
-	if err != nil || math.IsNaN(want) {
+	want, number1 := amount(text)
+	if !number1 {
 		return Touch{}, false, refuse("a slider takes a number or a percentage, not %q", a.want[0])
 	}
 	way, left := c.Frame[2]-c.Width, c.Frame[0]+c.Width/2

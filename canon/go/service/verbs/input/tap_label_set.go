@@ -3,6 +3,7 @@ package inputverbs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -47,9 +48,11 @@ func (r *labelRun) bring(ctx context.Context, w *labelView, node int) (Reply, er
 	aim := control.New(r.set, float64(width), float64(height))
 	var done sent
 	for {
-		if w, c, ok = r.controlAtRest(ctx, &c); !ok {
-			return Reply{DeviceNS: done.deviceNS}, r.notSet(out, "it was gone from the screen")
+		next, now, unseen := r.controlAtRest(ctx, &c)
+		if unseen != nil {
+			return Reply{DeviceNS: done.deviceNS}, r.notSet(out, unseen.Error())
 		}
+		w, c = next, now
 		out.Value, out.Frame = c.Shown(), c.Frame[:]
 		touch, there, err := aim.Next(&c)
 		switch {
@@ -101,8 +104,9 @@ func (r *labelRun) touch(ctx context.Context, w *labelView, touch *control.Touch
 	return done, err
 }
 
-// controlAtRest is the control in a look at a screen that stands still, or as it is after setSettle on one that never does.
-func (r *labelRun) controlAtRest(ctx context.Context, c *control.Control) (*labelView, control.Control, bool) {
+// controlAtRest is the control in a look at a screen that stands still, or as it is after setSettle on one that never does. The error is why
+// there is none, in words for the answer.
+func (r *labelRun) controlAtRest(ctx context.Context, c *control.Control) (*labelView, control.Control, error) {
 	end := r.verbs.now().Add(setSettle * time.Duration(r.o.scale()))
 	r.verbs.pause(ctx, setPoll*time.Duration(r.o.scale()))
 	for ctx.Err() == nil && r.verbs.now().Before(end) {
@@ -112,12 +116,18 @@ func (r *labelRun) controlAtRest(ctx context.Context, c *control.Control) (*labe
 		r.verbs.poll(ctx, r.obs, setPoll)
 	}
 	screen, err := r.obs.Read(ctx, true) // with the views that say nothing of themselves: a slider's thumb, a picker's cells
-	if err != nil {
-		return nil, *c, false
+	switch {
+	case err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)):
+		return nil, *c, errors.New("the call's time was up")
+	case err != nil:
+		return nil, *c, fmt.Errorf("the screen could not be read: %w", err)
 	}
 	w := viewOf(&screen)
 	next, ok := control.Again(w.up, c)
-	return w, next, ok
+	if !ok {
+		return nil, *c, errors.New("it was gone from the screen")
+	}
+	return w, next, nil
 }
 
 // notSet says that the control was touched and did not get there, with the value that it has now.

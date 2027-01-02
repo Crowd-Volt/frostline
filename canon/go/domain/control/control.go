@@ -327,12 +327,63 @@ func letter(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b >= 0x80
 }
 
-// number is the number that text begins with.
+// number is the number that text begins with, as the app's region writes it: "12.5", "12,5 %", "1,000" and "1.234,5" are all numbers.
 func number(text string) (float64, bool) {
 	end := 0
-	for end < len(text) && (text[end] >= '0' && text[end] <= '9' || text[end] == '.' || end == 0 && text[end] == '-') {
+	for end < len(text) && (text[end] >= '0' && text[end] <= '9' || text[end] == '.' || text[end] == ',' || end == 0 && text[end] == '-') {
 		end++
 	}
-	v, err := strconv.ParseFloat(strings.TrimSuffix(text[:end], "."), 64)
+	digits, ok := plain(strings.TrimRight(text[:end], ".,"))
+	if !ok {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(digits, 64)
 	return v, err == nil
+}
+
+// amount is a number that is all of text, apart from a percent sign.
+func amount(text string) (float64, bool) {
+	text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "%"))
+	if text == "" || strings.Trim(text, "-0123456789.,") != "" || strings.Contains(text[1:], "-") || strings.ContainsAny(text[len(text)-1:], ".,") {
+		return 0, false
+	}
+	return number(text)
+}
+
+// plain is digits with a point for the decimals and nothing between the thousands. One comma with three digits after it stands between
+// thousands ("1,000"), one point is always the decimals' ("1.000"): a region that writes them the other way round cannot be told from here.
+func plain(digits string) (string, bool) {
+	dot, comma := strings.LastIndexByte(digits, '.'), strings.LastIndexByte(digits, ',')
+	if comma < 0 && strings.Count(digits, ".") < 2 {
+		return digits, true
+	}
+	whole, rest, thousands := digits, "", ","
+	switch {
+	case dot >= 0 && comma >= 0: // the later one is the decimals'
+		at := max(dot, comma)
+		whole, rest = digits[:at], "."+digits[at+1:]
+		if comma > dot {
+			thousands = "."
+		}
+	case comma < 0:
+		thousands = "."
+	case strings.Count(digits, ",") == 1 && !grouped(digits, ","):
+		return strings.Replace(digits, ",", ".", 1), true
+	}
+	if strings.Contains(whole, thousands) && !grouped(whole, thousands) {
+		return "", false
+	}
+	return strings.ReplaceAll(whole, thousands, "") + rest, true
+}
+
+// grouped reports whether digits are in groups as thousands are: three in the last one, two or three in those between.
+func grouped(digits, by string) bool {
+	groups := strings.Split(strings.TrimPrefix(digits, "-"), by)
+	last := len(groups) - 1
+	for i, g := range groups {
+		if strings.Trim(g, "0123456789") != "" || i == 0 && (g == "" || len(g) > 3 || g[0] == '0') || i == last && len(g) != 3 || i > 0 && i < last && len(g) != 2 && len(g) != 3 {
+			return false
+		}
+	}
+	return last > 0
 }
