@@ -103,6 +103,9 @@ linters:
         linters: [wrapcheck]
       - path-except: '^(service|adapters|render)/'
         linters: [gochecknoglobals]
+      # The linter lets regexp.MustCompile be, and this is the same kept for its first use.
+      - source: '= lazyre\.New\('
+        linters: [gochecknoglobals]
       - path: '_test\.go$'
         text: 'panic is reserved for main and tests'
         linters: [forbidigo]

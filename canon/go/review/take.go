@@ -12,10 +12,11 @@ import (
 	"image/png"
 	"io"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 const (
@@ -236,7 +237,7 @@ type Take struct {
 	cut     bool      // it reached its longest time, so what came after is missing
 }
 
-var frameName = regexp.MustCompile(`^frames/\d{6}\.png$`) //nolint:gochecknoglobals // a constant pattern
+var frameName = lazyre.New(`^frames/\d{6}\.png$`) //nolint:gochecknoglobals // a constant pattern
 
 // ReadTake reads a kept recording: the tar archive `frostline artifacts save` writes, and what a script's d.record keeps.
 func ReadTake(from io.Reader) (*Take, error) {

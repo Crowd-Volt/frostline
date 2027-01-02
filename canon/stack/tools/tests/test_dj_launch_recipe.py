@@ -374,7 +374,7 @@ class Diagnostics(unittest.TestCase):
             self.assertEqual(
                 set(re.findall(r'"([a-z0-9.-]+)"', words.group(1))), want, name
             )
-        pattern = re.search(r"RetiredPattern += regexp\.MustCompile\(`([^`]*)`\)", go)
+        pattern = re.search(r"RetiredPattern += lazyre\.New\(`([^`]*)`\)", go)
         assert pattern, "RetiredPattern"
         self.assertEqual(pattern.group(1), "^" + H.RETIRED_PATTERN.pattern + "$")
 

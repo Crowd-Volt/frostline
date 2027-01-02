@@ -139,6 +139,78 @@ func TestSelectChoosesFlowsAsMaestroDoes(t *testing.T) {
 	}
 }
 
+// The flows a `!` glob names were run with the others, and a glob with `{a,b}` or `**` inside a name chose nothing, without a word.
+func TestGlobsLeaveFlowsOutAndChooseAsMaestroDoes(t *testing.T) {
+	dir := tree(t)
+	for _, c := range []struct{ globs, want string }{
+		{`["**", "!e2e/**"]`, "top.yaml visual/_common/sign-in.yaml visual/home.yaml visual/lab.yaml"},
+		{`["!visual/_common/*", "!**/lab.yaml", "**"]`, "e2e/buy.yaml e2e/deep.yaml top.yaml visual/home.yaml"},
+		{`["e2e/{deep}.yaml", "{visual}/home.yaml"]`, "e2e/deep.yaml visual/home.yaml"},
+		{`["**.yaml", "!top*"]`, "e2e/buy.yaml e2e/deep.yaml visual/_common/sign-in.yaml visual/home.yaml visual/lab.yaml"},
+		{`["e2e/[!b]*"]`, "e2e/deep.yaml"},
+		{`["e2e/[a-c]??.yaml", "top.yam?"]`, "e2e/buy.yaml top.yaml"},
+		{`["*"]`, "top.yaml"},
+	} {
+		put(t, filepath.Join(dir, "config.yaml"), "flows:\n  - "+strings.ReplaceAll(c.globs[1:len(c.globs)-1], ", ", "\n  - ")+"\n")
+		flows, err := suite.Select(&suite.Options{Dir: dir, Config: filepath.Join(dir, "config.yaml")})
+		var got []string
+		for _, f := range flows {
+			got = append(got, f.Rel)
+		}
+		if err != nil || strings.Join(got, " ") != c.want {
+			t.Errorf("%s chose %v %v, want %s", c.globs, got, err, c.want)
+		}
+	}
+	// a list with nothing in it is no choice: the folder's own flows run
+	for _, empty := range []string{"flows: []\n", "flows:\n", "flows:\nexcludeTags: [lab]\n"} {
+		put(t, filepath.Join(dir, "config.yaml"), empty)
+		if flows, err := suite.Select(&suite.Options{Dir: dir, Config: filepath.Join(dir, "config.yaml")}); err != nil || len(flows) != 1 || flows[0].Rel != "top.yaml" {
+			t.Errorf("%q chose %v %v", empty, flows, err)
+		}
+	}
+	for globs, want := range map[string]string{`"!e2e/*"`: "only leave flows out", `"{e2e/*"`: "not a glob", `"e2e/["`: "not a glob", `"!../x"`: "not a glob"} {
+		put(t, filepath.Join(dir, "config.yaml"), "flows:\n  - \"*\"\n  - "+globs+"\n")
+		if want == "only leave flows out" {
+			put(t, filepath.Join(dir, "config.yaml"), "flows:\n  - "+globs+"\n")
+		}
+		if _, err := suite.Select(&suite.Options{Dir: dir, Config: filepath.Join(dir, "config.yaml")}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", globs, err, want)
+		}
+	}
+}
+
+func TestTagsOfTheCallAreAddedToTheConfigs(t *testing.T) {
+	dir := tree(t) // its config excludes the tag optional
+	put(t, filepath.Join(dir, "e2e", "slow.yaml"), "appId: x\ntags: [money, slow]\n---\n- back\n")
+	for words, want := range map[string]string{
+		"--include-tags money":                           "e2e/buy.yaml e2e/slow.yaml",
+		"--include-tags=login,money --exclude-tags slow": "e2e/buy.yaml",
+		"--include-tags lab --include-tags slow":         "e2e/slow.yaml",
+		"--exclude-tags slow,money":                      "e2e/deep.yaml visual/home.yaml",
+		"--include-tags lab":                             "none of the 5 flows",
+		"--include-tags ,":                               "takes one or more tags",
+	} {
+		o, isSuite, problem := suite.Parse(append([]string{dir, "--dry-run"}, strings.Fields(words)...), dir)
+		if problem != nil || !isSuite {
+			if problem == nil || !strings.Contains(problem.Message, want) {
+				t.Errorf("%s: %v %+v", words, isSuite, problem)
+			}
+			continue
+		}
+		flows, err := suite.Select(&o)
+		var got []string
+		for _, f := range flows {
+			got = append(got, f.Rel)
+		}
+		if err != nil {
+			got = []string{err.Error()}
+		}
+		if text := strings.Join(got, " "); text != want && (err == nil || !strings.Contains(text, want)) {
+			t.Errorf("%s chose %s, want %s", words, text, want)
+		}
+	}
+}
+
 // fakeBox answers the calls of a suite: each device runs one call at a time, flows take their scripted time.
 type fakeBox struct {
 	codes   map[string][]int // flow file base -> exit codes of its tries

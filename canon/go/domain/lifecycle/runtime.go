@@ -1,10 +1,11 @@
 package lifecycle
 
 import (
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // Runtime is one iOS runtime the kit describes (stack/runtimes/<key>.json), as `up --runtime` chooses among them.
@@ -29,7 +30,7 @@ type Runtime struct {
 	Tests bool
 }
 
-var runtimeKeyVersion = regexp.MustCompile(`^ios-([0-9]+(?:\.[0-9]+)+(?:-[a-z]+)?)-`)
+var runtimeKeyVersion = lazyre.New(`^ios-([0-9]+(?:\.[0-9]+)+(?:-[a-z]+)?)-`)
 
 // Name is the word that `--runtime` takes for r: its version, 27.2, or for an iOS that Apple made for one phone alone the version with
 // that phone's word, 27.2-duo, as its key has it.

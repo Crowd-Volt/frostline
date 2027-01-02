@@ -261,7 +261,7 @@ class Parse(unittest.TestCase):
         for body, msg in (('- retry:\n    maxRetries: 9\n    commands: [back]\n', 'maxRetries'),
                           ('- runFlow:\n    when: { color: red }\n    commands: [back]\n', 'when'),
                           ('- runFlow: {}\n', 'file or commands'),
-                          ('- travel: {}\n', 'not supported'),
+                          ('- evalScript: x\n', 'not supported'),
                           ('- stopApp: other.app\n', 'one app per session')):
             p = write(self.d, 'x.yaml', 'appId: dev.example.app\n---\n' + body)
             with self.assertRaisesRegex(F.FlowSpecError, msg):

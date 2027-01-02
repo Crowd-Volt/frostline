@@ -4,18 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // ErrUsage reports arguments that are not a forward.
 var ErrUsage = errors.New("lforward: usage")
 
 var (
-	targetRE = regexp.MustCompile(`^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252}):([0-9]{1,5})$`)
-	nameRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
-	dottedRE = regexp.MustCompile(`^[0-9.]+$`)
+	targetRE = lazyre.New(`^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252}):([0-9]{1,5})$`)
+	nameRE   = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+	dottedRE = lazyre.New(`^[0-9.]+$`)
 )
 
 // ParseTarget checks HOST:PORT (one host, one port: no wildcards, no ranges) and lower-cases the host.

@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"regexp"
 	"strconv"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // Direction says which side sent a frame. A decoder accepts only the frame types of its direction.
@@ -61,7 +62,7 @@ var (
 	shapeTiming = &shape{req: map[string]member{"dispatch_ns": m(kInt), "device_ns": m(kInt)}, opt: map[string]member{"stages_ns": m(kObject)}}
 	shapeError  = &shape{req: map[string]member{"code": m(kString), "message": m(kString)},
 		opt: map[string]member{"phase": explicit(kString), "effect": explicit(kString), "data": m(kObject)}}
-	reInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+	reInt = lazyre.New(`^-?(0|[1-9][0-9]*)$`)
 )
 
 // b64Alphabet marks the bytes of standard base64, without the pad.

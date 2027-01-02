@@ -15,6 +15,8 @@ export type Came = { ok: true; word?: string } | { ok: false; why: string }
 export interface Act {
   id: string
   word: string
+  /** in a list, quietly at its end: what a person should know before they press it */
+  note?: string | null
   /** while it runs */
   doing?: string
   /** why it cannot be done now: the control says so when it is pressed, and nothing is tried */
@@ -29,7 +31,7 @@ export interface Act {
   closes?: boolean
 }
 
-export type Open = 'no' | 'acts' | 'more' | 'note'
+export type Open = 'no' | 'acts' | 'more' | 'note' | 'room' | 'why'
 const SAID_MS = 2600
 const HOUSE = [0.22, 1, 0.36, 1] as const
 
@@ -39,6 +41,10 @@ interface Props {
   onOpen: (o: Open) => void
   acts: Act[]
   more: Act[]
+  /** the phones one of which may go, when the machine is full */
+  room: Act[]
+  /** why it did not start, in the core's own words: a click on the line shows them */
+  why: string | null
   hand: boolean
   /** in the hand, with the page on its side: there is less room */
   sideways?: boolean
@@ -74,10 +80,10 @@ export function Line(p: Props) {
     was.current = open
     const el = box.current
     if (!el || (back && !el.contains(document.activeElement) && document.activeElement !== document.body)) return
-    requestAnimationFrame(() => on.current?.querySelector<HTMLElement>(open === 'note' ? 'input' : 'button')?.focus({ preventScroll: true }))
+    requestAnimationFrame(() => on.current?.querySelector<HTMLElement>(open === 'note' ? 'input' : open === 'why' ? 'p' : 'button')?.focus({ preventScroll: true }))
   }, [open])
 
-  const list = p.hand && (open === 'acts' || open === 'more')
+  const list = p.hand && (open === 'acts' || open === 'more' || open === 'room')
   const face = open !== 'no' ? open : p.typing ? 'typing' : p.standing.tone === 'control' ? 'control' : 'says'
   const empty = face === 'says' && !p.standing.name && !p.standing.says && !p.notice
 
@@ -118,7 +124,7 @@ export function Line(p: Props) {
         if (e.key === 'Escape' && open !== 'no') {
           e.stopPropagation()
           e.preventDefault()
-          onOpen(open === 'acts' || open === 'note' ? 'no' : 'acts')
+          onOpen(open === 'more' ? 'acts' : 'no')
         } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           const all = [...(on.current?.querySelectorAll<HTMLElement>('button') || [])]
           const at = all.indexOf(document.activeElement as HTMLElement)
@@ -137,7 +143,7 @@ export function Line(p: Props) {
           animate={{ opacity: 1, x: '-50%', transition: { duration: 0.16, delay: reduce ? 0 : 0.07, ease: 'linear' } }}
           exit={{ opacity: 0, x: '-50%', pointerEvents: 'none', transition: { duration: 0.08, ease: 'linear' } }}
         >
-          <div ref={(el) => { if (el && el.parentElement?.dataset.at === face) on.current = el }} className={cx('flex', list ? cx('flex-col p-2', p.sideways ? 'w-[230px]' : 'w-[min(calc(100vw-24px),380px)]') : 'h-11 items-center justify-center')}>
+          <div ref={(el) => { if (el && el.parentElement?.dataset.at === face) on.current = el }} className={cx('flex', face === 'why' ? '' : list ? cx('flex-col p-2', p.sideways ? 'w-[230px]' : 'w-[min(calc(100vw-24px),380px)]') : 'h-11 items-center justify-center')}>
           {face === 'says' ? (
             <Says {...p} />
           ) : face === 'control' ? (
@@ -149,6 +155,10 @@ export function Line(p: Props) {
             </div>
           ) : face === 'note' ? (
             <Note {...p} />
+          ) : face === 'why' ? (
+            <p tabIndex={-1} className="w-[min(calc(100vw-24px),380px)] outline-none px-5 py-3 text-ui text-balance text-fg-2 select-text first-letter:uppercase">{p.why}</p>
+          ) : face === 'room' ? (
+            <Acts key={face} all={p.room} list={list} close={() => onOpen('no')} lead={<span className={cx('shrink-0 text-fg-2', list ? 'px-4 pt-2 pb-1 text-ui' : 'pr-1 pl-4 text-say')}>{list ? 'Stop one to make room' : 'Stop one'}</span>} tail={null} />
           ) : (
             <Acts key={face} all={face === 'acts' ? p.acts : p.more} list={list} close={() => onOpen('no')} lead={face === 'more' ? <Word label="Back" list={list} onClick={() => onOpen('acts')}>{list ? 'Back' : <ArrowLeft />}</Word> : null}
               tail={face === 'acts' && p.more.length ? <Word label="More" list={list} onClick={() => onOpen('more')}>{list ? 'More' : <More />}</Word> : null} />
@@ -161,9 +171,9 @@ export function Line(p: Props) {
 }
 
 /** the words of a phone's state, in two inks: its app, and what is true of it */
-function Says({ standing: s, notice, onOpen, onDoes, acts }: Props) {
+function Says({ standing: s, notice, onOpen, onDoes, acts, why }: Props) {
   const says = notice ?? s.says
-  const act = !notice && s.does ? ({ start: 'Start again', devices: 'Show devices', back: 'Give back', show: 'Show' } as const)[s.does] : null
+  const act = !notice && s.does ? ({ start: 'Start again', again: 'Try again', room: 'Make room', devices: 'Show devices', back: 'Give back', show: 'Show' } as const)[s.does] : null
   const words = (
     <>
       {s.tone === 'needs' && !notice ? <i aria-hidden className="mr-2 size-2 shrink-0 rounded-full bg-orange" /> : null}
@@ -178,12 +188,12 @@ function Says({ standing: s, notice, onOpen, onDoes, acts }: Props) {
   )
   return (
     <div className="flex items-center" role="status" aria-live="polite">
-      {acts.length ? (
+      {acts.length || why ? (
         <button
           className={cx('press flex h-11 max-w-[min(calc(100vw-32px),560px)] min-w-0 items-center rounded-full pl-5 text-say outline-none', act ? 'pr-3' : 'pr-4')}
           aria-haspopup="true"
           aria-expanded="false"
-          onClick={() => onOpen('acts')}
+          onClick={() => onOpen(acts.length ? 'acts' : 'why')}
         >
           {words}
         </button>
@@ -312,7 +322,8 @@ function Acts({ all, list, close, lead, tail }: { all: Act[]; list: boolean; clo
         const mine = now?.id === a.id ? now : null
         return (
           <Word key={a.id} list={list} on={a.on} danger={a.danger} said={!!mine} aside={!!now && !mine} onClick={() => press(a)}>
-            <Turning k={mine?.word ?? (sure === a.id ? a.sure! : a.word)}>{mine?.word ?? (sure === a.id ? a.sure : a.word)}</Turning>
+            <Turning className={list ? '' : 'max-w-[190px]'} k={mine?.word ?? (sure === a.id ? a.sure! : a.word)}>{mine?.word ?? (sure === a.id ? a.sure : a.word)}</Turning>
+            {list && a.note && !mine && sure !== a.id ? <span className="ml-auto shrink-0 pl-3 text-ui text-fg-2">{a.note}</span> : null}
           </Word>
         )
       })}

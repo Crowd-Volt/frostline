@@ -16,13 +16,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/session"
 )
 
@@ -42,10 +42,10 @@ const (
 var mcpAuthScopes = []string{"drive", "install", "admin"} //nolint:gochecknoglobals // a constant list
 
 var (
-	mcpDevice = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)   //nolint:gochecknoglobals // a compiled constant
-	mcpGrace  = regexp.MustCompile(`^[0-9]{1,5}$`)                      //nolint:gochecknoglobals // a compiled constant
-	mcpName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`) //nolint:gochecknoglobals // a token's name, as the store allows
-	mcpHash   = regexp.MustCompile(`^[a-f0-9]{64}$`)                    //nolint:gochecknoglobals // a credential's id
+	mcpDevice = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)   //nolint:gochecknoglobals // a compiled constant
+	mcpGrace  = lazyre.New(`^[0-9]{1,5}$`)                      //nolint:gochecknoglobals // a compiled constant
+	mcpName   = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`) //nolint:gochecknoglobals // a token's name, as the store allows
+	mcpHash   = lazyre.New(`^[a-f0-9]{64}$`)                    //nolint:gochecknoglobals // a credential's id
 )
 
 // MCPWords are the options of one session: what serve may choose, and nothing else.

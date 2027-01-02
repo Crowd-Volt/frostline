@@ -30,8 +30,8 @@ func TestHelpPagesKeepTheStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, verb := range catalog.Verbs {
-		if verb.Grammar != nil && !strings.HasPrefix(name, "_") && !strings.HasSuffix(name, "--headless") && !strings.HasPrefix(name, "mcp") {
-			pages[name] = argparse.Help(verb.Grammar, 80, false, false)
+		if verb.Grammar() != nil && !strings.HasPrefix(name, "_") && !strings.HasSuffix(name, "--headless") && !strings.HasPrefix(name, "mcp") {
+			pages[name] = argparse.Help(verb.Grammar(), 80, false, false)
 		}
 	}
 	boilerplate := regexp.MustCompile(`(?m)^(usage|options|positional arguments):|show this help message`)
@@ -57,11 +57,12 @@ func TestHelpPagesKeepTheStyle(t *testing.T) {
 		}
 	}
 	for name, verb := range catalog.Verbs { // the narrowest terminal: text goes under its label, nothing runs off
-		if _, ok := pages[name]; !ok {
+		g := verb.Grammar()
+		if _, ok := pages[name]; !ok || g == nil {
 			continue
 		}
 		section := ""
-		for _, line := range strings.Split(argparse.Help(verb.Grammar, 40, false, false), "\n") {
+		for _, line := range strings.Split(argparse.Help(g, 40, false, false), "\n") {
 			if line != "" && line[0] != ' ' {
 				section = line
 				continue
@@ -207,11 +208,11 @@ func TestEveryVerbPageIsComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, verb := range catalog.Verbs {
-		if verb.Grammar == nil || strings.HasPrefix(name, "_") || strings.HasPrefix(name, "mcp") { // mcp: frontdocs.MCPPage
+		if verb.Grammar() == nil || strings.HasPrefix(name, "_") || strings.HasPrefix(name, "mcp") { // mcp: frontdocs.MCPPage
 			continue
 		}
-		page := argparse.Help(verb.Grammar, 200, false, false)
-		for _, a := range verb.Grammar.Arguments {
+		page := argparse.Help(verb.Grammar(), 200, false, false)
+		for _, a := range verb.Grammar().Arguments {
 			if a.Action == "help" || isSubparsers(a.Action) || (a.Help != nil && *a.Help == "==SUPPRESS==") {
 				continue
 			}

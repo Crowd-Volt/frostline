@@ -3,10 +3,10 @@ package remote
 import (
 	"bytes"
 	"io"
-	"regexp"
 	"slices"
 	"sync"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 )
 
@@ -31,7 +31,7 @@ func NewStepWriter(w io.Writer, context string) *StepWriter {
 }
 
 // colours are what a terminal's line may begin with.
-var colours = regexp.MustCompile(`\x1b\[[0-9;]*m`) //nolint:gochecknoglobals // compiled once
+var colours = lazyre.New(`\x1b\[[0-9;]*m`) //nolint:gochecknoglobals // compiled once
 
 // lineWords begin a line that shows a step to a person.
 var lineWords = [][]byte{[]byte("Next"), []byte("Or"), []byte("Command")} //nolint:gochecknoglobals // a fixed table

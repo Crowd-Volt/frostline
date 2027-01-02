@@ -25,6 +25,7 @@ import tracemalloc
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,7 +185,7 @@ elif rest == ["scene", "--form", "2"] and __import__("os").path.exists(d + "/sce
 elif rest[:1] == ["scene"]:
     print(json.dumps({"ok": False, "error": "usage", "message": "unrecognized arguments: --form 2", "cmd": "scene"})); sys.exit(2)
 elif rest[:1] == ["up"] and dev == "broken":
-    print(json.dumps({"ok": False, "message": "up failed: full"})); sys.exit(2)
+    print(json.dumps({"ok": False, "error": "full", "message": "up failed: full"})); sys.exit(2)
 '''
 
 
@@ -286,6 +287,47 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((code, headers['Retry-After'], json.loads(body)['error']), (503, '1', 'busy'))
         (self.tmp / 'no-list').unlink()
         self.assertTrue(json.loads(self.call('GET', '/v1/devices')[2])['devices'])
+
+    def lists_slowly(self):
+        """the hub's calls of `device list` from here on, each waiting for the gate"""
+        gate, lists, run = threading.Event(), [], self.hub.run
+
+        def slow(argv, **how):
+            if argv == ['device', 'list']:
+                lists.append(1)
+                gate.wait(10)
+            return run(argv, **how)
+        patch = mock.patch.object(self.hub, 'run', slow)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.hub.listing = (0.0, [])
+        return gate, lists
+
+    def test_pages_that_open_together_ask_the_core_once(self):
+        for core_answers in (True, False):
+            with self.subTest(core_answers=core_answers):
+                if not core_answers:
+                    (self.tmp / 'no-list').write_text('1')
+                gate, lists = self.lists_slowly()
+                with ThreadPoolExecutor(8) as pages:
+                    asked = [pages.submit(self.call, 'GET', '/v1/devices') for _ in range(8)]
+                    self.wait_for(lambda: lists, 'the first ask')
+                    time.sleep(0.3)                     # the other pages' asks are in by now
+                    gate.set()
+                    self.assertEqual({a.result()[0] for a in asked}, {200 if core_answers else 503})
+                self.assertEqual(len(lists), 1)
+
+    def test_a_list_from_before_a_device_went_is_nobodys_after_it(self):
+        gate, lists = self.lists_slowly()
+        with ThreadPoolExecutor(2) as pages:
+            before = pages.submit(self.call, 'GET', '/v1/devices')
+            self.wait_for(lambda: lists, 'the ask before')
+            with self.hub.cond:
+                self.hub.forget_list()                  # a stop has ended
+            after = pages.submit(self.call, 'GET', '/v1/devices')
+            self.wait_for(lambda: len(lists) == 2, 'an ask of its own')
+            gate.set()
+            self.assertEqual((before.result()[0], after.result()[0]), (200, 200))
 
     def test_canvaskit_is_its_two_files_from_the_given_folder_each_under_its_pin(self):
         code, headers, body = self.call('GET', kit_url('canvaskit.wasm', b'\0asm'), token=None)
@@ -2515,6 +2557,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(states[('start', 'demo-1')][0], 'done')
         self.assertEqual(states[('stop', 'demo-1')][0], 'done')
         self.assertEqual(states[('start', 'broken')], ('failed', 'up failed: full'))
+        self.assertEqual({j['device']: j['error'] for j in jobs() if j['error']}, {'broken': 'full'})   # the page says what to do by it
         cli = [json.loads(x) for x in self.calls.read_text().splitlines()]
         self.assertIn(['--device', 'demo-1', 'up', 'Toy'], cli)
         self.assertIn(['--device', 'demo-1', 'down'], cli)

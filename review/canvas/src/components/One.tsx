@@ -53,7 +53,10 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
   const row = useRef<DeviceRow | null>(null)
   if (d) row.current = d
   const knew = host.knew(name)
-  const was = row.current ? { app: appName(row.current), up: upName(row.current), agent: isAgent(row.current) } : knew ? { app: knew.app, up: knew.up, agent: false } : null
+  const mine = host.starting.find((s) => s.name === name)
+  const failed = d || mine ? undefined : host.failed.get(name)
+  const asked = mine ?? failed
+  const was = asked ? { app: asked.app, up: asked.up, agent: false } : row.current ? { app: appName(row.current), up: upName(row.current), agent: isAgent(row.current) } : knew ? { app: knew.app, up: knew.up, agent: false } : null
 
   // time passes for the words that say how long
   const [now, setNow] = useState(() => performance.now())
@@ -70,7 +73,6 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
   const wasUp = useRef(up)
   if (up && !wasUp.current && !shows) began.current = performance.now()
   wasUp.current = up
-  const mine = host.starting.find((s) => s.name === name)
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimer = useRef(0)
   const say = useCallback((s: string) => {
@@ -86,7 +88,7 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
     link: name, device: d, was, answered: host.status === 'ok', activity: act, holds, grant, others: others.length, screen: host.screen(name),
     lost: host.lostAt === null ? null : now - host.lostAt,
     waiting: shows || d?.test ? null : Math.max(0, now - began.current),
-    starting: mine ? Date.now() - mine.since : null,
+    starting: mine ? Date.now() - mine.since : null, stops: mine?.stops, failed,
     behind: late.current,
     stopping: host.stopping.has(name),
     asks: asks ? { app: appName(asks), why: asks.needs!.why } : null,
@@ -190,7 +192,7 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
   }
 
   const cannot = s.away || (replay ? 'This is a recording' : null)
-  const acts: Act[] = !name || (ended && !was) ? [] : [
+  const acts: Act[] = !name || failed || (ended && !was) ? [] : [
     { id: 'rotate', word: 'Rotate', doing: 'Turning', cannot, run: rotate },
     { id: 'shot', word: 'Screenshot', doing: 'Taking it', cannot: s.away || (host.screen(name) !== 'shown' ? 'Nothing is shown' : null), run: shoot },
     { id: 'type', word: 'Type', cannot, run: type, closes: true },
@@ -212,12 +214,21 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
     else if (what === 'back') {
       onGiveBack(name, draft)
       setOpen('no')
-    } else if (what === 'start' && was) {
-      const r = await host.startDevice({ up: was.up, name: was.app }, name)
-      if (!r.ok) say(r.why)
-    }
+    } else if (what === 'room') setOpen('room')
+    else if (was) host.startDevice({ up: was.up, name: was.app }, name)
   }
-  useEffect(() => host.onStart((e) => e.name === name && !e.ok && say(e.why)), [host, name, say])
+  // a full machine: which phone goes is for the person to say. Nothing here knows whose work is on them, so none is proposed
+  const few = hand ? 5 : 4
+  const canGo: Act[] = !failed?.full || !was ? [] : [...others].sort((a, b) => +isAgent(a) - +isAgent(b)).slice(0, others.length > few ? few - 1 : few).map((o) => ({
+    id: o.name,
+    word: others.some((x) => x !== o && appName(x) === appName(o)) ? `${appName(o)} ${o.name}` : appName(o),
+    note: isAgent(o) ? 'An agent uses it' : o.test ? 'Runs a test' : o.driven === 'other' ? 'In use' : null,
+    sure: isAgent(o) ? 'Stop it? The agent loses it' : o.test ? 'Stop it? Its test is lost' : `Stop ${appName(o)}?`,
+    cannot: o.driven === 'other' ? 'Someone else is using it' : null,
+    run: () => void host.startDevice({ up: was.up, name: was.app }, name, o),
+    closes: true,
+  }))
+  if (canGo.length && others.length > few) canGo.push({ id: 'devices', word: 'All devices', run: () => onOpen(null), closes: true })
 
   // ---- where it all stands
   const keyboard = useKeyboard()
@@ -235,7 +246,7 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
   })
   const line = (
     <Line
-      standing={s} open={open} onOpen={setOpen} acts={acts} more={more} hand={hand} sideways={at.sideways} onDoes={does} notice={notice}
+      standing={s} open={open} onOpen={setOpen} acts={acts} more={more} room={canGo} why={failed?.why ?? null} hand={hand} sideways={at.sideways} onDoes={does} notice={notice}
       onNote={(note) => {
         onGiveBack(name, note)
         setOpen('no')

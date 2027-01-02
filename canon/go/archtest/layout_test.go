@@ -141,7 +141,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
 	"cmd/frostline/update.go":                   9593, // +182: a self-update, and a box's own update, need a direct shell (T-14); +70: a next step is a nextstep.Step here
-	"cmd/schemagen/main.go":                     3492,
+	"cmd/schemagen/main.go":                     3232,
 	"cmd/schemagen/types.go":                    4427,
 	"cmd/treecensus/main.go":                    4720,
 }
@@ -175,7 +175,6 @@ var cmdLongLines = map[string]int{
 	"cmd/frostline/remote.go":                  2,
 	"cmd/frostline/tty.go":                     2,
 	"cmd/frostline/update.go":                  3,
-	"cmd/schemagen/main.go":                    1,
 }
 
 func TestCommandLinesStayWithinTheColumnLimit(t *testing.T) {

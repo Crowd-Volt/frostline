@@ -113,10 +113,10 @@ func TestCanonicalArgvRoundTripsEveryArgument(t *testing.T) {
 	cat := catalog(t)
 	n := 0
 	for name, v := range cat.Verbs {
-		if v.Grammar == nil || strings.Contains(name, " ") {
+		if v.Grammar() == nil || strings.Contains(name, " ") {
 			continue
 		}
-		for _, a := range v.Grammar.Arguments {
+		for _, a := range v.Grammar().Arguments {
 			if a.Action == "help" || a.Action == "subparsers" || len(a.Flags) == 0 {
 				continue
 			}

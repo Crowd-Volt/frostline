@@ -7,7 +7,7 @@ import type { Screen } from './screen'
 import { screenWords } from './screen'
 import { sayEntry } from './words'
 
-export type Does = 'start' | 'devices' | 'back' | 'show'
+export type Does = 'start' | 'again' | 'room' | 'devices' | 'back' | 'show'
 export interface Standing {
   /** the phone's app: the line's first word */
   name: string
@@ -37,6 +37,10 @@ export interface Facts {
   waiting: number | null
   /** ms since this page asked for its start, or null */
   starting: number | null
+  /** the app of the phone that is stopped first, to make room for it */
+  stops?: string
+  /** its start came to nothing. full: the machine has no room for one more */
+  failed?: { full: boolean } | null
   /** s the picture is behind the phone, 0 while nobody would notice */
   behind: number
   stopping: boolean
@@ -73,7 +77,8 @@ export function standing(f: Facts): Standing {
   if (!f.answered) return quiet((f.waiting ?? 0) >= PATIENT ? 'Connecting' : null, { since: seconds(f.waiting), away: 'Still connecting' })
 
   if (f.stopping) return quiet('Stopping', { away: 'Stopping' })
-  if (f.starting !== null && (!d || d.state !== 'ready')) return quiet(startWords(d), { since: seconds(f.starting), away: 'Still starting' })
+  if (f.starting !== null && (!d || d.state !== 'ready')) return quiet(f.stops ? `Stopping ${f.stops}` : startWords(d), { since: seconds(f.starting), away: 'Still starting' })
+  if (!d && f.failed) return quiet(f.failed.full ? 'Your machine is full' : 'Couldn’t start', { does: f.failed.full && f.others ? 'room' : 'again', away: 'Not running' })
   if (!d)
     return f.was
       ? quiet('Ended', { does: f.grant || f.was.agent ? (f.others ? 'devices' : undefined) : 'start', away: 'It has ended' })

@@ -18,13 +18,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"frostline/api/https"
+	"frostline/domain/lazyre"
 	"frostline/internal/strictjson"
 	"frostline/render"
 )
@@ -42,7 +42,7 @@ const (
 	currentFn = "current"
 )
 
-var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+var nameRE = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 // ValidName reports a context or device name: letters, digits and . _ -, at most 64.
 func ValidName(s string) bool { return nameRE.MatchString(s) }

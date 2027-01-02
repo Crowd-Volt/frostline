@@ -1,7 +1,6 @@
 package runverbs
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +8,7 @@ import (
 
 	"frostline/codemode"
 	"frostline/codemode/runjson"
+	"frostline/domain/lazyre"
 )
 
 // projectMax is the most a projected reply may be (as json.dumps writes it); a larger one keeps its verdict only.
@@ -50,15 +50,15 @@ free why_busy holders last mine started_by started ends_by waits_for
 const pySpace = `\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}`
 
 var (
-	privateKey = regexp.MustCompile(`(?i)(^|[_-])(secret|password|token|authorization|credential|env|cookie|argv|path)([_-]|$)`) //nolint:gochecknoglobals // a compiled constant
+	privateKey = lazyre.New(`(?i)(^|[_-])(secret|password|token|authorization|credential|env|cookie|argv|path)([_-]|$)`) //nolint:gochecknoglobals // a compiled constant
 	// urlAt and sensitiveAt match at the start of the text; the word boundary before them is checked by pySub.
-	urlAt       = regexp.MustCompile(`^(?i)[a-z][a-z0-9+.-]{1,20}://[^` + pySpace + `<>]+`)                                                              //nolint:gochecknoglobals // a compiled constant
-	sensitiveAt = regexp.MustCompile(`^(?i)(?:token|secret|password|authorization|cookie)[` + pySpace + `]*[:=][` + pySpace + `]*[^` + pySpace + `,;]+`) //nolint:gochecknoglobals // a compiled constant
+	urlAt       = lazyre.New(`^(?i)[a-z][a-z0-9+.-]{1,20}://[^` + pySpace + `<>]+`)                                                              //nolint:gochecknoglobals // a compiled constant
+	sensitiveAt = lazyre.New(`^(?i)(?:token|secret|password|authorization|cookie)[` + pySpace + `]*[:=][` + pySpace + `]*[^` + pySpace + `,;]+`) //nolint:gochecknoglobals // a compiled constant
 )
 
 // pySub is re.sub(r'\b' + pattern, repl, text) with Python's Unicode word boundary (Go's \b is ASCII only): a match may start
 // only where the character before is no word character (every pattern here starts with a letter).
-func pySub(at *regexp.Regexp, text, repl string) string {
+func pySub(at *lazyre.Regexp, text, repl string) string {
 	var out strings.Builder
 	prev := rune(-1)
 	for i := 0; i < len(text); {

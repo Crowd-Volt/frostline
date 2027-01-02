@@ -1,43 +1,44 @@
 package review
 
 import (
-	"regexp"
 	"slices"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // Parts of the system that lie over an app: the status bar and the keyboard. Their doing is not the app's.
 //
 //nolint:gochecknoglobals // constant patterns and lists
 var (
-	system       = regexp.MustCompile(`^(_UI|STUI)StatusBar|KBKey$|^UIKeyboardLayoutStar|RemoteKeyboardPlaceholder|^UIKeyboardDock`)
-	statusBar    = regexp.MustCompile(`^(_UI|STUI)StatusBar`)
-	keyboard     = regexp.MustCompile(`^UIKeyboardLayoutStar`)
-	buttonState  = regexp.MustCompile(`button`)
-	buttonClass  = regexp.MustCompile(`Button`)
-	namedButton  = regexp.MustCompile(`(?i)button$`)
-	tabName      = regexp.MustCompile(`^(.+), tab, \d+ of \d+$`)
-	pictureFile  = regexp.MustCompile(`(?i)\.(?:png|jpe?g|webp|gif|svg|pdf|heic)$|@\dx$`)
-	extension    = regexp.MustCompile(`(?:@\dx)?\.\w+$`)
-	scaleSuffix  = regexp.MustCompile(`@\dx$`)
-	pictureWord  = regexp.MustCompile(space + `*\b(?:image|picture|img|photo|icon)$`)
-	iconWord     = regexp.MustCompile(`(?i)icons?\b`)
-	theWord      = regexp.MustCompile(`^The `)
-	articles     = regexp.MustCompile(`^(?:The|A|Something)\b`)
-	namedPart    = regexp.MustCompile(`^(.+) (button|tab)$`)
-	headingID    = regexp.MustCompile(`(?i)heading|title`)
-	headerState  = regexp.MustCompile(`header`)
-	noLetters    = regexp.MustCompile(`[^\p{L}]`)
-	noTitleState = regexp.MustCompile(`button|axhidden`)
+	system       = lazyre.New(`^(_UI|STUI)StatusBar|KBKey$|^UIKeyboardLayoutStar|RemoteKeyboardPlaceholder|^UIKeyboardDock`)
+	statusBar    = lazyre.New(`^(_UI|STUI)StatusBar`)
+	keyboard     = lazyre.New(`^UIKeyboardLayoutStar`)
+	buttonState  = lazyre.New(`button`)
+	buttonClass  = lazyre.New(`Button`)
+	namedButton  = lazyre.New(`(?i)button$`)
+	tabName      = lazyre.New(`^(.+), tab, \d+ of \d+$`)
+	pictureFile  = lazyre.New(`(?i)\.(?:png|jpe?g|webp|gif|svg|pdf|heic)$|@\dx$`)
+	extension    = lazyre.New(`(?:@\dx)?\.\w+$`)
+	scaleSuffix  = lazyre.New(`@\dx$`)
+	pictureWord  = lazyre.New(space + `*\b(?:image|picture|img|photo|icon)$`)
+	iconWord     = lazyre.New(`(?i)icons?\b`)
+	theWord      = lazyre.New(`^The `)
+	articles     = lazyre.New(`^(?:The|A|Something)\b`)
+	namedPart    = lazyre.New(`^(.+) (button|tab)$`)
+	headingID    = lazyre.New(`(?i)heading|title`)
+	headerState  = lazyre.New(`header`)
+	noLetters    = lazyre.New(`[^\p{L}]`)
+	noTitleState = lazyre.New(`button|axhidden`)
 	kindsOf      = []struct {
-		class *regexp.Regexp
+		class *lazyre.Regexp
 		name  string
 	}{
-		{regexp.MustCompile(`(?i)Text(?:Field|View|Input)`), "Field"},
-		{regexp.MustCompile(`(?i)Switch`), "Switch"},
-		{regexp.MustCompile(`(?i)Image`), "Image"},
-		{regexp.MustCompile(`(?i)Button`), "Button"},
-		{regexp.MustCompile(`(?i)Paragraph|Label|Text`), "Text"},
+		{lazyre.New(`(?i)Text(?:Field|View|Input)`), "Field"},
+		{lazyre.New(`(?i)Switch`), "Switch"},
+		{lazyre.New(`(?i)Image`), "Image"},
+		{lazyre.New(`(?i)Button`), "Button"},
+		{lazyre.New(`(?i)Paragraph|Label|Text`), "Text"},
 	}
 )
 

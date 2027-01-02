@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/private"
 )
 
@@ -304,15 +304,15 @@ func (Chunk) sealed()    {}
 func (Exit) sealed()     {}
 
 var (
-	reID        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	reDevice    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	reSession   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,13}$`) // session.Valid: a-ID is a device name
-	reEnv       = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
-	reFlowEnv   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	reName      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	reKind      = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
-	reOutDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	rePhase     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reID        = lazyre.New(`^[A-Za-z0-9_-]{1,64}$`)
+	reDevice    = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	reSession   = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,13}$`) // session.Valid: a-ID is a device name
+	reEnv       = lazyre.New(`^[A-Z_][A-Z0-9_]{0,63}$`)
+	reFlowEnv   = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reName      = lazyre.New(`^[a-z][a-z0-9_-]{0,31}$`)
+	reKind      = lazyre.New(`^[a-z][a-z0-9_.-]{0,31}$`)
+	reOutDigest = lazyre.New(`^[0-9a-f]{64}$`)
+	rePhase     = lazyre.New(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
 func isObject(raw json.RawMessage) bool {

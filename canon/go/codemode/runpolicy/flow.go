@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"frostline/codemode/runpolicy/internal/yaml"
+	"frostline/domain/lazyre"
 )
 
 // PipedFlowRefusal is why a flow may not run in a piped session (frostline_run_policy.piped_flow_refusal): refused false when it
@@ -37,6 +37,10 @@ func PipedFlowRefusal(text string) (why string, refused bool) {
 				continue
 			}
 			seen[n] = true
+			if _, found := n.get(pyStr("addMedia")); found {
+				return "addMedia cannot open a file through a remote `frostline mcp`: only this check's text is on the box. " +
+					"Run the flow with `frostline test flow` beside its files", true
+			}
 			for _, command := range []string{"runFlow", "retry"} {
 				argument, found := n.get(pyStr(command))
 				if !found {
@@ -274,7 +278,7 @@ func (c *composer) composeChildren(n *node, depth int) error {
 //nolint:gochecknoglobals // a constant table of compiled patterns
 var implicitResolvers = func() map[string][]resolver {
 	add := func(table map[string][]resolver, tag, pattern, first string) {
-		r := resolver{tag: tagPrefix + tag, pattern: regexp.MustCompile(`^(?:` + pattern + `)\n?$`)}
+		r := resolver{tag: tagPrefix + tag, pattern: lazyre.New(`^(?:` + pattern + `)\n?$`)}
 		for _, ch := range first {
 			table[string(ch)] = append(table[string(ch)], r)
 		}
@@ -296,7 +300,7 @@ var implicitResolvers = func() map[string][]resolver {
 }()
 
 type resolver struct {
-	pattern *regexp.Regexp
+	pattern *lazyre.Regexp
 	tag     string
 }
 
@@ -667,7 +671,7 @@ func pyInt(text string, base int) (*big.Int, bool) {
 }
 
 // pyFloatText is the text Python's float() takes, once stripped.
-var pyFloatText = regexp.MustCompile(`^[-+]?(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?|inf|infinity|nan)$`) //nolint:gochecknoglobals // a compiled constant
+var pyFloatText = lazyre.New(`^[-+]?(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?|inf|infinity|nan)$`) //nolint:gochecknoglobals // a compiled constant
 
 // yamlFloat is construct_yaml_float: the value, whether it is the one shared NaN (`.nan`), and whether it takes the text.
 func yamlFloat(value string) (f float64, shared, ok bool) {
@@ -746,7 +750,7 @@ func base64Decodes(value string) bool {
 }
 
 // timestampText is SafeConstructor.timestamp_regexp.
-var timestampText = regexp.MustCompile(`^([0-9][0-9][0-9][0-9])-([0-9][0-9]?)-([0-9][0-9]?)` + //nolint:gochecknoglobals // a compiled constant
+var timestampText = lazyre.New(`^([0-9][0-9][0-9][0-9])-([0-9][0-9]?)-([0-9][0-9]?)` + //nolint:gochecknoglobals // a compiled constant
 	`(?:(?:[Tt]|[ \t]+)([0-9][0-9]?):([0-9][0-9]):([0-9][0-9])(?:\.([0-9]*))?` +
 	`(?:[ \t]*(Z|([-+])([0-9][0-9]?)(?::([0-9][0-9]))?))?)?\n?$`)
 
