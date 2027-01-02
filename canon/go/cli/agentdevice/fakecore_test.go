@@ -41,6 +41,7 @@ type fakeCore struct {
 	mu      sync.Mutex
 	shown   int
 	reruns  int  // relaunch calls
+	starts  int  // the number in the running session's name
 	standby bool // app is an unclaimed warm-pool standby: status marks it, and the next up claims it
 }
 
@@ -152,7 +153,7 @@ func (f *fakeCore) Call(_ context.Context, verb string, args json.RawMessage, st
 			return reply(status.NoSession(nil, 0)), nil
 		}
 		app, _ := json.Marshal(status.App{Display: quoted("Hello"), BundleID: quoted(f.app)})
-		res := status.Result{OK: true, State: "ready", Device: "d1", App: app,
+		res := status.Result{OK: true, State: "ready", Device: "d1", App: app, Session: quoted("run-" + strconv.Itoa(f.starts)),
 			DeviceType: &status.DeviceType{Name: "iPhone 15", Points: status.Points{393, 852}},
 			Screen:     &status.Screen{Points: status.Points{393, 852}}}
 		if f.standby { // as the core marks an unclaimed standby (lifecycleverbs.statusReply)
@@ -189,7 +190,16 @@ func (f *fakeCore) Call(_ context.Context, verb string, args json.RawMessage, st
 		return reply(map[string]any{"ok": true}), nil
 	case "type":
 		return typedReply(a, stdin), nil
-	case "swipe", "key":
+	case "device open-url":
+		if url, _ := a["url"].(string); strings.HasPrefix(url, "https:") { // no app claims it: the core puts Safari in the app's place
+			f.app = safariBundle
+			f.starts++
+		}
+		return reply(map[string]any{"ok": true}), nil
+	case "down":
+		f.app = ""
+		return reply(map[string]any{"ok": true}), nil
+	case "swipe", "key", "device home", "device foreground":
 		return reply(map[string]any{"ok": true}), nil
 	case "look":
 		if a["image"] == true {

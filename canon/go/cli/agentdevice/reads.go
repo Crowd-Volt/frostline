@@ -13,12 +13,13 @@ import (
 
 // screen is one read of the device's screen.
 type screen struct {
-	alert *observe.SystemAlert
-	nodes []node
-	tree  []treeNode // every node with its class and state, which the rows leave out
-	size  [2]float64
-	gen   uint64
-	whole bool // every row of the screen is in nodes; without it nothing is said to be gone
+	alert    *observe.SystemAlert
+	nodes    []node
+	tree     []treeNode // every node with its class and state, which the rows leave out
+	size     [2]float64
+	gen      uint64
+	keyboard bool // the software keyboard is up
+	whole    bool // every row of the screen is in nodes; without it nothing is said to be gone
 }
 
 // rows reads what the screen shows, with refs. It leaves the session's frame alone: a bare ref goes on naming the node of
@@ -33,11 +34,15 @@ func (a *Adapter) rows(ctx context.Context) (screen, error) {
 		return screen{}, errUnread
 	}
 	nodes, gen := mapRows(reply.Rows, false)
+	keyboard := false
+	for i := range reply.Rows {
+		keyboard = keyboard || reply.Rows[i].Keyboard
+	}
 	frameNodes(nodes, reply.Labels)
 	if gen == 0 {
 		gen = reply.Gen
 	}
-	return screen{nodes: nodes, gen: gen, alert: reply.Alert, size: [2]float64{reply.Width, reply.Height},
+	return screen{nodes: nodes, gen: gen, keyboard: keyboard, alert: reply.Alert, size: [2]float64{reply.Width, reply.Height},
 		whole: reply.Total <= len(reply.Rows) && !reply.Truncated && reply.Skipped == 0}, nil
 }
 
