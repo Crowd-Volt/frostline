@@ -9076,7 +9076,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": "LAT,LON for set; \"LAT,LON LAT,LON ...\" (one argument, 2 to 100 points) for route",
+     "help": "LAT,LON for set; \"LAT,LON LAT,LON ...\" (one argument, 2 to 100 points) or a file trip.gpx for route",
      "metavar": "POINTS",
      "const": null,
      "reach": "none"
@@ -9113,7 +9113,7 @@
    "cli": {
     "prog": "frostline device location",
     "description": null,
-    "epilog": "examples:\n  frostline device location set 37.3346,-122.0090\n  frostline device location set -- -33.8688,151.2093   (a southern latitude: -- first)\n  frostline device location route \"37.3346,-122.0090 37.3317,-122.0302\" --speed 15\n  frostline device location clear",
+    "epilog": "examples:\n  frostline device location set 37.3346,-122.0090\n  frostline device location set -- -33.8688,151.2093   (a southern latitude: -- first)\n  frostline device location route \"37.3346,-122.0090 37.3317,-122.0302\" --speed 15\n  frostline device location route trip.gpx   (a recorded track, at its own average speed)\n  frostline device location clear",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

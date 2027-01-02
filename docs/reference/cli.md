@@ -595,12 +595,15 @@ Examples
   # a southern latitude: -- first
   frostline device location set -- -33.8688,151.2093
   frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15
+  # a recorded track, at its own average speed
+  frostline device location route trip.gpx
   frostline device location clear
 
 Arguments
   CHANGE       set (one point), route (points in order, at --speed) or clear (no simulated
                location) One of: set, route, clear.
-  POINTS       LAT,LON for set; "LAT,LON LAT,LON ..." (one argument, 2 to 100 points) for route
+  POINTS       LAT,LON for set; "LAT,LON LAT,LON ..." (one argument, 2 to 100 points) or a file
+               trip.gpx for route
 
 Flags
   --speed M/S  metres a second along a route (default 20)

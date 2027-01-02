@@ -271,6 +271,7 @@ Everything is drawn on the CPU, so frame rates are not those of an iPhone. `fram
 | fold an [iPhone Duo](compatibility.md#iphone-duo) | `frostline device posture closed`, `half` or `open` |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |
+| drive a recorded track | `frostline device location route trip.gpx` (at its own average speed; `--speed` for another) |
 | grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` (`location` and `location-always` too) |
 | answer an app that asks for Face ID | `frostline device face-id enroll` once, then `frostline device face-id match` or `no-match` when iOS's sheet is up |
 | deliver a push notification | `frostline device push com.example.myapp payload.json` |
