@@ -48,7 +48,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  (EDGE_CHECK_BURST, EDGE_CHECK_RATE), so the pages' proofs never starve the edge, and one that
                                  does not is refused (403) within the pages' budget
   GET    /v1/devices             the host's devices (`frostline device list`), less the core's internal ones; a grant sees its own,
-                                 and its own id as "grant".
+                                 and its own id as "grant". 503 busy, with Retry-After, when the core gave no list: a
+                                 page then keeps the devices it knew.
                                  Each row: driven ("you" when a lease named in X-Frostline-Lease holds it, "other" for another
                                  person, "agent" for an agent's calls in the last AGENT_RECENT_S, else null), needs ({why,
                                  since} while an agent's d.ask waits), client ({name, version, project} of an agent's MCP client)
@@ -1436,7 +1437,10 @@ class Hub:
                 watched = {n for s in self.streams for n in s.wants}
             if not watched:
                 continue
-            rows = {r['name']: r for r in self.list_devices()}
+            listed = self.list_devices()
+            if listed is None:
+                continue                          # no answer: what each agent asks stays as it was told
+            rows = {r['name']: r for r in listed}
             for name in watched:
                 row = rows.get(name, {})
                 now = row.get('needs')
@@ -1859,9 +1863,12 @@ class Hub:
                     self.listing = (time.monotonic(), rows)
         return ok, rows
 
-    def list_devices(self, leases: frozenset[str] = frozenset()) -> list[dict]:
-        """the device rows; driven is "you" for a device one of leases (the asking page's own) holds"""
-        _, rows = self.listed()
+    def list_devices(self, leases: frozenset[str] = frozenset()) -> list[dict] | None:
+        """the device rows; driven is "you" for a device one of leases (the asking page's own) holds. None when `device list` gave
+        no answer: on a busy machine the core says "busy, nothing was sent", and that is not "no devices"."""
+        ok, rows = self.listed()
+        if not ok:
+            return None
         out = []
         now = time.monotonic()
         with self.cond:
@@ -2372,6 +2379,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
             if u.path == '/v1/devices':
                 leases = frozenset(x.strip() for x in self.headers.get('X-Frostline-Lease', '').split(',')[:64] if x.strip())
                 rows = hub.list_devices(leases)
+                if rows is None:
+                    return self._send(503, {'error': 'busy', 'message': 'The devices could not be listed now; try again.'}, extra={'Retry-After': '1'})
                 if who[0] == 'grant':
                     rows = [r for r in rows if r['name'] == who[1]]
                 return self._send(200, {'devices': rows, 'scope': who[0], 'device': who[1], 'grant': who[3] or None,
