@@ -79,6 +79,24 @@ class Reach(unittest.TestCase):
             self.assertNotIn('[' + name + ' ', video)
             self.assertIn('NSClassFromString(@"' + name + '")', video)
 
+    def test_a_video_that_a_killed_app_left_goes(self):
+        """Only dealloc took it away, and a killed app has none: up to 32 MiB stayed in its tmp each time."""
+        command, text = body(self.src, 'fl_camera_command'), TEXT_INPUT.read_text()
+        self.assertLess(command.index('g_video = video'), command.index('old_videos_go(video.file);'))
+        self.assertLess(command.index('g_video = nil'), command.index('old_videos_go(nil);'))
+        for sweep in (body(self.src, 'old_videos_go'), body(text, 'old_camera_videos_go')):
+            self.assertIn('hasPrefix:@"frostline-camera-"]', sweep)
+            self.assertIn('unlink(', sweep)
+        channel = body(text, 'text_channel')
+        self.assertLess(channel.index('old_camera_videos_go();'), channel.index('claim_take_text('))
+
+    def test_an_older_frame_never_follows_a_newer(self):
+        """Two streams may ask at once: the frame becomes the scene before the video gives the next one."""
+        scene = body(self.src, 'scene_generation')
+        self.assertLess(scene.index('@synchronized(video)'), scene.index('[video frameAt:'))
+        self.assertLess(scene.index('[video frameAt:'), scene.index('g_picture = img'))
+        self.assertNotIn('\n\t}', scene[scene.index('@synchronized(video)') : scene.index('g_picture = img')])
+
     def test_code_comes_as_bounded_hex(self):
         hexed = body(self.src, 'code_from_hex')
         self.assertIn('hex.length > 2 * kCodeBytesMax', hexed)

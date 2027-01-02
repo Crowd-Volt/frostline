@@ -326,10 +326,10 @@ static const double kVideoGap = 0.5; // seconds without a question after which t
 @interface FLCamVideo : NSObject
 @property(nonatomic) CGAffineTransform turn;
 @property(nonatomic) double seconds;
+@property(nonatomic, readonly) NSURL* file;
 @end
 
 @implementation FLCamVideo {
-	NSURL* _file;
 	AVURLAsset* _asset;
 	AVAssetTrack* _track;
 	AVAssetReader* _reader;
@@ -443,21 +443,34 @@ static CGImageRef frame_image(CMSampleBufferRef s)
 @end
 
 // The number of the scene as it is now: a stream draws its frame again when it is another. A video's next frame is a new scene.
+// Two streams may ask at once, so a frame becomes the scene before the next one is read: an older one never follows a newer.
 static uint64_t scene_generation(void)
 {
 	FLCamVideo* video;
 	@synchronized(g_scene_lock) { video = g_video; }
-	CGImageRef img = video ? [video frameAt:CACurrentMediaTime()] : NULL;
-	@synchronized(g_scene_lock) {
-		if (img && video == g_video) {
-			CGImageRef old = g_picture;
-			g_picture = img, img = old;
-			g_generation++;
+	@synchronized(video) {
+		CGImageRef img = [video frameAt:CACurrentMediaTime()];
+		@synchronized(g_scene_lock) {
+			if (img && video == g_video) {
+				CGImageRef old = g_picture;
+				g_picture = img, img = old;
+				g_generation++;
+			}
+			if (img)
+				CGImageRelease(img);
+			return g_generation;
 		}
-		if (img)
-			CGImageRelease(img);
-		return g_generation;
 	}
+}
+
+// An app that is killed cannot take its video away: what lies there from before goes, all but the file that is in use
+// (text_input.m does the same when an app starts).
+static void old_videos_go(NSURL* used)
+{
+	NSString* tmp = NSTemporaryDirectory();
+	for (NSString* name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tmp error:NULL])
+		if ([name hasPrefix:@"frostline-camera-"] && ![name isEqualToString:used.lastPathComponent])
+			unlink([tmp stringByAppendingPathComponent:name].fileSystemRepresentation);
 }
 // ---- sources: AVCaptureDevices come from FigCaptureSource objects (CMBaseObject class FigCaptureSource) whose
 // "Attributes" is a FigCaptureSourceAttributes and "Formats" an array of FigCaptureSourceVideoFormat, both made from
@@ -1947,6 +1960,7 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 			g_video = video, g_turn = video ? video.turn : CGAffineTransformIdentity;
 			g_generation++;
 		}
+		old_videos_go(video.file);
 		LOG("set: %s%s", video ? "a video" : picture ? "a picture" : qr ? "a code" : "the test pattern", code ? " with a code" : "");
 	} else if ([change isEqualToString:@"off"] && words.count == 1) {
 		@synchronized(g_scene_lock) {
@@ -1958,6 +1972,7 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 			g_video = nil, g_turn = CGAffineTransformIdentity;
 			g_generation++;
 		}
+		old_videos_go(nil);
 	} else if (!([change isEqualToString:@"status"] && words.count == 1)) {
 		result[@"refused"] = @"usage";
 	}

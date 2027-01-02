@@ -209,6 +209,17 @@ def main() -> int:
             message=got.get("message"),
             now=now.get("video_ms"),
         )
+        phone("tap", "Count")
+        playing = said("kept")
+        phone("relaunch")  # the app is killed, and its video with it
+        phone("tap", "Count")
+        check(
+            "one file while it plays, none after the app was killed",
+            (playing, said("kept")) == ("kept 1", "kept 0"),
+            while_it_plays=playing,
+            after=said("kept"),
+        )
+        phone("tap", "Open")
         got = show("green.png", green_png())
         text = until("seen", "green [1-9]\\d*$")
         check(

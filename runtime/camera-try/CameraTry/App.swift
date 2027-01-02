@@ -78,13 +78,17 @@ struct Preview: UIViewRepresentable {
 
 @main struct CameraTry: App {
   @StateObject private var eye = Eye()
+  @State private var kept = CameraTry.files()
+  /// The videos that lie in this app's tmp for the camera.
+  static func files() -> Int { ((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? []).filter { $0.hasPrefix("frostline-camera-") }.count }
   var body: some Scene {
     WindowGroup {
       VStack(spacing: 10) {
         Text("first " + eye.first).font(.footnote).accessibilityIdentifier("first")
         Text("seen " + eye.seen).font(.footnote).accessibilityIdentifier("seen")
         Text("frames \(eye.frames) of \(eye.size)").accessibilityIdentifier("frames")
-        HStack { Button("Open") { eye.open() }; Button("Close") { eye.close() } }
+        HStack { Button("Open") { eye.open() }; Button("Close") { eye.close() }; Button("Count") { kept = CameraTry.files() } }
+        Text("kept \(kept)").accessibilityIdentifier("kept")
         Preview(session: eye.session).frame(width: 270, height: 360)
       }.padding()
     }
