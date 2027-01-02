@@ -31,6 +31,7 @@ tools; after an update of the tools that does not have it, run it again.
 - Many projects leave out the Dart files that a generator makes (`*.g.dart`, `*.freezed.dart`). `flb` stops before the build when the app needs one
   that is not there, and prints the project's own command that makes it.
 - `--entry lib/main_dev.dart` begins the app with another file than `lib/main.dart`.
+- `--flavor NAME` builds a flavor, as in `flutter run --flavor NAME`.
 - What the app prints (`print`, `debugPrint`) is in `frostline logs --native` when it was started with `--hot`, not with `flb run` alone.
 - Flutter's own tool changes the project as it does on a Mac: `pubspec.lock`, `.dart_tool`, `build`, `ios/Flutter`, a `Podfile` when a plugin needs
   one, and in the Xcode project what a newer Flutter wants to be different there.

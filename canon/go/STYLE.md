@@ -44,6 +44,6 @@ lands on a loaded box. `python3 canon/go/tools/check.py fuzz` is the long run
 for a nightly (10,000,000 each); `FROSTLINE_FUZZ_EXECS=N` sets the count.
 The targets of the Go modules beside this one are fuzzed with them.
 The lint lane also lints the Go modules that have their own `go.mod`
-(resident-worker, goru-worker, labctl, abtool) with this module's
+(resident-worker, goru-worker, review/edge) with this module's
 `.golangci.yml`, whose rules scoped to them say why each differs;
 `check.py modules` lints only those.

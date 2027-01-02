@@ -9,6 +9,7 @@ anchors it names.
 |---|---|
 | `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64, the default (`"default": true`, status complete) |
 | `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status opt-in (`frostline setup --runtime 27.2`): setup and additions pins measured on a test box (#1232, #1220); its patch anchors are where the scanner found them, or found by hand in its library cache |
+| `ios-27.2-duo-24B91016s.json` | the iOS 27.2 (24B91016s) of the iPhone Duo, status opt-in (`frostline setup --runtime 27.2-duo`) |
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
@@ -22,11 +23,11 @@ python3 canon/stack/runtimes/runtime_anchor_scan.py audit
 ```
 
 `verify` reports anchors `unverified` when no `--image LIB=PATH` is supplied; it never turns a
-missing image into a pass. On a lab box, pass the genuine frameworks:
+missing image into a pass. Pass the genuine frameworks of a set-up runtime, whose folder is `RUNTIMEROOT` here:
 
 ```sh
 python3 canon/stack/runtimes/runtime_anchor_scan.py verify \
-  --image 'UIKitCore.framework/UIKitCore=/run/ios-linux-lab-1000/frostline-state/runtimes/ios-26.5-23F77-arm64/RuntimeRoot/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore'
+  --image 'UIKitCore.framework/UIKitCore=RUNTIMEROOT/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore'
 ```
 
 The descriptor stores `cache_key` (`ios-26.5-23F77-arm64`) but no absolute machine path. The

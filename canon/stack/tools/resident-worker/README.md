@@ -17,6 +17,9 @@ it runs a one-shot Python step; for the end of life it execs back into the same 
 | `tree-wait` | the wait of `frostline_tree.py tree`, inside the device's namespaces | until the launch worker runs | none; one `handle-test` step for each request, as before |
 | `dnssd-hold` | `serve.py` wait to the bound | to `ready.json` | exec back: bound or mdnsd exit |
 | `msl-hold` | `flmslc.py serve`, the shader compiler's service | until it had no request for a minute | exec back: a request in the cache's `req/` |
+| `runner` | the idle wait of an installed device's runner, `run.py` (`runner.go`) | until the app runs and nothing is in flight | exec back: every event, as a relaunch, a request to the time page or the end of the app |
+| `monitor` | the frame monitor of one launch, `monitor.py` (`monitor.go`) | to the first UI frame | exec back: the end, a SIGTERM or a fault |
+| `ns-hold` | the process that keeps an account's mount namespace alive, started by `frostline_nsd.py` (`nshold.go`) | none | none |
 | `clock-hold` | `run.py` TimePage.WARDEN, beside each runner (a child, not an exec in place) | none (the Python part stays for a kit without this binary) | none |
 
 At rest: `launch-worker`, `launch-wait`, `host-wait`, `tree-wait`, `dnssd-hold`, `msl-hold` and `clock-hold` do nothing for hours.

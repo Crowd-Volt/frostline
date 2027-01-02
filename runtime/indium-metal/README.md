@@ -11,7 +11,7 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
 
 - **LocalSend (Flutter 3.47.9, Impeller):** the first screen renders completely through this layer with 0 faults. Against the
   Mac reference at 402×874, MAE is 0.00 on the background, 0.79 on the tab bar and 3.88 on the button.
-- **Impeller shaders:** 64/65 translate and validate with `spirv-val`. The one left is framebuffer fetch, which the simulator
+- **Impeller shaders:** 64/65 translate and validate with `spirv-val`. The one left then was framebuffer fetch, which the simulator
   does not use (I).
 - **Layer off:** CompatProbe 68, 68; cold-launch loop 20/20.
 - **Layer on:** Wikipedia, Ice Cubes and DuckDuckGo all ready, 0 faults.
@@ -33,7 +33,6 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
 - **Event loop (M):** Indium's poller waited on all pending semaphores with wait-any, which Mesa
   implements as a zero-timeout poll loop. It spun at 28–59 % of a core in `futex`. It now waits on one semaphore. Open Food
   Facts 20.4–22.2 → 17.6–19.4 ms per frame, Habo 25.3–26.1 → 22.2–23.7 ms.
-- The full verdict is `apps/wave1/XCTEST-RESULTS.md` §verdict41.
 
 ## Files
 
@@ -66,9 +65,8 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
 
 ## STOPGAPs
 
-- `FlutterMetalLayer` is turned off for this device, so Flutter uses CAMetalLayer. It needs `IOSurfaceCreate`, and this
-  runtime has no IOSurface service (`com.apple.IOSurface.Remote` is a simulator-to-host service), so it cannot be retired
-  until IOSurface exists.
+- `FlutterMetalLayer` is turned off for this device, so Flutter uses CAMetalLayer: it presents IOSurfaces that this
+  device does not write.
 - A presented frame is still copied once in the app (texture rows into the surface; 5-8 ms at 3x). Rendering straight into
   the surface (lavapipe host-pointer import) would remove it.
 - `newBufferWithBytesNoCopy` stands on the caller's own memory on iOS 27 (Indium 0123); only memory that is not made of whole pages,
@@ -85,7 +83,7 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
   renderer: in an app by `runtime/linux-ui-observer/ci_context.m`, in iOS 27's services that draw with this layer by `fl_core_image.h`.
 - `newLibraryWithSource:` (runtime MSL compilation) needs the flmslc host service (`msl/`): with
   `FROSTLINE_INDIUM_MSL_CACHE` set, MapLibre's maps and Rive's runtime shaders draw; without it the call fails.
-  The service is started by hand on the lab; the ship form (run.py starts it with the variant) is not written yet.
+  A launch starts the service itself ([msl/README.md](msl/README.md), "Ship form").
 
 ## Switches (child environment)
 
@@ -132,17 +130,16 @@ These are variables of the app. In front of a command each has `FROSTLINE_CHILD_
 - **Concurrency:** entries are written to `<name>.<pid>.tmp` and renamed into place; two devices writing one entry write
   the same bytes. Iridium checks every entry it loads; a damaged one is a miss and is written again.
 - **No Apple data in the repo:** the entries are derived from the app's own metallibs and live only in the state.
-- **Measured**: `XCTEST-RESULTS.md` §verdict51.
 
 ## Ship form
 
-- `frostline up APP --variant indiummetal`: run.py checks that the runtime additions provision
+- The layer is on by itself for an app that needs it; `--variant indiummetal` forces it and `noindiummetal` turns it off. run.py checks that the runtime additions provision
   `/usr/lib/libFrostlineIndiumMetal.dylib` and `/usr/lib/frostline-vulkan/{libvulkan.so.1, libvulkan_lvp.so, lvp_icd.json}`.
   Without them it refuses, naming the missing files. With them, it prepends the dylib to the app child's inserts through the
   launcher's existing child step (no DisplayHost change) and passes `FROSTLINE_INDIUM_VULKAN_DIR`.
 - The layer (`fl_vulkan_bind`) points the host Vulkan loader at that manifest (`VK_DRIVER_FILES`, set through `_elfcalls`)
   and loads that loader before Indium does.
-- `frostline doctor` reports `indium_metal`: provisioned, usable, and the host libraries lavapipe or Iridium lack
-  (LLVM 20, libdrm, xcb, wayland-client; LLVM 19). It never fails the selftest.
+- `frostline doctor` reports `indium_metal`: provisioned, usable, and the host packages that are missing
+  (`libllvm19` and `libdrm2`; for shaders compiled at run time `clang-19`, `llvm-19` and `llvm-19-dev`). It never fails the selftest.
 - MEASURED on a test box, 2026-11 (M): LocalSend first present 9–13 s after `up` (23 runs), Habo 12–17 s, Open Food Facts 12–16 s, 0 faults;
   Wikipedia, Ice Cubes and DuckDuckGo ready with the variant on.

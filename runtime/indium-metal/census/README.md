@@ -53,7 +53,7 @@ Needs `spirv-val`, lavapipe (`/usr/share/vulkan/icd.d/lvp_icd.json`, `--icd` to 
 
 ## Boxes
 
-`pull --config BOXES.json`: `[{"name": "lab4", "ssh": ["ssh", "<host>"], "roots": ["/var/tmp/apps", "~/state/tmp"],
+`pull --config BOXES.json`: `[{"name": "box1", "ssh": ["ssh", "<host>"], "roots": ["/var/tmp/apps", "~/state/tmp"],
 "budget_s": 600, "same_as_store": false}]`. The inventory reads only (it writes the MSL strings it cuts out to
 `~/.cache/flshc/msl/`), runs under `nice -n 19 ionice -c3`, prunes `node_modules`, `.git`, runtime roots and views, and stops
 walking at `budget_s`. Keep the roots narrow on a box with a slow disk. The config is not in the repo (it names machines).

@@ -1,7 +1,7 @@
 # Frostline wire protocol, version 1
 
 The front (`frostline`) talks to the box service (`frostline-core serve`) over `/run/frostline/core.sock`, a unix stream
-socket. Remote contexts carry the same frames as the body of an HTTP/2 `POST /v2/call` (wave 3). This package is the only
+socket. Remote contexts carry the same frames as the body of an HTTP/2 `POST /v2/call`. This package is the only
 encoder and decoder.
 
 ## Framing
@@ -29,8 +29,7 @@ Each frame is a big-endian `u32` length followed by that many bytes of JSON: the
 - Byte members (`b64`) are standard base64 with padding. A byte chunk is at most 512 KiB before encoding.
 - A refusal of any of these rules closes the connection. Nothing is answered on a malformed frame.
 
-`testdata/ctrl_sock_vectors.json` holds frames that the Python ctrl_sock codec wrote or judged
-(`testdata/gen_ctrl_vectors.py`). The Go codec agrees with every one, except lone surrogates (above).
+`testdata/ctrl_sock_vectors.json` holds frames that the Python ctrl_sock codec wrote or judged. The Go codec agrees with every one, except lone surrogates (above).
 
 ## Connection
 
@@ -38,7 +37,7 @@ One call per connection. The client sends `call` first, then any of `stdin`, `st
 `accepted`, then `out`, `err`, `event` and `artifact` frames in any order, and ends with exactly one `exit`, then closes.
 Closing the connection is a cancel. Concurrency is several connections.
 
-Peer authentication happens before the server reads the first byte (design §3). The server installs an absolute
+Peer authentication happens before the server reads the first byte. The server installs an absolute
 admission deadline before its first read (`NewServerConn` requires one): a peer that sends nothing, or part of a frame,
 loses the connection then. A failed `Recv` closes the connection. The service bounds how many connections may be in
 admission at once. A transport timeout keeps its identity (`errors.Is(err, os.ErrDeadlineExceeded)`) beside
@@ -53,8 +52,7 @@ Every frame is an object with a string member `t`. The tables list the other mem
 
 | `t` | Members | Rules |
 | --- | --- | --- |
-| `call` | `v`, `id`, `verb`, `args`, `device?`, `deadline_ms?`, `reply`, `output`, `tty`, `env`, `cwd`, `fds` | first frame only; descriptors attached, one per `fds` entry, in order |
-| `origin` | string, optional | `cli`, `serve`, `code_mode`, `mcp`, `ssh_forced`, `journal`, `gated`, or `extension`. The declaration only restricts authority. |
+| `call` | `v`, `id`, `verb`, `args`, `reply`, `output`, `tty`, `env`, `cwd`, `fds`, and the optional ones below | first frame only; descriptors attached, one per `fds` entry, in order |
 | `stdin` | `b64` | ≤ 512 KiB |
 | `stdin_eof` | | |
 | `cancel` | `reason` | ≤ 256 bytes |
@@ -69,6 +67,7 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | `args` | object | typed per verb by the generated schema; the wire checks only that it is a strict object |
 | `device` | string | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
 | `deadline_ms` | int | `1..86400000`; absent means the verb's `guard.default_deadline_s` |
+| `origin` | string | optional: `cli`, `serve`, `code_mode`, `mcp`, `ssh_forced`, `journal`, `gated` or `extension`. The declaration only restricts authority. |
 | `flow_env` | object of strings | optional for `flow` only. The front reads private caller files, merges values in file order (last wins), and sends the resulting map separately from process environment and argv. Explicit `-e` values keep precedence. Send a nonempty object with at most 128 entries and 32 KiB encoded. Keys use shell variable name syntax and contain at most 128 characters and values exclude NUL and Python line separators. |
 | `launch_secrets` | object of strings | optional for `up` only. Contains values resolved from the caller’s secret source by reference name. Send a nonempty object with at most 128 entries, 128 bytes per key, 4096 bytes per value and 32 KiB encoded. Keys and values exclude NUL. |
 | `run_owner_only` | `true` | optional; marks a call a script or an agent makes (Code Mode, MCP): the service hides what has no owner (`ps` leftovers) and the Python steps answer as a run's. Which devices a Code Mode call reaches is decided by `origin` and `session`. It only removes authority, so the service honours it from any caller |
@@ -100,7 +99,7 @@ protocol refusal.
 
 `exit.error` is `{code, message, phase?, effect?, data?}`:
 
-- `code` is one of `usage`, `denied`, `stale_session`, `busy`, `deadline`, `evidence_unavailable`, `device_failure`,
+- `code` is one of `usage`, `denied`, `no-session`, `stale_session`, `busy`, `deadline`, `evidence_unavailable`, `device_failure`,
   `outcome_unknown` or `service_restarting`.
 - `message` is at most 64 KiB, `phase` matches `[a-z][a-z0-9_]{0,31}`, and `data` is an object.
 - `effect` is `none` (nothing was sent), `unknown` (it may have been, so look up the receipt and never replay) or

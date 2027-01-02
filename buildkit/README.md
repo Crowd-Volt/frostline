@@ -121,8 +121,8 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
 | **Flutter** | apps with plugins, and hot reload; `flb` fetches the stable release that the project names, from 2.8 to 3.50.4: [docs/flutter.md](docs/flutter.md) |
 | **Kotlin** | 2.1 to 2.5, called from Swift or with a screen in Compose: [docs/kotlin.md](docs/kotlin.md) |
-| **Resources** | asset catalogs with app icons, storyboards and xibs, Core Data models, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md); how near storyboards come to Xcode's: [docs/storyboards.md](docs/storyboards.md) |
-| **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
+| **Resources** | asset catalogs with app icons, storyboards and xibs, Core Data models, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes, SpriteKit's texture atlases and intent definitions: [docs/resources.md](docs/resources.md); how near storyboards come to Xcode's: [docs/storyboards.md](docs/storyboards.md) |
+| **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, App Intents, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 | **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
 | **For an iPhone** | an `.ipa` and an `.xcarchive`, signed when you bring a certificate, and a check of either: [docs/iphone.md](docs/iphone.md) |
 | **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |

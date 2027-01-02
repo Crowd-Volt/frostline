@@ -1,27 +1,23 @@
-# Experimental hosted UI tests
+# Hosted UI tests: how they work
 
-MEASURED: the target application can run as a separate, audited UIKitApplication job beside the test runner. AX registration/status, a separate FrontBoard scene, genuine element queries and synthesized single-contact touches reach the fixture test. The feature remains opt-in pending broader lifecycle and visible-composition certification.
+How to run UI tests is in [canon/docs/TESTING.md](../../canon/docs/TESTING.md). This page has what was measured while the route was built.
+
+MEASURED: the target application can run as a separate, audited UIKitApplication job beside the test runner. AX registration/status, a separate FrontBoard scene, genuine element queries and synthesized single-contact touches reach the fixture test. A UI test turns this on by itself: `canon/stack/runner/launch.py` sets `FROSTLINE_UITEST_TARGET_JOB`, `FROSTLINE_UITEST_APP_SCENE` and the hosted tree for a product with an app under test. A value of the caller's own wins.
 
 MEASURED: this requires a configured Frostline kit containing these changes, an admitted XCTest platform, and built simulator test/target products. Frostline can assemble the runner locally as described below. Keep Apple platform files and built products outside the repository.
 
 ```bash
-export OS_ACTIVITY_MODE=disable
-export FROSTLINE_UITEST_TARGET_JOB=1
-export FROSTLINE_UITEST_APP_SCENE=1
-export FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1
-export FROSTLINE_CHILD_ENV_FROSTLINE_XCT_DUMP_ACCESSIBILITY=1
-
 frostline test xctest "$PRODUCTS" --xctestrun "$XCTESTRUN" \
   --name tiny-ui-1 --max-iterations 1 --test-hang 420 --stall 480 --json < /dev/null
 ```
 
-MEASURED: run each repetition with a fresh name and wait for it to exit before starting the next. `FROSTLINE_UITEST_APP_SCENE=1` implies application UIS/HID admission and synthesized-event delivery. It retains separate full audit tokens and scene leases; only the foreground scene holds the display grant. `FROSTLINE_UITEST_SYNTH_EVENTS=0` disables synthesized-event delivery. Omitting `FROSTLINE_UITEST_APP_SCENE` keeps the ordinary host path.
+MEASURED: run each repetition with a fresh name and wait for it to exit before starting the next. `FROSTLINE_UITEST_APP_SCENE=1` implies application UIS/HID admission and synthesized-event delivery. It retains separate full audit tokens and scene leases; only the foreground scene holds the display grant. `FROSTLINE_UITEST_SYNTH_EVENTS=0` disables synthesized-event delivery. `FROSTLINE_UITEST_APP_SCENE=0` keeps the ordinary host path.
 
-MEASURED: the optional description observer asks `XCUIApplication` for `debugDescription` after the first completed test and caps output at 8192 bytes. It does not change the test or target binary. The hosted-tree module uses a per-pid channel and does not compete with the runner's channel.
+MEASURED: the optional description observer (`FROSTLINE_CHILD_ENV_FROSTLINE_XCT_DUMP_ACCESSIBILITY=1`) asks `XCUIApplication` for `debugDescription` after the first completed test and caps output at 8192 bytes. It does not change the test or target binary. The hosted-tree module uses a per-pid channel and does not compete with the runner's channel.
 
 MEASURED: the injector decodes IOKit's current event-system wire format with `IOHIDEventCreateWithDataInternal`, matching the client's `IOHIDEventCreateDataInternal`. The public legacy decoder loses child events and interprets current double coordinates as fixed-point values. Decoded contacts are rebuilt through Frostline's existing genuine touch/BKS attributes and audited queue transport. Multi-contact synthesis returns `ENOTSUP`.
 
-MEASURED: visible counter tests pass 3/3; GRDB typeText passes 3/3, a second UIKit typeText fixture passes 1/1, and typeText plus typeKey passes 1/1. Wikipedia’s two selected own tests fail (missing Home View; target termination), with 82 tests unrun. Broader lifecycle/foreground restoration and long idle/confirmation waits remain unresolved. See the turn-55 report for the exact configurations and limitations.
+MEASURED: visible counter tests pass 3/3; GRDB typeText passes 3/3, a second UIKit typeText fixture passes 1/1, and typeText plus typeKey passes 1/1.
 
 MEASURED: for a separate smoke probe after the test body, also set `FROSTLINE_CHILD_ENV_FROSTLINE_XCT_PROBE_BUTTON=Add` (replace `Add` with the desired button identifier/label). The observer uses genuine XCTest query and tap APIs, then prints the resulting description. This changes target UI independently of the test verdict; it must never be counted as an application-owned UI-test pass.
 
@@ -51,7 +47,7 @@ MEASURED: `setup --status --json` now exposes `ui_tests.supported=true`,
 `ready` additionally checks the locally derived runner/automation frameworks and
 presence of AX helper compile/link entries in the native prebuilt index. It is a
 prerequisite check, not certification of an arbitrary product's launch configuration.
-The scene/input flags above remain necessary. Missing `ui_tests` means an older
+Missing `ui_tests` means an older
 implementation; the front end can refuse that route immediately.
 
 MEASURED: XCTest `typeText` uses Unicode HID events (type 30) on this platform.
@@ -104,7 +100,8 @@ about 50 ms.
 
 Not listed: Swift Testing `@Test` functions are not Objective-C metadata.
 A bundle with a `__swift5_tests` section reports `swift_testing: true`, and
-its tests appear only in a run's `swift_testing_runs`. NetNewsWire-iOSTests
+its tests appear only in a run's `swift_testing_runs`. `--only` takes their
+names all the same ([TESTING.md](../../canon/docs/TESTING.md)). NetNewsWire-iOSTests
 and Ice Cubes' ModelsTests are such bundles (`count` 0, `swift_testing`
 true).
 
