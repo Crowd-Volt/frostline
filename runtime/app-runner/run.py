@@ -6212,7 +6212,7 @@ class TimePage:
 
 class FrameStep(threading.Thread):
     """lab 3 v180: a deterministic frame-step take on a live time page.
-    Step k holds every device clock at B_k = B_0 + round(k * 1e9 / hz) (TimePage.hold), waits until the device is quiet
+    Step k holds every device clock at B_k = B_0 + k * step_of(hz) (TimePage.hold), waits until the device is quiet
     (its launch cgroup's CPU minus this runner's own stays under quiet_core for quiet_ms), asks DisplayHost for one render
     (FRAMES/display.step: req = k, futex wake; DisplayHost renders at media time B_k and sets ack = k), reads that frame from
     display.present/display.rgba (nothing renders again until the next request), and only then moves the clocks to B_k+1.
@@ -6804,6 +6804,21 @@ class FrameStep(threading.Thread):
             self.members = dict(self.page.verified)
         return unm
 
+    PAST_NS = 3   # a hold lies this much further past the display's grid with every step
+
+    @classmethod
+    def step_of(cls, hz):
+        """a step in whole device ns, always a little MORE than 1/HZ s: at 60 Hz the display's own 16666667 and PAST_NS.
+        Steps of exactly 1/HZ s put a later hold on the very moment an animation ends, when it began on a hold and lasts whole frames. An
+        app's run loop then loses Core Animation's timer for good: it rings at the hold, finds the end a rounding error away, sets its next
+        date, and on a clock that stands still that date is the moment it just rang at. A run loop takes a date set by the timer's own
+        callout only when it is later than that; else it goes on by the timer's interval, here 504911232 s. No end of an animation is
+        told to the app from then on until something else wakes it: a sheet stays half open, or the next touch is dropped
+        because the last one still counts as closing (MEASURED on a busy machine, three of three losses on the step's own hold).
+        A hold past the end finds it due. What is due is asked in seconds since the machine's start, a double: its steps are 2 ns after
+        100 days and 7.5 ns after 400, so the third of a ns a step that 16666667 has over 1/60 s is not enough there."""
+        return int(1e9 / hz) + 1 + cls.PAST_NS
+
     def _step(self, k, out, hashes, log, out_dir):
         """one frame-step k: hold at B_k (and the vsync and glass tick inside it), wait for quiet, open the input gate when input
         waits, ask DisplayHost for its one render, read and hash the presented frame, settle again; the step's log row.
@@ -6817,18 +6832,19 @@ class FrameStep(threading.Thread):
         kk = k + self.k_off
         v_s, self.step_busy = None, False   # a busy wait ends the step's budget (_quiet)
         if kk:
-            bk = self.b0 + int(round(kk * self.step_ns))
+            bk = self.b0 + kk * self.step_ns
             v = bk // self.vsync_period * self.vsync_period
+            past = kk * self.PAST_NS   # every hold of this step is past its place on the grid by as much as B_k is (step_of)
             if self.vsync_split and b < v < bk:   # the vsync inside this step first
                 grid = self.vsync_period * self.HINT_GRID_VSYNCS   # the hinter's grid, not the B_0 alignment (v185)
                 t_hint = (v - 1 - self.hint_offset) // grid * grid + self.hint_offset   # the last tick before v
                 n_s = None
                 if self.hint_hold and b < t_hint < v:   # the glass hinter's tick alone, before the vsync
-                    self.page.hold(t_hint, owner=self)
+                    self.page.hold(min(t_hint + past, v), owner=self)
                     h_hint = time.monotonic_ns()
                     n_s, _, n_busy, n_d = self._quiet()
                     self.hint_rows[k] = {'hint_ms': round(n_s * 1e3, 2), 'h_hint': h_hint}
-                self.page.hold(v, owner=self)
+                self.page.hold(min(v + past, bk), owner=self)
                 h_vsync = time.monotonic_ns()
                 v_s, _, v_busy, v_d = self._quiet()
                 if n_s is not None:
@@ -7158,7 +7174,7 @@ class FrameStep(threading.Thread):
             b = self.page.hold(self.page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)), owner=self)
             self._status(state='warmup', step=-1)
             # warm-up: the link that was scheduled on the live clock runs at some held step and parks the next one
-            step_ns = 1e9 / self.hz
+            step_ns = self.step_of(self.hz)
             frames, waited_s, covered = 0, 0.0, None   # device frames passed, host time busy steps took, when the last frame passed
             while self._ack()['parks'] == parks0:
                 if self.alive is not None and not self.alive():
@@ -7171,7 +7187,7 @@ class FrameStep(threading.Thread):
                     time.sleep(0.002)
                     continue
                 stride = 1 if waited_s < self.WARM_BUSY_S else min(self.WARM_STRIDE, self.warmup_max - frames)
-                b = self.page.hold(b + int(round(step_ns * stride)), owner=self)
+                b = self.page.hold(b + step_ns * stride, owner=self)
                 frames += stride
                 out['warmup_steps'] += 1
                 q_s, _, q_busy, _ = self._quiet(min(self.WARM_STEP_S, self.WARM_BUSY_S - waited_s))

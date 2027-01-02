@@ -245,6 +245,9 @@ ffmpeg -framerate 60 -pattern_type glob -i 'film/*.png' -pix_fmt yuv420p film.mp
 
 While the app is frozen, `frostline look --scale native` takes a sharp picture of the frame it is held at.
 
+On 0.6.1 and older a sheet or another movement could stand half finished after `frostline frame resume`, mostly on a busy machine.
+A touch on an empty place of the screen sets it going again.
+
 **See what a tap sets off, in one picture.** `--frames` draws up to 24 frames on one sheet, in order, each with its time in
 milliseconds. The app is stepped frame by frame until the screen stands still, so no frame is missed on a busy machine. It takes
 5 to 20 seconds.
