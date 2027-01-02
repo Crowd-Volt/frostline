@@ -1,0 +1,28 @@
+--- a/mDNSPosix/mDNSPosix.c
++++ b/mDNSPosix/mDNSPosix.c
+@@ -1483,6 +1483,15 @@ mDNSlocal int SetupOneInterface(mDNS *const m, struct sockaddr *intfAddr, struct
+     return err;
+ }
+ 
++// Whether a program on the device can turn this interface's index into a name: it is told of the interfaces with an IPv4 address, and
++// the framework that looks for services gives up the whole answer when one of them is on an interface it has no name for.
++mDNSlocal mDNSBool HasIPv4Address(const struct ifaddrs *list, const char *name)
++{
++    for (; list; list = list->ifa_next)
++        if (list->ifa_addr && list->ifa_addr->sa_family == AF_INET && !strcmp(list->ifa_name, name)) return mDNStrue;
++    return mDNSfalse;
++}
++
+ // Call get_ifi_info() to obtain a list of active interfaces and call SetupOneInterface() on each one.
+ mDNSlocal int SetupInterfaceList(mDNS *const m)
+ {
+@@ -1511,7 +1520,8 @@ mDNSlocal int SetupInterfaceList(mDNS *const m)
+ #if HAVE_IPV6
+                       || (i->ifa_addr->sa_family == AF_INET6)
+ #endif
+-                      ) &&  (i->ifa_flags & IFF_UP) && !(i->ifa_flags & IFF_POINTOPOINT))
++                      ) &&  (i->ifa_flags & IFF_UP) && !(i->ifa_flags & IFF_POINTOPOINT)
++                      && HasIPv4Address(intfList, i->ifa_name))
+             {
+                 int ifIndex = if_nametoindex(i->ifa_name);
+                 if (ifIndex == 0)
