@@ -539,6 +539,17 @@ Example: d.device.memory().lost
 Example: d.device.memory({who: "DetailViewModel"}).holders
 Example: d.device.memory("start"); for (let i = 0; i < 4; i++) { d.tap("Detail"); d.key("back"); d.device.memory(); } d.device.memory("stop").stayed
 
+### `d.device.backgroundTask`
+
+```ts
+d.device.backgroundTask(options?: { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineBackgroundTask
+```
+
+Run a background task of the app now (BGTaskScheduler; iOS runs one when it likes, a simulator never). Without an argument: the tasks that the app registered. With an identifier its handler gets a task of Apple's class, and the call waits until the app says that it is done: success is what the app gave setTaskCompleted, took_ms how long it took. kind: "refresh" (BGAppRefreshTask) or "processing" (BGProcessingTask), needed when the app has both background modes. expireAfter: seconds after which it is told that its time is over; expired says that this happened. An app that never says that it is done fails with timeout: iOS would end it. The app stays where it is: d.key("home") first to have it in the background.
+Example: d.device.backgroundTask().tasks
+Example: d.device.backgroundTask("com.example.app.refresh").success
+Example: d.device.backgroundTask("com.example.app.sync", {kind: "processing", expireAfter: 5}).expired
+
 ### `d.device.motion`
 
 ```ts

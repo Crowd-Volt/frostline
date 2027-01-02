@@ -294,6 +294,16 @@ frostline device profile stop --out feed.folded  # the file opens in speedscope.
 
 `frostline device profile 5` looks for five seconds. A build without its symbols shows `function at 0x...` in place of most names.
 
+**Run its background task.** iOS gives an app a moment in the background when it likes, and a simulator never does.
+`frostline device background-task` lists what the app registered, and with an identifier its own handler runs now:
+
+```sh
+frostline device background-task com.example.app.refresh                      # was done in 512 ms, with success
+frostline device background-task com.example.app.sync --kind processing --expire-after 5   # does it stop when iOS says so?
+```
+
+An app that never says that it is done, or does not listen when its time is over, fails here; iOS would end it.
+
 **Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
 ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps
 an object.

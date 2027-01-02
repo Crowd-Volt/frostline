@@ -303,7 +303,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -408,6 +408,11 @@ def build_parser(
             group,
             "device memory",
             "what the app lost in memory, what stays behind, and who holds an object",
+        )
+        CU.catalog_parser(
+            group,
+            "device background-task",
+            "run a background task of the app now, or list those it registered",
         )
         CU.catalog_parser(
             group,

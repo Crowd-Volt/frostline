@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -355,6 +355,7 @@
     "OnOff": ["\"on\"", "\"off\""],
     "ProfileAction": ["\"start\"", "\"stop\"", "\"status\""],
     "MemoryAction": ["\"start\"", "\"stop\"", "\"warn\""],
+    "TaskKind": ["\"refresh\"", "\"processing\""],
     "FaceIdAction": ["\"enroll\"", "\"unenroll\"", "\"match\"", "\"no-match\"", "\"status\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"location\"", "\"location-always\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -431,6 +432,7 @@
     "interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }",
     "interface FrostlineMemoryKind { type: string; count: number; bytes: number }",
     "interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; given_back?: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }",
+    "interface FrostlineBackgroundTask extends FrostlineResult { task?: string; kind?: TaskKind; success?: boolean; expired?: boolean; took_ms?: number; tasks?: { task: string; running?: boolean; success?: boolean }[]; left_out?: number }",
     "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -9825,6 +9827,170 @@
     }
    ]
   },
+  "device background-task": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device background-task", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "task",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the task's identifier; nothing: list those that the app registered",
+     "metavar": "ID",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "kind",
+     "flags": ["--kind"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "refresh (BGAppRefreshTask) or processing (BGProcessingTask); needed when the app's Info.plist has both background modes",
+     "metavar": "KIND",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "timeout",
+     "flags": ["--timeout"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "how long the task may take to say that it is done (default 30)",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "expire_after",
+     "flags": ["--expire-after"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "after S seconds tell it that its time is over, as iOS does: does it stop?",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device background-task",
+    "description": null,
+    "epilog": "examples:\n  frostline device background-task   (the tasks that the app registered)\n  frostline device background-task com.example.app.refresh   (runs its handler now, and waits until it is done)\n  frostline device background-task com.example.app.sync --kind processing --expire-after 5   (does it stop when iOS says so?)\niOS runs a background task when it likes, and a simulator never does. Here the app's own handler gets a task of Apple's class. The app needs no change; it\nregisters its tasks at its start as always (BGTaskScheduler.shared.register). Submitting one is refused as in Apple's simulator, and needs not work for this.\nThe app stays where it is, in front or not: press home first to have it in the background.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.backgroundTask",
+    "examples": [
+     "d.device.backgroundTask().tasks",
+     "d.device.backgroundTask(\"com.example.app.refresh\").success",
+     "d.device.backgroundTask(\"com.example.app.sync\", {kind: \"processing\", expireAfter: 5}).expired"
+    ],
+    "fanout": true,
+    "doc": "Run a background task of the app now (BGTaskScheduler; iOS runs one when it likes, a simulator never). Without an argument: the tasks that the app registered. With an identifier its handler gets a task of Apple's class, and the call waits until the app says that it is done: success is what the app gave setTaskCompleted, took_ms how long it took. kind: \"refresh\" (BGAppRefreshTask) or \"processing\" (BGProcessingTask), needed when the app has both background modes. expireAfter: seconds after which it is told that its time is over; expired says that this happened. An app that never says that it is done fails with timeout: iOS would end it. The app stays where it is: d.key(\"home\") first to have it in the background.",
+    "keywords": "background task BGTaskScheduler BGAppRefreshTask BGProcessingTask app refresh processing fetch sync schedule expirationHandler setTaskCompleted _simulateLaunchForTaskWithIdentifier",
+    "args": {
+     "task?": "string",
+     "kind?": "TaskKind",
+     "timeout?": "number",
+     "expireAfter?": "number"
+    },
+    "reply": "FrostlineBackgroundTask",
+    "optional": true,
+    "route": "device-background-task",
+    "positionals": ["task"],
+    "options": {
+     "kind": "kind",
+     "timeout": "timeout",
+     "expireAfter": "expire-after"
+    },
+    "overloads": ["task: string, options?: { kind?: TaskKind; timeout?: number; expireAfter?: number }"]
+   },
+   "routes": {
+    "device-background-task": {
+     "cli": ["device", "background-task"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--kind": "T", "--timeout": "N:240", "--expire-after": "N:240"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["background", "bgtask", "refresh", "expiration"],
+     "call": "d.device.backgroundTask().tasks"
+    }
+   ]
+  },
   "device motion": {
    "exposure": "namespace",
    "site": "box",
@@ -13872,7 +14038,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "background-task", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -13918,6 +14084,7 @@
       {"name": "face-id", "help": "enroll a face, or answer an app that asks for Face ID", "metavar": "face-id"},
       {"name": "profile", "help": "which of the app's functions use the CPU, and what held its main thread up", "metavar": "profile"},
       {"name": "memory", "help": "what the app lost in memory, what stays behind, and who holds an object", "metavar": "memory"},
+      {"name": "background-task", "help": "run a background task of the app now, or list those it registered", "metavar": "background-task"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},
