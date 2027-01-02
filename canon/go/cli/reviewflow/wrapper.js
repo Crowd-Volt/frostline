@@ -3,7 +3,9 @@
 // script may hold 512 opening brackets, and the steps need them.
 const __phone{{ANY}} = d;
 let __busy = false, __n = -1, __name = "", __inside{{ANY}} = null;
-const __did{{ANY}} = [], __at{{ANY}} = [], __effect{{ANY}} = [], __plain{{ANY}} = [];
+const __did{{ANY}} = [], __at{{ANY}} = [], __effect{{ANY}} = [], __plain{{ANY}} = [], __began{{ANY}} = [];
+// When each input began: the app's own log has a time in each line, and so what ran belongs to an input.
+__did.push = (one{{ANY}}) => { __began.push(Date.now()); return Array.prototype.push.call(__did, one); };
 const __places{{ANY}} = {{POINTS}};
 const __points{{ANY}} = __places && __places.split(";").map((p{{ANY}}) => p ? p.split(",").map(Number) : null);
 // A play for one input ends after it.
@@ -44,15 +46,17 @@ const __tap = (...a{{ANY}}) => {
 const __errors{{ANY}} = [], __ran{{ANY}} = [], __heard = new Set();
 let __room = {{ROOM}};
 const __hear = (name{{ANY}}) => {
-  if (!name || __heard.has(name) || __room < 0) return;
+  if (!name || __heard.has(name) || 0 > __room) return;
   __heard.add(name); __room -= name.length + 1;
-  (__ran[__did.length] ??= []).push(__room < 0 ? "..." : name);
+  (__ran[__did.length] ??= []).push(0 > __room ? "..." : name);
 };
-// A build with its symbols has the line in its JavaScript log; a release build hands it to the system's, which the phone was started with.
+// A build with its symbols has the line in its JavaScript log. A release build hands it to the system's, which is read after the play: a script
+// would see only the end of it.
 const __listen = () => {
-  const from{{ANY}} = [{ source: "js" }, { source: "native", grep: "frostline-ran: " }];
-  for (const f of from) try {
-    for (const l of __phone.logs({ ...f, sinceLast: true }).lines) {
+  try {
+    const log{{ANY}} = __phone.logs({ source: "js", sinceLast: true });
+    if (log.truncated && __heard.size) { __room = 0; __hear("..."); }
+    for (const l of log.lines) {
       const says = String(l.message ?? l.text ?? l.line ?? l), at = says.indexOf("frostline-ran: ");
       if (at >= 0) says.slice(at + 15).split(/\s+/).forEach(__hear);
       else if (l.level === "error" || l.level === "fatal") __errors.push(says.split("\n")[0].slice(0, 300));
@@ -109,5 +113,5 @@ if (!__short) {
   __listen();
   for (const says of __errors) __troubles.push({ kind: "error", says });
 }
-console.log("{{MARK}}" + JSON.stringify({ short: __short, at: __at, did: __did, effect: __effect, plain: __plain, ran: Array.from(__ran, (names{{ANY}}) => (names ?? []).join(" ")), troubles: __troubles.filter((t{{ANY}}) => t.says).slice(0, 10) }));
+console.log("{{MARK}}" + JSON.stringify({ short: __short, at: __at, did: __did, effect: __effect, plain: __plain, began: __began, ran: Array.from(__ran, (names{{ANY}}) => (names ?? []).join(" ")), troubles: __troubles.filter((t{{ANY}}) => t.says).slice(0, 10) }));
 if (__wrong) throw __wrong.e;

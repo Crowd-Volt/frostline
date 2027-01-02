@@ -67,6 +67,25 @@ class Moment(Folder):
         for broken in (page([]), page(['Sum', 'Pay', 'Card'], difference(id='d2', screen=1, screens=[1], what='Total button'))):   # an empty page; a button that is gone
             self.assertEqual(self.one(broken)['changes'][0]['kind'], 'stuck')
 
+    def test_both_stopped_is_not_the_old_version_alone(self) -> None:
+        a = shop(stopped={'side': 'before', 'step': 'tap Pay', 'why': 'step', 'says': 'no “Pay”', 'screen': 2, 'on_screen': []})
+        got = self.one(a)
+        self.assertEqual((got['changes'], got['reached']['stopped']['side']), ([], 'both'))
+
+    def test_a_place_that_uses_the_change_is_not_the_change(self) -> None:
+        marks = {'whole': True, 'marks': [{**MARKS['marks'][0], 'why': 'uses PRICES'}]}
+        got = self.one({**shop(), 'ran': RAN}, marks=marks)
+        self.assertEqual((got['state'], got['reached']['uses']), ('part', True))
+        marks['marks'][0]['why'] = 'changed'
+        self.assertEqual(self.one({**shop(), 'ran': RAN}, marks=marks)['state'], 'same')
+
+    def test_what_comes_and_goes_and_is_what_the_change_is_about_is_told(self) -> None:
+        d = difference(kind='look', group='restless', what='In cart', names=['In cart'], says='It looks different.', screen=1, screens=[1])
+        a = {**shop(d, {**d, 'id': 'd2', 'what': 'Night out', 'names': ['Night out']}), 'ran': RAN}
+        got = self.one(a, marks=MARKS, title='fix: the In cart badge never blanks')
+        self.assertEqual((got['changes'], [x['what'] for x in got['sometimes']]), ([], ['“In cart”: It looks different.']))
+        self.assertEqual(self.one({**a, 'ran': [[], [], ['p0']]}, marks=MARKS, title='fix: the In cart badge never blanks')['sometimes'], [])
+
     def test_a_name_that_did_not_fit_is_not_one_that_never_ran(self) -> None:
         got = self.one({**shop(difference()), 'ran': [['x1', 'x2', '...'], [], []]}, marks=MARKS)
         self.assertEqual((got['state'], got['reached']['known'], len(got['changes'])), ('changed', False, 1))

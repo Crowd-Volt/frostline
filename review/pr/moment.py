@@ -76,6 +76,11 @@ class Flow:
             out[side] = {'place': place, 'title': called(place, s['title']), 'picture': 'flows/%s/%s' % (self.key, s[side].relative_to(s[side].parents[1]).as_posix())} if s[side] else None
         return out
 
+    def both_stop(self) -> bool:
+        """Whether the new version stopped with the old one. The answer names the old one then, and only what came after says that the new one went on."""
+        stop = self.a['stopped']
+        return bool(stop) and stop['side'] == 'before' and not any(s['after'] and not s['before'] for s in self.a['screens'][stop['screen']:])
+
     def missed(self, at: int, found: list[dict]) -> str | None:
         """What the steps looked for and a person only reads, on a page that stands there as full as the old one: then the page is another, and nobody is stuck.
         A button that is gone is no such thing: who wanted it cannot go on."""
@@ -122,11 +127,12 @@ def weak(d: dict) -> bool:
     return d['kind'] in ('look', 'area') and d['says'].rstrip('.') in ('It looks different', 'looks different') or bool(re.match(r'\d+ things$', d['what'])) and d['kind'] == 'look'
 
 
-def moments(f: Flow, aside: list[dict], marks: dict, known: memory.Known | None) -> list[dict]:
+def moments(f: Flow, aside: list[dict], marks: dict, known: memory.Known | None, said: list | None = None, sometimes: list[dict] | None = None) -> list[dict]:
     """The places of one flow where the two versions part, one for each cause: what differs on a screen belongs together, and after another page, a stop or a
     dead button all that follows does too."""
     a = f.a
-    stop = a['stopped']
+    sometimes = [] if sometimes is None else sometimes   # the old version does it by itself as well, and the change is about just that
+    stop = None if f.both_stop() else a['stopped']
     real: dict[int, list[dict]] = {}
     sure = bool(marks.get('whole') and marks['marks'])   # every line of the change that can run would have said so
 
@@ -135,6 +141,8 @@ def moments(f: Flow, aside: list[dict], marks: dict, known: memory.Known | None)
     for d in a['differences']:
         at = d['screen']
         if d['group'] == 'restless':
+            if said and at and not d['once'] and f.ran_before(at) and (because := ask.asked(d, said)):
+                sometimes.append({'what': sentence(d), 'asked': because, 'flow': f.key, 'step': at})
             leave(d, at, 'it comes and goes by itself')
         elif sure and not f.ran_before(at):
             leave(d, at, 'nothing that the change wrote had run before it')
@@ -195,12 +203,13 @@ def reached(flows: list[Flow], marks: dict | None) -> dict:
     if stops:
         s, a = stops[0].a['stopped'], stops[0].a
         act = stops[0].act(s['screen'])
-        stopped = {'flow': a['name'], 'step': s['screen'], 'label': act['label'] if act else '', 'says': label(s['says']), 'side': s['side']}
+        stopped = {'flow': a['name'], 'step': s['screen'], 'label': act['label'] if act else '', 'says': label(s['says']), 'side': 'both' if stops[0].both_stop() else s['side']}
     if not marks or not marks.get('marks'):
-        return {'known': False, 'yes': False, 'marks': 0, 'ran': 0, 'never': [], 'stopped': stopped}
+        return {'known': False, 'yes': False, 'marks': 0, 'ran': 0, 'uses': False, 'never': [], 'stopped': stopped}
     ran = {name for f in flows for names in f.ran for name in names}
     never = [m for m in marks['marks'] if m.get('id') not in ran]
     return {'known': True, 'yes': len(never) < len(marks['marks']), 'marks': len(marks['marks']), 'ran': len(marks['marks']) - len(never),
+            'uses': all(str(m.get('why')).startswith('uses ') for m in marks['marks'] if m.get('id') in ran) and len(never) < len(marks['marks']),   # no line of the change itself, only what uses it
             'never': [{'file': answer.text(m.get('file'), 200), 'line': m.get('line'), 'in': answer.text(m.get('in'), 80), 'code': answer.text(m.get('code'), 120)} for m in never[:NEVER_MOST]], 'stopped': stopped}
 
 
@@ -230,14 +239,15 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
     marks = None if deaf else marks
     for f in flows:
         f.ran = [[n for n in names if n != sign] for names in f.ran]
-    found = merged([m for f in flows for m in moments(f, aside, marks or {}, known)])
+    words, sometimes = ask.sentences(str(pull.get('title') or ''), str(pull.get('body') or '')), []
+    found = merged([m for f in flows for m in moments(f, aside, marks or {}, known, words, sometimes)])
     there = reached(flows, marks)
     through = sum(not (a['stopped'] and a['stopped']['side'] == 'before') for a in answers)
     if there['known'] and not there['yes'] or not there['known'] and not found and not through:
         aside += [{'what': m['says'], 'why': 'the changed code never ran', 'flow': m['flow']['key'], 'step': m['step']} for m in found]
         state, found = 'not_reached', []
     else:
-        state = 'broke' if any(m['harm'] < HARM['place'] for m in found) else 'changed' if found else 'part' if there['never'] else 'same'
+        state = 'broke' if any(m['harm'] < HARM['place'] for m in found) else 'changed' if found else 'part' if there['never'] or there['uses'] else 'same'
     for m in found:
         m.pop('screens')
     left = [answer.text(x, 300) for x in came.get('not_looked') or [] if isinstance(x, str)]
@@ -245,7 +255,7 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
     left += ['which changed places ran: the app named more than an answer holds'] if full else []
     left += list(dict.fromkeys(x for a in answers for x in a['not_looked'] if all(x in b['not_looked'] for b in answers)))
     left += list(dict.fromkeys(x for a in answers for x in a['unsure']))
-    return {'format': FORMAT, 'state': state, 'reached': there, 'changes': found, 'set_aside': aside, 'not_checked': left, 'flows': {'played': len(answers), 'through': through}}
+    return {'format': FORMAT, 'state': state, 'reached': there, 'changes': found, 'sometimes': [x for k, x in enumerate(sometimes) if x['what'] not in [y['what'] for y in sometimes[:k]]], 'set_aside': aside, 'not_checked': left, 'flows': {'played': len(answers), 'through': through}}
 
 
 def main(argv: list[str] | None = None) -> int:

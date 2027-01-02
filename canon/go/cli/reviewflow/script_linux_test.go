@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/review"
 )
@@ -73,12 +74,12 @@ globalThis.d = fl;
 		return out, len(line)
 	}
 	few, _ := play(3)
-	if got := few.ran(); len(got) != 1 || strings.Join(got[0], " ") != "p0 p1 p2" {
+	if got := few.ran(&logged{}, time.Time{}); len(got) != 31 || strings.Join(got[0], " ") != "p0 p1 p2" || len(few.Began) != 30 {
 		t.Errorf("each name once, where it was heard first: %v", got)
 	}
 	many, size := play(9000)
 	var got []string
-	for _, names := range many.ran() {
+	for _, names := range many.ran(&logged{}, time.Time{}) {
 		got = append(got, names...)
 	}
 	if size > answerBytes || len(got) < 1500 || !slices.Contains(got, "...") {

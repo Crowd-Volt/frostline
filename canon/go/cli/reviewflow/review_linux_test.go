@@ -40,9 +40,10 @@ func cart(line string) reviewtest.Shown {
 
 // buildOf is how one build answers the steps "tap Cart".
 type buildOf struct {
-	fails    string // the steps stop here
-	troubles string // a JSON list
-	ran      string // a JSON list of lists: what the app says ran
+	fails    string   // the steps stop here
+	troubles string   // a JSON list
+	ran      string   // a JSON list of lists: what the app says ran
+	logged   []string // what the system's log has of it: before the input, after it
 	second   reviewtest.Shown
 	later    reviewtest.Shown // what comes in its third play and after, nil: the same
 	effect   float64
@@ -55,6 +56,7 @@ type buildOf struct {
 
 // box is a Frostline that keeps recordings in a real store and has no phones.
 type box struct {
+	ranAt    time.Time
 	t        *testing.T
 	builds   map[string]*buildOf
 	on       map[string]string // what runs on each phone
@@ -86,6 +88,19 @@ func newBox(t *testing.T, builds map[string]*buildOf) *box {
 		t.Fatal(err)
 	}
 	return &box{t: t, root: root, builds: builds, on: map[string]string{}}
+}
+
+type logLine struct {
+	when  time.Time
+	names string
+}
+
+// logs is what a release build leaves in the system's log: a line of an earlier play, then what ran before the input and after it.
+func (q *buildOf) logs(at time.Time) []logLine {
+	if q == nil || q.logged == nil {
+		return nil
+	}
+	return []logLine{{at.Add(-time.Hour), "stale"}, {at.Add(10 * time.Millisecond), q.logged[0]}, {at.Add(90 * time.Millisecond), q.logged[1]}}
 }
 
 func said(v any) []byte { data, _ := json.Marshal(v); return data }
@@ -151,7 +166,14 @@ func (b *box) front(_ context.Context, stdin string, argv ...string) ([]byte, in
 		}
 		return said(map[string]any{"ok": true, "state": "ready", "app_alive": !strings.HasSuffix(app, "!"), "app_exit": exit, "app": map[string]any{"receipt_sha256": "sum of " + strings.TrimSuffix(app, "!"), "bundle_id": "dev.shop"},
 			"device_type": map[string]any{"name": "iPhone 17", "points": []int{reviewtest.W, reviewtest.H}}}), 0, nil
+	case "logs":
+		lines := []string{}
+		for _, l := range b.builds[b.on[device]].logs(b.ranAt) {
+			lines = append(lines, l.when.UTC().Format(ranTime)+" App[7:8] [javascript] "+ranLine+l.names)
+		}
+		return said(map[string]any{"ok": true, "lines": lines, "truncated": false}), 0, nil
 	case "run":
+		b.ranAt = time.Now()
 		out, code := b.run(device, stdin)
 		return out, code, nil
 	}
@@ -194,7 +216,7 @@ func (b *box) run(device, script string) ([]byte, int) {
 		tap.Slide = []float64{1, 0.5, 0, 0}
 	}
 	b.keep(run, tap)
-	tale := fmt.Sprintf(`{"short":%t,"at":[[100,320]],"did":[{"verb":"tap","target":"Cart"}],"effect":[%g],"ran":%s,"troubles":%s}`, short, q.effect, pick(q.ran, "[]"), pick(q.troubles, "[]"))
+	tale := fmt.Sprintf(`{"short":%t,"at":[[100,320]],"did":[{"verb":"tap","target":"Cart"}],"effect":[%g],"began":[%d],"ran":%s,"troubles":%s}`, short, q.effect, b.ranAt.Add(50*time.Millisecond).UnixMilli(), pick(q.ran, "[]"), pick(q.troubles, "[]"))
 	reply := map[string]any{"ok": true, "run_id": run, "stdout": "a line of the steps\n" + mark + tale + "\n"}
 	switch {
 	case q.crashes:
@@ -384,6 +406,18 @@ func TestWhatTheNewAppSaysRanIsInTheAnswer(t *testing.T) {
 	}
 	if held, err := check(folder, nil); err != nil || !held.OK {
 		t.Errorf("the answer does not hold: %+v %v", held, err)
+	}
+}
+
+// A release build's names are only in the system's log, which has far more in it than a script may read.
+func TestWhatAReleaseBuildSaysRanIsReadFromItsWholeLog(t *testing.T) {
+	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears"), smooth: true}, "New": {second: cart("Two pears"), smooth: true, logged: []string{"p1 on", "on p2 p1"}}})
+	a, _, err := b.review(request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(a.Ran); got != "[[p1 on] [p2]]" {
+		t.Errorf("%s", got)
 	}
 }
 

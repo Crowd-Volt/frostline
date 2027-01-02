@@ -106,7 +106,7 @@ change reached, the one step where the two versions part, what else differs in o
 {
   "format": "frostline.review-moment/1",
   "state": "changed",
-  "reached": {"known": true, "yes": true, "marks": 12, "ran": 9, "never": [{"file": "src/cart.tsx", "line": 40, "in": "EmptyCart", "code": "return <Empty />"}], "stopped": null},
+  "reached": {"known": true, "yes": true, "marks": 12, "ran": 9, "never": [{"file": "src/cart.tsx", "line": 40, "in": "EmptyCart", "code": "return <Empty />"}], "uses": false, "stopped": null},
   "changes": [{
     "id": "f1-s3", "kind": "place", "harm": 2, "asked": "Back from Pay returns to the cart",
     "flow": {"key": "01-pay-and-back", "name": "Pay and back", "file": "flows/pay.yaml"},
@@ -126,10 +126,11 @@ change reached, the one step where the two versions part, what else differs in o
 
 - `state` is the first that holds: `broke` (the new version ends, shows an error, or cannot finish steps that the old one finishes), `changed` (the two part somewhere), `not_reached`
   (the changed code ran in no play, or nothing got far enough to tell), `part` (nothing a person sees differs, and only some of
-  the changed places ran: nobody looked at the others, and the change may show there), `same` (all of it ran, or nobody can tell, and nothing a person sees differs), `none` (there is no evidence to read).
+  the changed places ran, or only places that use what changed: nobody looked at the others, and the change may show there), `same` (all of it ran, or nobody can tell, and nothing a person sees differs), `none` (there is no evidence to read).
   A change that was not reached is `not_reached` also when something else differs: then `changes` is empty and the rest is in `set_aside`.
 - `reached.known` is false when nobody can tell: the app was not marked. `marks` are the places the change wrote and `ran` those that ran in the new version in any play; `never` names up to
-  twenty of the others. `stopped` is `{"flow", "step", "label", "says", "side"}` of the nearest flow that did not get to its end.
+  twenty of the others. `stopped` is `{"flow", "step", "label", "says", "side"}` of the nearest flow that did not get to its end; `side` is
+  `before`, `after` or `both`. `uses` is true when only places ran that use what changed (marks whose `why` begins with `uses `): the change itself has no line that runs, so nothing differing there does not say that it was looked at.
 - `changes`, the worst first, one for each cause. `kind` is one of `crash`, `error`, `dead` (a control that does nothing), `stuck` (the steps cannot go on; where they only miss words on a page that is as full as the old one, that is `gone`), `place` (another page comes), `only_new`
   (the old version cannot get here), `gone`, `new`, `text`, `look`, `moved`, `motion`, `slower`. `harm` is 0 for the worst and 9 for the least. `asked` is the sentence of the pull request that asks for it, or null.
 - `step` is the place of the screen in the flow's `review.json`. `act` is the input that led to it, null when it is the first screen; `way` are the inputs before, the link that opened the page first.
@@ -137,11 +138,13 @@ change reached, the one step where the two versions part, what else differs in o
 - `before` and `after` are the two ends of that step; one is null when that version never came there. `picture` is a file of the evidence. `place` is the name that the app gives its page
   (`--place PREFIX`, the beginning of a label that holds it), null when it has none.
 - `part` is the box of what differs on each side, null when it is the whole screen. `with` are other differences of the same cause, `also` the other flows that show the same.
+- `sometimes` are things that the pull request names and that differ now and then, on the way after the changed code ran, where the old version also differs from itself: a change to something that came and
+  went looks like this. No finding, and worth a look.
 - `set_aside` is what was seen and is not the change's doing, each with the reason. Nobody has to read it, and it is never dropped without a word.
 
 ## What an app can say about itself
 
-- **What ran.** A line `frostline-ran: NAME NAME` in the app's JavaScript log (`nativeLoggingHook('frostline-ran: a', 2)`, or `console.warn` where the build keeps it; less than a warning is not kept) or in its system log is no error. `review.json` has it as `ran`: for each screen the
+- **What ran.** A line `frostline-ran: NAME NAME` in the app's JavaScript log (`nativeLoggingHook('frostline-ran: a', 2)`, or `console.warn` where the build keeps it; less than a warning is not kept) or in its system log (the phone is started with `--app-logs`, and that log is read whole after the play) is no error. `review.json` has it as `ran`: for each screen the
   names that ran on the way to it, in any play of the new version; a play has each name once, where it was heard first, and `...` as the last when there were more than fit, so that a missing one says nothing. `--marks MARKS.json` (`{"marks": [{"id", "file", "line", "in", "code"}], "whole": true}`) says what the names stand for; `whole` says that every line of
   the change that can run has a mark. `"sign": "on"` names a word that the app logs every few seconds: when it was never heard, `reached.known` is false and nothing is called unreached. With `whole`, a difference that shows before any of them ran is not the change's doing.
 - **Where it is.** An element whose label begins with the `--place` prefix names the page: `place:/cart`.
