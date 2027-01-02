@@ -59,6 +59,8 @@ var (
 	ErrTakeSpace   = errors.New("no room for the recording")
 	ErrTakeBusy    = errors.New("the recording is in use")
 	ErrTakeSession = errors.New("the recording's source session is not the device's now")
+	// ErrTakeForeground comes with ErrTakeBusy for a take that a `record` without --background started.
+	ErrTakeForeground = errors.New("a call waits for the recording")
 )
 
 // TakeKeptError is ErrTakeExists where the name is held by a take that a call waited for and that its caller never confirmed. Device is
@@ -293,6 +295,10 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 			", and nothing said that it arrived. It may come from another machine that uses your account",
 			map[string]any{"next": takeStatus(r.out(), kept.Device).
 				Hint("record into another folder. If the recording on the box is yours, the same call with --stop in place of --status returns it")}))
+	case errors.Is(err, ErrTakeForeground):
+		return r.refuse(cliFail("busy", "the recording into "+r.out()+" runs in the foreground of another command, or is still ending: nothing was changed",
+			map[string]any{"next": takeStatus(r.out(), "").Hint("it ends after its --seconds, or with Ctrl-C in that command: then --stop with the same folder returns it. " +
+				"Start a recording with --background to stop it from elsewhere")}))
 	case errors.Is(err, ErrTakeBusy):
 		return r.refuse(cliFail("busy", "the recording into "+r.out()+" is still ending, or another call is using it: nothing was changed",
 			map[string]any{"next": takeStatus(r.out(), "").Hint("try again in a few seconds: the status says how far it is")}))

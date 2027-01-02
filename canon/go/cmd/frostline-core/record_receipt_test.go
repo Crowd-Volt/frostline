@@ -281,7 +281,7 @@ func TestARecordingInUseIsWaitedFor(t *testing.T) {
 		}, takeWait / 4},
 		"the word is refused as busy": {func(t *testing.T, b *takeBox, dir, word string) {
 			said := roundTrip(t, b.sock, call("record", "dev", word, nil))
-			if said.exit == nil || said.exit.Error == nil || said.exit.Error.Code != wire.CodeBusy || !strings.Contains(said.out+said.errText, dir+" is still ending") || len(b.takes(t)) != 1 {
+			if said.exit == nil || said.exit.Error == nil || said.exit.Error.Code != wire.CodeBusy || !strings.Contains(said.out+said.errText, "or is still ending") || len(b.takes(t)) != 1 {
 				t.Fatalf("%+v %s%s", said.exit, said.out, said.errText)
 			}
 		}, 2 * takeWait},
@@ -297,6 +297,11 @@ func TestARecordingInUseIsWaitedFor(t *testing.T) {
 				t.Fatalf("said %v: %q %q, on the box %v", words, next, note, b.takes(t))
 			}
 		}, takeWait + time.Second},
+		"a stop from elsewhere says whose it is": {func(t *testing.T, b *takeBox, dir, _ string) {
+			if got := b.front(t, "dev", map[string]any{"out": dir, "stop": true}, nil); got.code == 0 || !strings.Contains(got.out, "runs in the foreground of another command") || len(b.takes(t)) != 1 {
+				t.Fatalf("%+v", got)
+			}
+		}, takeStopWait + 2*time.Second},
 		"a repeat waits": {func(t *testing.T, b *takeBox, dir, _ string) {
 			if again := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, nil); again.code != 1 || !strings.Contains(again.out, "record --status "+dir) {
 				t.Fatalf("%+v", again)

@@ -222,6 +222,14 @@ func NameTake(take *os.Root, out string, foreground bool) {
 	_ = take.WriteFile(takeOut, []byte(out), 0o600)
 }
 
+// TakeInUse is busy for a take that somebody has open: waited with it when a call waits for the take, and may be the one that has it.
+func TakeInUse(take *os.Root, busy, waited error) error {
+	if _, err := take.Lstat(TakeForeground); err == nil {
+		return fmt.Errorf("%w: %w", busy, waited)
+	}
+	return busy
+}
+
 // KeptTake says a take that a call waited for holds its name with nobody at it: its recorder is gone and no call has it open. device is
 // the one it was recorded on ("" is the account's default), made when it began.
 func KeptTake(take string, bad error) (device string, made time.Time, kept bool) {
