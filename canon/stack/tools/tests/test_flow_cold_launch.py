@@ -169,6 +169,21 @@ class PublicSelection(unittest.TestCase):
             self.run_flow()
         self.assertNotIn('His', str(refused.exception))
 
+    def test_an_app_without_an_owner_is_the_callers_and_one_that_somebody_shared_is_not(self) -> None:
+        """each account's core has its own registry, and its `app add` records no adder; only an older kit's registry names another"""
+        import frostline_sessions as SS
+        with patch.dict(os.environ, {'FROSTLINE_FLOW_ACCOUNT': 'mia'}):
+            for records, mine in (({}, True), ({'Example': {'by': None}}, True), ({'Example': {'by': 'mia'}}, True), ({'Example': {'by': 'bob'}}, False)):
+                with self.subTest(records=records), patch.object(SS, 'app_records', return_value=records):
+                    if mine:
+                        self.assertEqual(self.run_flow()['app']['name'], 'Example')
+                        continue
+                    self.up.reset_mock()
+                    with self.assertRaisesRegex(F.Fail, 'none of your added apps') as refused:
+                        self.run_flow()
+                    self.assertNotIn('Example', str(refused.exception))
+                    self.up.assert_not_called()
+
     def test_a_flow_that_starts_nothing_and_a_phone_that_is_up_choose_no_app(self) -> None:
         self.flow.write_text('appId: test.example\n---\n- tapOn: {point: "1,1"}\n')
         header, steps = F.flow_load(self.flow)

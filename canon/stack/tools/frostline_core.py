@@ -15429,6 +15429,8 @@ def flow_app_by_id(header: dict[str, Any], steps: list[dict[str, Any]]) -> dict[
     if IN_RUN or not bundle or not starts([*(header.get('onFlowStart') or []), *steps]):
         return None
     mine = os.environ.get('FROSTLINE_FLOW_ACCOUNT')   # the core says whose call this is
+    # no owner is the caller's own: each account has a core and a registry of its own (on a team box too), whose `app add` records no adder;
+    # an older kit's registry can name somebody else, and those do not count
     own = [app for app in H.list_apps(CFG) if app.get('owner') in (None, mine)]
     hits = [app for app in own if app.get('bundle_id') == bundle]
     if len(hits) == 1:
