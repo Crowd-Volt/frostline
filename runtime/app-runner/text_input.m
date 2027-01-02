@@ -1037,6 +1037,12 @@ static void tree_set_label(NSMutableDictionary *node, NSString *label, tree_stat
     if (prefix.length > TREE_STRING_LIMIT) s->label_extra_remaining -= prefix.length - TREE_STRING_LIMIT;
 }
 
+/* what an element is now: a chosen tab or segment, and that it is a switch, whose value "1" means on */
+static void tree_set_state(NSMutableDictionary *node, UIAccessibilityTraits traits) {
+    if (traits & UIAccessibilityTraitSelected) node[@"selected"] = @YES;
+    if (traits & UIAccessibilityTraitToggleButton) node[@"toggle"] = @YES;
+}
+
 /* A tree read lists at most TREE_MAX_NODES nodes, visits at most TREE_MAX_VISITS views and scans (visits plus views it skipped)
  * at most TREE_MAX_SCANNED: the stock limits, unchanged, so a screen that fitted before still does. The walk goes from the bottom
  * of the z-order up, so a cut takes the frontmost layer first: a sheet, an alert or the top window. When it was cut, a second
@@ -1803,7 +1809,7 @@ static int tree_ax_answer(void *walk, long index) {
     if (traits & UIAccessibilityTraitLink) n[@"link"] = @YES;
     if (traits & UIAccessibilityTraitHeader) n[@"header"] = @YES;
     if (traits & UIAccessibilityTraitStaticText) n[@"statictext"] = @YES;
-    if (traits & UIAccessibilityTraitSelected) n[@"selected"] = @YES;
+    tree_set_state(n, traits);
     if (traits & UIAccessibilityTraitNotEnabled) n[@"disabled"] = @YES;
     if (!element) n[@"container"] = @YES;
     if (s->ax_hidden > 0) n[@"axhidden"] = @YES;   /* lab 4 L4-0150 */
@@ -2085,6 +2091,7 @@ static void tree_walk(UIView *v, CGRect clip, int depth, NSInteger parent, BOOL 
         if (button) n[@"button"] = @YES;
         /* lab 4 t85: Maestro's `enabled:` selectors; React Native marks a disabled Pressable with this trait */
         if ((traits & UIAccessibilityTraitNotEnabled) || ([v isKindOfClass:[UIControl class]] && !((UIControl *)v).enabled)) n[@"disabled"] = @YES;
+        tree_set_state(n, traits);
         if (hosted) n[@"hosted"] = hosted;
         if (field) n[@"field"] = @YES;
         if (secure) n[@"secure"] = @YES;
@@ -2337,8 +2344,9 @@ static void tree_into(NSMutableDictionary *result, BOOL all, double budget, long
         if (!hosted_skip) {
             tree_walk(w, screen, 0, -1, YES, &state);
             tree_name_fields(&state, first);   /* lab 4 L4-0145 */
-            /* lab 2 t116: in a hosted tree, each node names its window (the CLI places a remote view controller's window) */
-            if (FROSTLINE_HOSTED_TREE) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(summary.count);
+            /* lab 2 t116: in a hosted tree, each node names its window (the CLI places a remote view controller's window); in the app's own those of
+             * the windows above the first do (a selector takes the front window's match first, and nameless windows are not in the tree) */
+            if (FROSTLINE_HOSTED_TREE || summary.count) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(summary.count);
         }
         NSMutableDictionary *row = [@{@"cls": @(class_getName([w class])), @"level": tree_num(w.windowLevel),
                                       @"hidden": @(w.hidden), @"key": @(w.isKeyWindow), @"scene": @(w.windowScene != nil),
@@ -2370,7 +2378,7 @@ static void tree_into(NSMutableDictionary *result, BOOL all, double budget, long
                 if ([state.entered containsObject:w]) tree_walk_front(w, screen, &state);
                 else tree_walk(w, screen, 0, -1, YES, &state);   /* a window the cut never reached */
                 tree_name_fields(&state, first);
-                if (FROSTLINE_HOSTED_TREE) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(index);
+                if (FROSTLINE_HOSTED_TREE || index) for (NSUInteger j = first; j < state.nodes.count; j++) state.nodes[j][@"wi"] = @(index);
             }
             if (index < summary.count && state.nodes.count > first)
                 summary[index][@"nodes"] = @([summary[index][@"nodes"] unsignedIntegerValue] + (state.nodes.count - first));

@@ -4,7 +4,7 @@
 // one Frostline device.
 //
 // Design: a private note, security read SEC-agent-device.md. Each request is translated into the ordinary
-// verbs (up, status, app list, look, tap, type, swipe, key) through the same caller the front uses for any call: the core on
+// verbs (up, status, app list, look, tap, type, swipe, key, and device for its settings) through the same caller the front uses for any call: the core on
 // this machine, or serve through the context chosen at launch, so serve's token scope, device pin, audit and revoke apply
 // unchanged and serve gains nothing. What this package adds is the listener and its own guards:
 //
@@ -20,9 +20,11 @@
 //     before their body is read;
 //   - screenshots are kept in memory, one-shot, and no request names a path on this machine.
 //
-// Slice 1 serves health, devices, capabilities, open, close, snapshot, press/click, fill, type, scroll, back, screenshot and
-// the lease calls; every other command, and every flag a command does not read that asks for something, answers
-// UNSUPPORTED_OPERATION and runs nothing. A secure field (the core's row: role field, the secure field label) gets its text
+// It serves health, devices, capabilities, open, close, snapshot, press/click, fill, type, scroll, back, screenshot, wait,
+// find, is, get, alert, longpress, swipe, focus, home, appstate, shake, orientation, clipboard, keyboard, settings and the lease
+// calls; every other command, and every flag a command does not read that asks for something, answers UNSUPPORTED_OPERATION and
+// runs nothing. open takes a link too (a scheme and ://, never file:), which iOS hands to the app that claims it.
+// The adapter stops nothing but the Safari that a web link of the same session started, when that session opens an app again. A secure field (the core's row: role field, the secure field label) gets its text
 // as a secret on the type verb's stdin, never in an argument. Text goes as plain only into a field the session's own frame
 // shows is plain; any other target is read from the screen, and a secure field on it makes the text a secret (focus).
 package agentdevice

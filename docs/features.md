@@ -151,6 +151,10 @@ device.
 frostline agent-device --device d1 -- agent-device snapshot -i
 ```
 
+It finds elements by what they show (`press 'role=button label="Log in"'`), waits for them (`wait id=cart`), checks them
+(`is visible id=cart`) and answers alerts (`alert accept`). It also swipes, opens links, turns the phone, uses the clipboard and
+changes settings (`settings appearance dark`).
+
 ## Check it
 
 **Read the screen.** `look` lists what a person sees, with a point for each item. `--out` saves the picture.
@@ -237,7 +241,19 @@ ffmpeg -framerate 60 -pattern_type glob -i 'film/*.png' -pix_fmt yuv420p film.mp
 
 While the app is frozen, `frostline look --scale native` takes a sharp picture of the frame it is held at.
 
-**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4 (needs `ffmpeg`).
+**See what a tap sets off, in one picture.** `--frames` draws up to 24 frames on one sheet, in order, each with its time in
+milliseconds. The app is stepped frame by frame until the screen stands still, so no frame is missed on a busy machine. It takes
+5 to 20 seconds.
+
+```sh
+frostline tap "Open" --frames 8 --out open.png
+```
+
+In a script, `d.tap("Open", {frames: 8})` attaches the sheet to the answer.
+
+**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4
+with the app's sound in it (needs `ffmpeg`); `--native` takes the frames at the phone's own resolution,
+and `--touches` draws a dot into the video wherever a finger was, so whoever watches it sees what was tapped.
 
 ```sh
 frostline record take --seconds 5 --video
@@ -271,6 +287,7 @@ Everything is drawn on the CPU, so frame rates are not those of an iPhone. `fram
 | fold an [iPhone Duo](compatibility.md#iphone-duo) | `frostline device posture closed`, `half` or `open` |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |
+| drive a recorded track | `frostline device location route trip.gpx` (at its own average speed; `--speed` for another) |
 | grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` (`location` and `location-always` too) |
 | answer an app that asks for Face ID | `frostline device face-id enroll` once, then `frostline device face-id match` or `no-match` when iOS's sheet is up |
 | deliver a push notification | `frostline device push com.example.myapp payload.json` |
@@ -430,7 +447,26 @@ Frostline runs a subset of Maestro:
 | **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
 | **Not supported** | `runScript`, `evalScript`, airplane mode, the AI commands |
 
+A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
+what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
+
 `--dry-run` checks a file without running it, and names anything that is not supported.
+
+**Save what you just did as a flow.** Use the app once, by hand, with commands or through an agent, and then write it down. There
+is nothing to start before.
+
+```sh
+frostline relaunch --clear-state
+frostline tap "Log in" && frostline type "ada@example.test" --into Email --submit
+frostline expect --visible "Welcome"
+frostline test save login.yaml
+frostline test flow login.yaml
+```
+
+Every call that worked since the app's last start is a step. A tap is written by the identifier of what it hit, else by its words,
+and by its place only when it hit nothing that has a name. `wait` and `expect` become checks. A flow without a check only walks
+through, and the answer says so. Text typed with `--secret` or into a password field is not in the file, and neither are links: the
+flow asks for them as variables, for `--env-file`. What a flow has no step for, like a pinch, stands in it as a comment.
 
 **Run your XCTest and XCUITest bundles.** Build them with Xcode or with our [build tools](../buildkit/docs/tests.md)
 (`build-for-testing`), then run them on Linux.

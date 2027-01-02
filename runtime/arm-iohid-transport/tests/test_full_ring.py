@@ -101,6 +101,7 @@ static _Atomic(cv_iohid_router) injector_router;
 static int wait_for_test_finger(void) { return 0; }
 static void input_gate(void) {}
 static void input_activity(void) {}
+static void touch_seen(unsigned finger, int phase, double x, double y) { (void)finger; (void)phase; (void)x; (void)y; }
 static void display_to_scene(double *x, double *y) { (void)x; (void)y; }
 static int window_gone(uint32_t w) { (void)w; return 0; }
 static uint32_t input_window(uint32_t c, long pid) { (void)pid; return c; }

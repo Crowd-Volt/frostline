@@ -146,6 +146,8 @@ type Deps struct {
 	Host   *RuntimeReads
 	Record *Record
 	Flow   *Flow
+	// Save answers `test save` (nil: this core cannot).
+	Save service.Handler
 	// Fork is the running device a fork holds and copies: nil leaves the verb unregistered.
 	Fork ports.ForkSource
 	// Pause pauses and resumes a device: nil leaves device pause and device resume unregistered. PauseGate is the server's
@@ -244,7 +246,7 @@ func (d *Deps) Family() service.Family {
 	}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
-	test := &Test{Flow: d.Flow, Store: store, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
+	test := &Test{Flow: d.Flow, Save: d.Save, Store: store, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
 	devices := &Devices{Line: line, Reads: reads}
 	wait := &Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}
 	if jobs, ok := rt.(ports.RuntimeJobs); ok { // the runtime that boots also starts its jobs (pyruntime.Runtime)

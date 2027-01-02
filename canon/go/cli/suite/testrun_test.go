@@ -432,6 +432,17 @@ func parseCall(t *testing.T, given string) (*TestOptions, *Error) {
 	return o, problem
 }
 
+func TestTwoSuitesOfTheSameSecondHaveNamesAndFoldersOfTheirOwn(t *testing.T) {
+	a, problem := parseCall(t, `{"target":"/p","devices":2}`)
+	b, second := parseCall(t, `{"target":"/p","devices":2}`)
+	if problem != nil || second != nil {
+		t.Fatal(problem, second)
+	}
+	if a.Name == b.Name || a.Output == b.Output || !strings.HasPrefix(a.Name, "test-19700101T000000-") || !strings.HasPrefix(a.Output, "/work/frostline-test-19700101-000000-") {
+		t.Errorf("%q in %q, and %q in %q", a.Name, a.Output, b.Name, b.Output)
+	}
+}
+
 func TestTheCallOfAPartHasTheWordsOfTheCall(t *testing.T) {
 	o, problem := parseCall(t, `{"target":"/p","devices":4,"shard":"2/3","timings":"t.json","output":"out","junit":"j.xml","name":"nightly","minutes":30,
 		"max_iterations":6,"same_path":["/a","/b=/c"],"same_path_rw":true,"clear_state":false,"language":"fr-FR","xctestrun":null}`)

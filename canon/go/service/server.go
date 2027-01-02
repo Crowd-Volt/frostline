@@ -39,6 +39,7 @@ const (
 	// MaxConnsPerUID is the connections one uid may hold: each lane's ceiling of calls held and waiting (sharewait.go laneCeiling),
 	// so calls waiting in one lane never take the connections another lane was promised (REVIEW-2131 F1).
 	MaxConnsPerUID = 2*MaxCallShare + MaxStoreConns + MaxDiagCalls
+	ReadsAtOnce    = 8                       // reads that are about no device (`device list`) one uid runs at once; the next wait in line
 	QueueBound     = 16                      // calls admitted per device, running or waiting
 	MaxPendingRows = 32                      // call-log rows written at once (logCall); a row past them is skipped
 	CallReadLimit  = 5 * time.Second         // time a peer has to send its call frame after it connects
@@ -233,6 +234,7 @@ type Server struct {
 	people      Holds                        // who drives each device: a person's holds and the agents' asks, in memory
 	admitting   semaphore
 	box         *box
+	readLines   *readLines
 	devices     *devices
 	listener    *net.UnixListener // the listener Serve accepts on, so Stop can wake it
 	stopped     chan struct{}
@@ -297,7 +299,7 @@ func NewServer(config *Config) (*Server, error) {
 			return sessions.Current(context.Background(), device)
 		})
 	}
-	srv := &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
+	srv := &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), readLines: newReadLines(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}), rowWriters: make(chan struct{}, MaxPendingRows),
 		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, shareQ: map[shareLane][]*shareWaiter{}, shareCh: map[uint32]chan struct{}{}, state: Starting}
 	if sleep := srv.sleeper(); sleep != nil {
@@ -461,9 +463,12 @@ func (w frameWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// whyText is a refusal that says why, as a person reads it: what, why, and the way on when it has one.
+// whyText is a refusal as a person reads it: what, why when it says so, and the way on when it has one.
 func whyText(message string, f *Failure) string {
-	text := "frostline: " + message + "\n  " + f.Why + "\n"
+	text := "frostline: " + message + "\n"
+	if f.Why != "" {
+		text += "  " + f.Why + "\n"
+	}
 	for _, line := range f.Said().Lines() {
 		text += line + "\n"
 	}
@@ -482,10 +487,8 @@ func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure
 		// a script's caller parses stdout (see deny): the object has the public class, as the pipeline's answer does
 		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code).Said(string(c.device)))
 		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
-	case f.Why != "": // a refusal that says why says the way on too
+	default: // a person reads the way on too, as a script does in the object
 		_ = c.send(wire.Err{B64: []byte(whyText(e.Message, f))})
-	default:
-		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n")})
 	}
 	_ = c.send(wire.Exit{Code: ExitFor(f.Class), Error: e})
 }
@@ -507,12 +510,12 @@ func (s *Server) handle(raw *net.UnixConn) {
 	}
 	if !s.takeSlot(kuid) {
 		s.refuse(c, "", wire.OutputHuman, limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline connections open; retry when one ends", MaxConnsPerUID),
-			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, whenOneEnds(), ""))
+			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, askAgain(), ""))
 		return
 	}
 	defer s.dropSlot(kuid)
 	if !s.admitting.TryAcquire() {
-		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections; try again"))
+		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections").WithStep(askAgain()))
 		return
 	}
 	admitted := false
@@ -793,9 +796,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"))
 		return
 	}
-	checked, flowCall := verb, verb.Name == "test" && callAction(w.Args) == "flow" // the flow and xctest actions of `test` bind their files differently
-	if flowCall {
-		checked.Name = "test flow"
+	checked, flowCall := verb, false
+	if verb.Name == "test" { // its actions bind their files differently: a flow's folder, a test's products, and none for save
+		switch action := callAction(w.Args); action {
+		case "flow", "save":
+			checked.Name, flowCall = "test "+action, action == "flow"
+		}
 	}
 	if err := checkLegacyInput(&checked, w.FDs, files); err != nil {
 		step(CeRefused)
@@ -960,7 +966,21 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	defer leave()
 	var place *turn
-	if !store {
+	switch {
+	case store:
+	case aboutNoDevice(&verb):
+		// It has no device to wait for, and no device's queue, wedge or calls are a reason to refuse it: the account's share held it
+		// already. What it may cost is bounded here, and by waiting.
+		if isRead(verb.Name) {
+			leaveReads, full := s.readLines.enter(ctx, s.stopped, p.UID, shareWait(w.DeadlineMS))
+			if full != nil {
+				step(CeRefused)
+				s.refuse(c, string(w.Verb), w.Output, full)
+				return
+			}
+			defer leaveReads()
+		}
+	default:
 		// The device's actor decides when the call runs: a mutation's turn, the settle of the last input for a call that reads or
 		// changes the screen, and what that input left for this call to carry (actor.go, domain/device).
 		place, berr = s.devices.admit(ctx, device, deviceCallOf(id, &verb, args.Sub(), readsNow(args), overtakes(args), p, class, deadline), cancel)
@@ -1116,6 +1136,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		freeCall()
 		tailEnd() // the settle goes on after the reply, under the device's turn this call still holds
 	}
+}
+
+// aboutNoDevice reports a verb that neither acts on a device nor reads one's screen, whatever device its caller works on
+// (`device list`, `app list`, `app add`): it takes no place in a device's queue.
+func aboutNoDevice(verb *Verb) bool {
+	return verb.Guard.DeviceGate == "exempt" && !settlesFirst(verb) && !carriesPrevious(verb.Name)
 }
 
 // deviceCallOf is the call as its device's actor sees it. now is a read of the screen as it is (readsNow): it waits for no settle

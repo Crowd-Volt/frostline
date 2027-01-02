@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/internal/events"
 	"frostline/ports"
 )
 
@@ -210,15 +211,25 @@ func TestTheStopRecordNamesTheCoreWhenNoProcessAsked(t *testing.T) {
 	}
 }
 
-// holder starts a process that holds lock as `frostline exec` holds its slot, and its record in the slot's file.
-func holder(t *testing.T, slots, slot, session string, start int64) *exec.Cmd {
+// inodeOf is the pidfs inode of a running process: what a record of Python's keeps beside its pid.
+func inodeOf(t *testing.T, pid int) uint64 {
 	t.Helper()
-	cmd, _ := holderWith(t, slots, slot, session, start, "")
+	ino, ok := events.Inode(pid)
+	if !ok {
+		t.Skip("this kernel's pidfds have no inode of their own")
+	}
+	return ino
+}
+
+// holder starts a process that holds lock as `frostline exec` holds its slot, and its record in the slot's file.
+func holder(t *testing.T, slots, slot, session string, ino uint64) *exec.Cmd {
+	t.Helper()
+	cmd, _ := holderWith(t, slots, slot, session, ino, "")
 	return cmd
 }
 
 // holderWith is holder whose process first starts child (a shell command) below itself, as a tool an exec runs does.
-func holderWith(t *testing.T, slots, slot, session string, start int64, child string) (*exec.Cmd, int) {
+func holderWith(t *testing.T, slots, slot, session string, ino uint64, child string) (*exec.Cmd, int) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "python3", "-c", //nolint:gosec // the test's own holder
 		"import fcntl,subprocess,sys,time\nf=open(sys.argv[1],'w')\nfcntl.flock(f,fcntl.LOCK_EX)\n"+
@@ -237,10 +248,10 @@ func holderWith(t *testing.T, slots, slot, session string, start int64, child st
 		t.Fatalf("the holder said %q", line)
 	}
 	kid, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "held ")))
-	if start == 0 {
-		start = startTicks(cmd.Process.Pid)
+	if ino == 0 {
+		ino = inodeOf(t, cmd.Process.Pid)
 	}
-	rec := map[string]any{"pid": cmd.Process.Pid, "start": start, "program": "xcodebuild", "session": session}
+	rec := map[string]any{"pid": cmd.Process.Pid, "ino": ino, "program": "xcodebuild", "session": session} // as frostline_exec.slot_record
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -613,8 +624,8 @@ func TestAListedDescendantThatIsNoLongerTheHoldersIsNotPinned(t *testing.T) {
 	t.Cleanup(func() { _ = stranger.Process.Kill(); _ = stranger.Wait() })
 	slots := t.TempDir()
 	tool := holder(t, slots, "0", "s1", 0)
-	start := startTicks(tool.Process.Pid)
-	victims, ok := pinVictims(tool.Process.Pid, &start, []int{tool.Process.Pid, stranger.Process.Pid})
+	ino := inodeOf(t, tool.Process.Pid)
+	victims, ok := pinVictims(tool.Process.Pid, ino, []int{tool.Process.Pid, stranger.Process.Pid})
 	if !ok {
 		t.Fatal("the holder was not pinned")
 	}
@@ -624,9 +635,11 @@ func TestAListedDescendantThatIsNoLongerTheHoldersIsNotPinned(t *testing.T) {
 			t.Fatal("a process that is not below the holder was pinned")
 		}
 	}
-	wrong := start + 1
-	if _, ok := pinVictims(tool.Process.Pid, &wrong, nil); ok {
-		t.Fatal("a holder with another start was pinned")
+	if _, ok := pinVictims(tool.Process.Pid, ino+1, nil); ok {
+		t.Fatal("a holder with another inode was pinned")
+	}
+	if _, ok := pinVictims(tool.Process.Pid, 0, nil); ok {
+		t.Fatal("a holder whose record has no inode was pinned")
 	}
 }
 

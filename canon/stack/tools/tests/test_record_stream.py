@@ -90,7 +90,7 @@ class Stream(unittest.TestCase):
         def remux(argv, out, redact) -> None:   # no ffmpeg here: the fake encoder's file stands for the finished MP4 (test_record_video.py)
             (Path(out) / REC.VIDEO).write_bytes((Path(out) / REC.VIDEO_UNFINISHED).read_bytes())
 
-        patch = mock.patch.object(REC, '_write_video', remux)
+        patch = mock.patch.object(REC, 'write_video', remux)
         patch.start()
         self.addCleanup(patch.stop)
         self.d = Path(tempfile.mkdtemp(prefix='fl-rs-'))
@@ -178,7 +178,8 @@ class Stream(unittest.TestCase):
             now += round(seconds * 1e9)
 
         clock = SimpleNamespace(CLOCK_MONOTONIC=time.CLOCK_MONOTONIC,
-                                clock_gettime_ns=lambda _: now, monotonic=lambda: now / 1e9, sleep=sleep)
+                                clock_gettime_ns=lambda _: now, monotonic=lambda: now / 1e9,
+                                monotonic_ns=lambda: now, sleep=sleep)
         self.host.mkdir()
         (self.host / REC.NATIVE_RAW).write_bytes(bytes(20))
         stream = REC.FrameStream(self.host, self.out, 'fast', pace=lambda ns: ns)

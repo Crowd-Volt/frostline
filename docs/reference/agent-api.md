@@ -106,10 +106,10 @@ Example: d.look({zoom: "General"})
 ### `d.tap`
 
 ```ts
-d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions; strict?: boolean }): FrostlineAction
+d.tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; expect?: Conditions; strict?: boolean }): FrostlineAction
 ```
 
-Tap a label, accessibility ID, fresh ref, visible text or screen point.
+Tap a label, accessibility ID, fresh ref, visible text or screen point. {frames: 8} also attaches one picture with 8 frames of what the tap sets off, each with its time: an animation, a flash, a page that comes in.
 Example: d.tap("General", {expect: {visible: "About"}})
 Example: d.tap({x: 200, y: 400})
 
@@ -662,6 +662,16 @@ d.test.flow(options: { file: string; output?: string; strict?: boolean; dryRun?:
 
 Run a Maestro YAML flow and retain its results. file is a path in the folder a script reads files from, ~/.local/state/frostline/code-mode-files for your own runs; a refusal names the folder. The reply's flow_run names the run and the states its flow declares: d.up(app, {state: RUN + ":" + STATE}) starts a device at one of them. until: STATE or a step number runs only the steps up to it.
 Example: d.test.flow({file: "flows/login.yaml", app: "MyApp"})
+
+### `d.test.save`
+
+```ts
+d.test.save(options?: { out?: string; all?: boolean }): FrostlineSavedTest
+```
+
+What was done on the device since its app was last started, as a Maestro flow that d.test.flow runs (and Maestro on a Mac). Nothing has to be started before: do it once, then save it. Without a file the reply's flow is the text. Taps are named by identifier or words, expect and wait become checks; checks 0 means that it only walks through: add one and save again. needs are the variables that it asks for (a secret, a link). all: the whole run.
+Example: d.test.save().flow
+Example: d.relaunch(); d.tap("Log in"); d.expect({visible: ["Welcome"]}); d.test.save("login.yaml")
 
 ## d.artifacts
 

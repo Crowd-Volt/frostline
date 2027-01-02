@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,8 @@ type Test struct {
 	Extract  ports.TreeExtractor
 	// Work makes the folders a call stages in: the core's private one, and the one the guarded worker and the device read.
 	Work ports.Workspace
+	// Save answers `test save` (observeverbs.TestSave); nil: this core cannot.
+	Save service.Handler
 	// Flow answers `test flow`: the same verb, the same gate.
 	Flow *Flow
 	// Store is the app registry: a flow's --app names one of its apps, which the flow launches (unused.go); nil: none is stamped.
@@ -71,6 +74,10 @@ func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	case *schema.TestXctestHeadlessArgs:
 		if args != nil {
 			return h.headless(ctx, c, started, args)
+		}
+	case *schema.TestSaveArgs:
+		if args != nil && h.Save != nil {
+			return h.Save(ctx, c)
 		}
 	case *schema.TestFlowArgs:
 		if args != nil && h.Flow != nil {
@@ -490,7 +497,8 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	name := deref(args.Name)
 	if !list {
 		if name == "" {
-			name = "test-" + h.now().UTC().Format("20060102T150405")
+			// two runs may begin in the same second, and a name is used once
+			name = "test-" + h.now().UTC().Format("20060102T150405") + "-" + strings.ToLower(rand.Text()[:6])
 		}
 		if !testNameRE.MatchString(name) {
 			return h.refuse(c, started, cliFail("usage", "name must match [0-9A-Za-z.-]+", nil))

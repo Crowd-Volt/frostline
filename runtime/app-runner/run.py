@@ -12434,6 +12434,8 @@ def main(config=DEFAULT_CONFIG):
             record['scene_user_interface_style'] = {'env': 'FROSTLINE_SCENE_USER_INTERFACE_STYLE=' + args.user_interface_style,
                                                     'setter': 'UIMutableApplicationSceneSettings setUserInterfaceStyle:',
                                                     'origin': 'SpringBoard scene-settings appearance (simctl ui appearance)'}
+        if (record.get('xct') or {}).get('ui_target'):   # uitest_appearance.h: XCUIDevice.shared.appearance changes the phone
+            env['FROSTLINE_CHILD_ENV_FROSTLINE_UITEST_APPEARANCE'] = args.user_interface_style or 'light'
         # lab 3 v55 L3-0306: the host launches the scene foreground-inactive (systemAnimation) and activates it after the
         # app's first commit, as SpringBoard does.
         record['scene_launch'] = 'inactive-then-active-after-first-commit'
@@ -13372,7 +13374,7 @@ def main(config=DEFAULT_CONFIG):
                 iohid_sources = SRC / 'arm-iohid-transport'
                 for name in ['iohid_transport.h', 'iohid_ring.h', 'iohid_transport.c',
                              'iohid_scratch_serializer.h', 'iohid_scratch_serializer.c',
-                             'iohid_touch_injector.h', 'iohid_touch_injector.m', 'plan_claim.h', 'person_keys.h']:
+                             'iohid_touch_injector.h', 'iohid_touch_injector.m', 'plan_claim.h', 'touch_log.h', 'person_keys.h']:
                     record['display_provider']['sources']['arm-iohid-transport/' + name] = sha(iohid_sources / name)
                 obj = run / 'iohid-transport.o'
                 display_command('iohid-transport-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator',

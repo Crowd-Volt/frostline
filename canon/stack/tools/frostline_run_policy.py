@@ -89,6 +89,7 @@ VERBS: dict[str, str | tuple[str, ...]] = {
     "wait": "drive",
     "expect": "drive",
     "test flow": "drive",
+    "test save": "drive",
     "net": "drive",
     "net status": "drive",
     "autopsy": "drive",
