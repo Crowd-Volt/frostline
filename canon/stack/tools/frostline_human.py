@@ -770,7 +770,7 @@ def failure(ui: 'UI', cmd: str | None, kind: str | None, message: str | None, ex
         lines.append('  ' + why)
     if nxt:
         lines.append('  %s  %s' % (_dim(ui, 'Next:'), ui.c('1', nxt)))
-    for alt in dict.fromkeys((extra or {}).get('or') or []):   # lab 4 L4-0254: the other ways out, one per line
+    for alt in dict.fromkeys([*((extra or {}).get('or') or []), *((extra or {}).get('next_options') or [])]):   # lab 4 L4-0254: the other ways out, one per line
         if alt != nxt:
             lines.append('  %s  %s' % (_dim(ui, 'Or:  '), alt))
     if extra and extra.get('hint'):

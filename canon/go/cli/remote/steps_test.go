@@ -28,6 +28,7 @@ func TestTheCommandsOfAnAnswerNameTheContextOfTheCall(t *testing.T) {
 			`{"ok": false, "message": "no \"next\": frostline status", "next": "frostline --device d1 tap 'a & b'", "or": ["frostline status", "sudo reboot"], "hint": "frostline up"}` + "\n",
 			`{"ok": false, "message": "no \"next\": frostline status", "next": "frostline --context 'my box' --device d1 tap 'a & b'", "or": ["frostline --context 'my box' status","sudo reboot"], "hint": "frostline up"}` + "\n",
 		},
+		"next_options": {`{"next_options":["frostline look","frostline status"]}`, `{"next_options":["frostline --context 'my box' look","frostline --context 'my box' status"]}`},
 		"words": {
 			"x No.\n  Next:  frostline --device d1 status\n  Or:    frostline look\n  Hint:  look again\n",
 			"x No.\n  Next:  frostline --context 'my box' --device d1 status\n  Or:    frostline --context 'my box' look\n  Hint:  look again\n",

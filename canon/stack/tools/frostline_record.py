@@ -1524,10 +1524,14 @@ def motion_pace(t_ms, ts_n=1, fps=PACE_FPS):
     out['suggest_time_scale'] = nxt = max(2, int(ts_n) * 2)
     budget = ('at time scale %d the app has %d x %.1f = %.0f host ms to draw each frame' % (ts_n, ts_n, slot, ts_n * slot)
               if ts_n > 1 else 'this device runs at real time: the app has %.1f ms to draw each frame' % slot)
+    # a phone at a time scale cannot be frozen, so its next try is a larger scale; any other phone is stepped
+    again = (f'Take it again at time scale {nxt} (frostline up APP --time-scale {nxt}): more frames means the device was too slow at '
+             'this scale, the same count means the app draws this few' if ts_n > 1 else
+             f'To see every frame, step it: frostline frame freeze, the input, frostline frame step {min(600, max(60, expected))} '
+             "--scale native --out DIR. Each frame waits until it is drawn, so one that stays the same is the app's own")
     out['line'] = ('%d frames presented in %.0f ms of motion (app time) where a %g fps motion would show about %d; longest hold %.0f ms '
-                   '(%d frames). %s. Take it again at time scale %d (frostline up APP --time-scale %d): more frames means the '
-                   'device was too slow at this scale, the same count means the app draws this few' % (
-                       len(t), span, fps, expected, hold, out['longest_hold_frames'], budget[0].upper() + budget[1:], nxt, nxt))
+                   '(%d frames). %s. %s' % (
+                       len(t), span, fps, expected, hold, out['longest_hold_frames'], budget[0].upper() + budget[1:], again))
     return out
 
 

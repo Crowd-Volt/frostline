@@ -324,7 +324,7 @@ func stringOf(e ast.Expr) string {
 }
 
 // nextKey is a member of an answer that holds a next step, or a list of them.
-var nextKey = regexp.MustCompile(`^(?:next|or|[a-z_]+_(?:next|or))$`)
+var nextKey = regexp.MustCompile(`^(?:next|or|next_options|[a-z_]+_(?:next|or))$`)
 
 func isNext(e ast.Expr) bool {
 	if index, ok := e.(*ast.IndexExpr); ok {

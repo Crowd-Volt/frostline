@@ -214,6 +214,20 @@ frostline frame step 10 --out frames/
 frostline frame resume
 ```
 
+**Film every frame of a transition, sharp.** An input sent to a frozen app plays as you step. `--scale native` saves each frame
+at the app's own resolution (1206x2622 on an iPhone 17) in place of 402x874. No frame can be missed, however busy the
+machine is, because the app's clock waits for each one.
+
+```sh
+frostline frame freeze
+frostline tap 200 400
+frostline frame step 60 --scale native --out film/
+frostline frame resume
+ffmpeg -framerate 60 -pattern_type glob -i 'film/*.png' -pix_fmt yuv420p film.mp4
+```
+
+While the app is frozen, `frostline look --scale native` takes a sharp picture of the frame it is held at.
+
 **Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4 (needs `ffmpeg`).
 
 ```sh
@@ -235,14 +249,8 @@ console.log(take.presented, take.missed, take.moved);
 frostline frame stats --seconds 5
 ```
 
-**Slow the device's clock,** so that a busy machine still shows every frame. [Slow motion](../canon/docs/TIME-SCALE.md)
-
-```sh
-frostline up MyApp --time-scale 4
-```
-
-Limits: everything is drawn on the CPU, so frame rates are not those of an iPhone. `frame stats` counts an app's frame rate
-only while it draws with Metal.
+Limits: a sharp step takes about 0.2 s per frame, a step at 1x about 0.06 s. One command steps at most 600 frames.
+Everything is drawn on the CPU, so frame rates are not those of an iPhone. `frame stats` counts an app's frame rate only while it draws with Metal. `up --time-scale` is deprecated: [what replaces it](../canon/docs/TIME-SCALE.md).
 
 ## Change device conditions
 

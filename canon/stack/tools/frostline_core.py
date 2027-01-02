@@ -4200,7 +4200,7 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
     nxt = ERR.Step('device', 'list', *private, hint='it says who holds what: end one that you no longer need')
     if reason == 'memory' and b.get('device_ram_gb') == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
         nxt = ERR.Step('wait', '--for', 'cache-ready', hint='then the same up: with the shared cache a device needs a quarter of the memory', ways=[nxt])
-    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt, limit=lim)
+    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt, next_options=nxt, limit=lim)
 
 
 def admit_wait(app=None, wait_s=None, evict=True, uncached: bool = False):

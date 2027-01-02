@@ -225,6 +225,11 @@ def settled(answer: Any, device: str | None = None) -> Any:   # noqa: ANN401 - w
         if isinstance(step, str) and not isinstance(step, Command) and (answer.get('ok') is False or step.startswith('frostline ')):
             step = step_of(answer)
             answer.pop('next')
+        # next_options: 0.2.0's name for `or`, in the four refusals that had it (a full box, a home that is not ready in time, a launch that ended
+        # early, a kit that differs from its manifest). It stands beside `or` for ONE release, so that a script of 0.2.0 goes on; the version
+        # after that one has it no more. docs/agents.md says so to whoever reads it; no new refusal gets it (tests/test_next_gate.py)
+        if isinstance(options := answer.get('next_options'), Step):
+            answer['next_options'] = commands_of(options.said(device))
         if isinstance(step, Step):
             for key in ('next', 'hint', 'or'):
                 answer.pop(key, None)
@@ -406,7 +411,8 @@ def verify_failed(verifier, output):
                   'first_problem': first, 'problems': len(problems),
                   'next': Step('doctor', hint='the full list. A rollback goes back to the previous kit, setup --derive makes the runtime again when the '
                                               'problem is there and not in the kit, and update --from TARBALL --force-derive installs this kit again',
-                               ways=[Step('update', '--rollback'), Step('setup', '--derive')])})
+                               ways=[Step('update', '--rollback'), Step('setup', '--derive')]),
+                  'next_options': Step('setup', '--derive', ways=[Step('doctor')])})
 
 
 def _owner(st):
@@ -522,7 +528,7 @@ def home_not_ready(budget, ph, cache, state=None):
     others = Step('down', ways=[Step('autopsy')])   # (this launch is the caller's own: `up` started it and waited for it)
     nxt = Step(*nxt.commands[0][1:], hint=nxt.hint + '. down stops this launch, autopsy says more if it never gets there',
                ways=[*(Step(*way[1:]) for way in nxt.commands[1:]), others])
-    return (msg, {'stage': name, 'stage_age_s': age, 'shared_cache_state': cache_state, 'session_state': state, 'next': nxt})
+    return (msg, {'stage': name, 'stage_age_s': age, 'shared_cache_state': cache_state, 'session_state': state, 'next': nxt, 'next_options': others})
 
 
 # `frostline _prewarm` says this on its error output while it waits for a person's phone; setup passes the line on (frostline_setup.overheard)
@@ -574,7 +580,8 @@ def launch_ended_early(result: object, reason: str | None = None) -> tuple[str, 
     words, nxt = PREP_STEP_WORDS.get(step or '', (None, Step('autopsy', hint='what went wrong')))
     why = words or reason or ('its step %s failed' % step if step else error) or 'no reason was recorded'
     return ('the launch ended before the home screen: %s' % why, {'why': 'ended-early', 'step': step, 'next':
-            Step(*nxt.commands[0][1:], hint=nxt.hint + "; logs --launcher has the launch's own lines", ways=[Step('logs', '--launcher')])})
+            Step(*nxt.commands[0][1:], hint=nxt.hint + "; logs --launcher has the launch's own lines", ways=[Step('logs', '--launcher')]),
+            'next_options': Step('logs', '--launcher')})
 
 
 # ------------------------------------------------------------------ tooling round 8: the line that says why, in the error
@@ -779,6 +786,8 @@ def without_private_files(answer: dict[str, Any], typed: Iterable[str] = (), **r
             answer['next'] = kept[0]
         if kept[1:]:
             answer['or'] = kept[1:]
+        if isinstance(options := answer.get('next_options'), list):
+            answer['next_options'] = [o for o in options if o in kept]
         if not kept and not answer.get('hint'):
             answer['hint'] = 'the way on needs a file that only the administrator can read'
     return hidden

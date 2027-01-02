@@ -243,10 +243,30 @@ func frameFreezeUsage(a *schema.FrameArgs) *service.Failure {
 // frameUsage is the check the server runs before any gate (service.Native.Usage).
 func frameUsage(a service.Args) *service.Failure {
 	args, ok := service.TypedArguments(a).(*schema.FrameArgs)
-	if !ok || deref(args.Action) != "freeze" {
+	if !ok {
+		return nil
+	}
+	action := deref(args.Action)
+	if args.Scale != nil && action != "step" {
+		return fail("usage", "--scale is for frame step: the scale its pictures are rendered at").WithStep(nextstep.Frostline("frame", "step", "--scale", "native"))
+	}
+	if action != "freeze" {
 		return nil
 	}
 	return frameFreezeUsage(args)
+}
+
+// frameScale is --scale as the clock takes it: the presented frame (1) unless a larger one is asked for.
+func frameScale(a *schema.FrameArgs) int {
+	switch deref(a.Scale) {
+	case "native":
+		return ports.ScaleNative
+	case "2":
+		return 2
+	case "3":
+		return 3
+	}
+	return 1
 }
 
 func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, *service.Failure) {
@@ -297,7 +317,8 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 			return nil, fail("device-failed", "the device froze but its freeze is no longer there").WithStep(nextstep.Frostline("frame", "status")), nil
 		}
 	}
-	got, final, fault := fc.dev.Step(ctx, held, n, true)
+	scale := frameScale(a)
+	got, final, fault := fc.dev.Step(ctx, held, n, scale)
 	if fault != nil {
 		return nil, failed(fault), nil
 	}
@@ -327,10 +348,10 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 		}
 		return nil, fail("usage", text).WithStep(nextstep.Frostline("frame", "step", "1")), nil
 	}
-	return fc.stepAnswer(held, got, froze, n, deref(a.Out))
+	return fc.stepAnswer(held, got, froze, n, scale, deref(a.Out))
 }
 
-func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, out string) (*object, *service.Failure, *service.Reply) {
+func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n, scale int, out string) (*object, *service.Failure, *service.Reply) {
 	id := held.Str("id")
 	var frames []*object
 	var rawFrames []json.RawMessage
@@ -446,8 +467,14 @@ func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, out str
 		}
 		flags = append(flags, fmt.Sprintf("NOT frame-exact: %d of %s frames were not exact (%s)", len(inexact), total, text))
 	}
+	if why, unsaved := unsavedFrames(frames); len(unsaved) > 0 {
+		flags = append(flags, fmt.Sprintf("NO picture of %d of %d frames (frames %s): %s", len(unsaved), len(frames), joinInts(unsaved, 20), why))
+	}
 	if len(flags) > 0 {
 		result.set("flags", flags)
+	}
+	if scale != 1 {
+		result.set("scale", pictureScale(frames))
 	}
 	if out != "" {
 		if sent := fc.m.sendFolderAs("out", pngs); sent != nil {
@@ -455,6 +482,32 @@ func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, out str
 		}
 	}
 	return result, nil, nil
+}
+
+// unsavedFrames are the frames the runner has no picture of though one was asked for, and its reason for the first.
+func unsavedFrames(frames []*object) (why string, unsaved []int) {
+	for _, frame := range frames {
+		var said string
+		if json.Unmarshal(frame.values["unsaved"], &said) != nil || said == "" {
+			continue
+		}
+		if why == "" {
+			why = said
+		}
+		k, _ := integer(frame.values["index"])
+		unsaved = append(unsaved, k)
+	}
+	return why, unsaved
+}
+
+// pictureScale is the scale the frames' pictures were rendered at (--scale native: the app's own); null when none was made.
+func pictureScale(frames []*object) any {
+	for _, frame := range frames {
+		if n, ok := integer(frame.values["scale"]); ok {
+			return n
+		}
+	}
+	return nil
 }
 
 func (fc *frameCall) resume(ctx context.Context) (*object, *service.Failure) {

@@ -117,7 +117,8 @@ class UpArgs:
         None,
         "--time-scale",
         metavar="N",
-        help="run the device clocks at 1/N (2..1000): a slow renderer completes every frame; timings report wall and app time",
+        help="deprecated: to see or film every frame, use `frostline frame step N --scale native --out DIR` on any running device. "
+        "Runs the device clocks at 1/N (2..1000); still needed for record --slowmo",
         convert=int,
     )
     scale: int | None = flag(

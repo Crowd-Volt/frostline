@@ -153,6 +153,9 @@ type ClockUnavailable struct {
 	CoreLacks bool
 }
 
+// ScaleNative asks for pictures at the scale the app draws at.
+const ScaleNative = 0
+
 // ClockControl is one device's clock control for one call: freeze, step and resume it, and read what holds it. The control folder is
 // pinned when the clock is opened and closed with it; nothing the device wrote is read.
 type ClockControl interface {
@@ -168,8 +171,11 @@ type ClockControl interface {
 	Unknown() (json.RawMessage, bool)
 	// Freeze asks the runner to freeze at hz (idle: it resumes by itself after idle seconds) and returns once it holds the clock.
 	Freeze(ctx context.Context, hz, idle int) (id string, status *ClockDoc, err *ClockFault)
-	// Step asks the freeze held for n frames (saved unless save is false) and waits for its answer, or for the freeze's end (final).
-	Step(ctx context.Context, held *ClockDoc, n int, save bool) (got, final *ClockDoc, err *ClockFault)
+	// Step asks the freeze held for n frames (saved at scale: 1 the presented frame, 2 or 3 rendered larger, ScaleNative at the app's
+	// own) and waits for its answer, or for the freeze's end (final).
+	Step(ctx context.Context, held *ClockDoc, n, scale int) (got, final *ClockDoc, err *ClockFault)
+	// Render has the held moment rendered once more, so that a sharp picture somebody asks the display host for meanwhile is taken of it.
+	Render(ctx context.Context, held *ClockDoc) *ClockFault
 	// Resume asks the freeze held to give the clock back and waits for its answer, or for the freeze's end (final).
 	Resume(ctx context.Context, held *ClockDoc) (final *ClockDoc, err *ClockFault)
 	// Ended waits for the freeze id's own final word (the clock given back), up to wait.

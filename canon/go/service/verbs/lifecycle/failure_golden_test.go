@@ -33,7 +33,7 @@ func TestEveryLifecycleRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	}
 	g.Both("launch/fields", func(c *service.Request) service.Reply {
 		return reads.refuseLaunch(c, "relaunch", fixed, cliFail("busy", "Demo is already running on device a1.", map[string]any{
-			"why": "One app runs per device at a time.", "or": []string{"frostline --device d2 up Demo"},
+			"why": "One app runs per device at a time.", "next_options": []string{"frostline status", "frostline --device d2 up Demo"},
 			"log": "/var/lib/frostline/runs/r1/launch.log", "next": "frostline status", "device": "a1"}))
 	})
 	g.Both("down/fields", func(c *service.Request) service.Reply {

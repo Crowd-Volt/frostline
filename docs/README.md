@@ -25,7 +25,8 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 | [Pull request previews](previews.md) | run the base and the head of a pull request, and see which screens changed |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
 | [Appium](../canon/docs/APPIUM.md) | drive a device from an Appium or WebdriverIO suite |
-| [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
+| [Look at animations](features.md#look-at-animations) | step an app frame by frame, sharp pictures of every frame |
+| [Time scale (deprecated)](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock, and what replaces it |
 | [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device; release builds with no Mac |
 | [Build on Linux](../buildkit/README.md) | `flb`, the build tools (alpha): build your project without a Mac, run its tests, make an `.ipa` |
 | [The Frostline laptop client](laptop.md) | drive a box from your Mac or Linux laptop: install, routes, agents, login, updates |

@@ -257,26 +257,26 @@ func (s *ObservationSession) WaitPresent(ctx context.Context, after validated.Pr
 	return value, nil
 }
 
-// ErrStandingNative refuses a native-scale picture of a device whose clock is held: DisplayHost renders one at a frame
-// step only.
-var ErrStandingNative = errors.New("a device whose clock is held renders no native-scale picture")
-
 // standing says the clock is held and nothing is stepping it, so the screen is the frame on it until the next step.
 func standing(hold ports.Hold, held bool) bool {
 	return held && (hold.State == "frozen" || hold.State == "paused")
 }
 
 // Capture reads a sealed resident frame in the pinned generation. On a device standing still (frozen, or a paused take) it
-// is the frame on screen.
+// is the frame on screen; a native-scale one is rendered from the held moment.
 func (s *ObservationSession) Capture(ctx context.Context, opts ctrl.CaptureOptions) (ctrl.Capture, error) {
+	take := func(ctx context.Context) (ctrl.Capture, error) {
+		return ctrl.CaptureFrame(ctx, s.control.AttachmentExchange(ReceiveControlAttachment), s.identity, model.DeviceID(s.session.ID), opts)
+	}
 	if standing(HeldClock(&s.session, s.uid)) {
 		if opts.Native {
-			return ctrl.Capture{}, ErrStandingNative
+			shot := take
+			take = func(ctx context.Context) (ctrl.Capture, error) { return standingShot(ctx, s.renderHeld, shot) }
+		} else {
+			opts.Held = true
 		}
-		opts.Held = true
 	}
-	capture, err := ctrl.CaptureFrame(ctx, s.control.AttachmentExchange(ReceiveControlAttachment),
-		s.identity, model.DeviceID(s.session.ID), opts)
+	capture, err := take(ctx)
 	if err != nil {
 		return ctrl.Capture{}, fmt.Errorf("capture resident framebuffer: %w", err)
 	}

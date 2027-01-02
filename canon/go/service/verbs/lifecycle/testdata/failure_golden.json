@@ -1687,12 +1687,12 @@
  },
  {
   "name": "launch/fields/json",
-  "stdout": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline --device d2 up Demo\"],\"why\":\"One app runs per device at a time.\"}\n",
+  "stdout": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"next_options\":[\"frostline status\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}\n",
   "stderr": "",
   "wire_code": "busy",
   "wire_message": "Demo is already running on device a1.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline --device d2 up Demo\"],\"why\":\"One app runs per device at a time.\"}",
+  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"next_options\":[\"frostline status\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
   "wire_data": {
    "cmd": "relaunch",
    "device": "a1",
@@ -1701,10 +1701,11 @@
    "message": "Demo is already running on device a1.",
    "ms": 1.2,
    "next": "frostline status",
-   "ok": false,
-   "or": [
+   "next_options": [
+    "frostline status",
     "frostline --device d2 up Demo"
    ],
+   "ok": false,
    "why": "One app runs per device at a time."
   },
   "exit": 4,
@@ -1717,7 +1718,7 @@
   "wire_code": "busy",
   "wire_message": "Demo is already running on device a1.",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"ok\":false,\"or\":[\"frostline --device d2 up Demo\"],\"why\":\"One app runs per device at a time.\"}",
+  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline status\",\"next_options\":[\"frostline status\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
   "wire_data": {
    "cmd": "relaunch",
    "device": "a1",
@@ -1726,10 +1727,11 @@
    "message": "Demo is already running on device a1.",
    "ms": 1.2,
    "next": "frostline status",
-   "ok": false,
-   "or": [
+   "next_options": [
+    "frostline status",
     "frostline --device d2 up Demo"
    ],
+   "ok": false,
    "why": "One app runs per device at a time."
   },
   "exit": 4,

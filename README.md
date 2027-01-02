@@ -86,7 +86,7 @@ through it, one app per run. You download WebDriverAgent from Appium. [Appium](c
 ### See every frame
 
 Freeze an app, step it one frame at a time, or record every frame it shows with its time. `frostline compare` runs one flow
-on two builds and reports what changed. [Slow motion](canon/docs/TIME-SCALE.md)
+on two builds and reports what changed. [Look at animations](docs/features.md#look-at-animations)
 
 ```sh
 frostline frame step 10 --out frames/

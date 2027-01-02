@@ -84,7 +84,7 @@ func TestTheCommandsInAWrittenAnswer(t *testing.T) {
 	t.Parallel()
 	change := func(command string) string { return command + " <&>" }
 	for line, want := range map[string]string{
-		`{"message": "\"next\": a", "next": "b", "tree_next":"c", "or": ["d", "e"], "hint": "g", "n": 1.50}` + "\n": `{"message": "\"next\": a", "next": "b <&>", "tree_next":"c <&>", "or": ["d <&>","e <&>"], "hint": "g", "n": 1.50}` + "\n",
+		`{"message": "\"next\": a", "next": "b", "tree_next":"c", "or": ["d", "e"], "next_options":["f"], "hint": "g", "n": 1.50}` + "\n": `{"message": "\"next\": a", "next": "b <&>", "tree_next":"c <&>", "or": ["d <&>","e <&>"], "next_options":["f <&>"], "hint": "g", "n": 1.50}` + "\n",
 		"  Next:  b\n":                 "  Next:  b <&>\n",
 		"  Or:    b c\n":               "  Or:    b c <&>\n",
 		"  Next  b":                    "  Next  b <&>",

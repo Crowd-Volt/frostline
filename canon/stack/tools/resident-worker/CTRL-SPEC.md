@@ -221,7 +221,8 @@ an effect: no `rid`, no request-ID log entry.
 - `timeout_ms`: 1..5000, how long to wait for DisplayHost's answer.
 
 One param is optional: `held`, only ever `true`, never together with `native`. The caller says that the host holds the
-device clock still (`frame freeze`, a paused take). DisplayHost renders at a step only, so a request would wait for a
+device clock still (`frame freeze`, a paused take). A native picture of a held device does not come through this method: the
+runner that holds the clock renders the held moment again (`render` of its frame-step control file). DisplayHost renders at a step only, so a request would wait for a
 step nobody is sending, and the screen cannot change without one. Nothing is requested: step 1 below reads `served`, and
 both `request` and `served` of the receipt are that value. The copy and its bracket are the same.
 

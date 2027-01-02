@@ -348,7 +348,7 @@ func unmask(answer map[string]any, private, public string) { unmaskUnder("", ans
 func unmaskUnder(key string, v any, private, public string) any {
 	switch x := v.(type) {
 	case string:
-		if key == "next" || key == "or" {
+		if key == "next" || key == "or" || key == "next_options" {
 			return nextstep.Renamed(x, private, public)
 		}
 		return strings.ReplaceAll(x, private, public)
