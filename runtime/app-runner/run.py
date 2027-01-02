@@ -8989,7 +8989,7 @@ def _generations(S):
                      'generation': generation, 'kept': srv is kept_server, 'app_pid': record['launch'].get('pid'),
                      'teardown': (control / 'teardown').exists(),   # lab 3 v163: the host-owned control folder
                      'log': os.path.join(sdir, 'server.log'),
-                     'log_tail': _tail_lines(run, os.path.join(sdir, 'server.log')),
+                     'log_tail': _tail_lines(run, os.path.join(sdir, 'server.log'), lines=64),   # a stack (D202) is up to 48 of them
                      'dserver_log_tail': _tail_lines(guest_root(prefix), os.path.join(prefix, 'private/var/log/dserver.log'))}
             if status < 0:
                 try:
@@ -13428,6 +13428,7 @@ def main(config=DEFAULT_CONFIG):
                      'DARLINGSERVER_RO_FILE_ENTRY_SNAPSHOT',   # lab 3 v79 D174
                      'DARLINGSERVER_PUSH_REPLY_DROP',   # lab 3 v80 D179
                      'DARLINGSERVER_STRICT',   # lab 3 v81 D183 (canon4.35)
+                     'DARLINGSERVER_FATAL_BACKTRACE',   # D202: 1 = a server that dies writes its stack behind its last line
                      'DARLINGSERVER_MACH_EVENTLINK', 'DARLINGSERVER_SHARED_ANON_EXPORT',
                      'DARLINGSERVER_D190_LOG', 'DARLINGSERVER_D190_STALE_RETIRE'):   # lab 3 v81 D180, lab 2 t67 D185 (C178)
             value = fl_switch(knob, None)

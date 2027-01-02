@@ -54,6 +54,9 @@ class RunnerSwitches(unittest.TestCase):
             self.assertIn(k, gen.runner_switches(RUNNER))
             self.assertIn(k, launch.runner_switches())
 
+    def test_the_stack_of_a_server_that_dies_is_forwarded(self) -> None:
+        self.assertIn('DARLINGSERVER_FATAL_BACKTRACE', launch.runner_switches())
+
     def test_the_accessibility_seed_veto_is_forwarded(self):
         # fix-ax-usable: #2184's FROSTLINE_UITEST_AX_SEED=0 was read from os.environ only, so a caller's veto never reached
         # run.py through `frostline up` on an installed kit (MEASURED ax-ab-spacequest)
