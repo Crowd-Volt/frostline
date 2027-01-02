@@ -1,8 +1,9 @@
 package cpuprofile
 
 import (
-	"regexp"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // glue is what the compiler made itself: it belongs to whoever calls it.
@@ -10,25 +11,25 @@ const glue = "glue made by the compiler"
 
 var (
 	noise = []struct { //nolint:gochecknoglobals // a fixed table
-		find *regexp.Regexp
+		find *lazyre.Regexp
 		with string
 	}{
-		{regexp.MustCompile(`^@objc .*`), glue},
-		{regexp.MustCompile(`\bpartial apply forwarder for `), ""},
-		{regexp.MustCompile(`^merged `), ""},
-		{regexp.MustCompile(`^.*\breabstraction thunk helper.*`), glue},
-		{regexp.MustCompile(`^outlined .*`), glue},
-		{regexp.MustCompile(`^(?:generic |function signature )?specialization <.*?> of `), ""},
-		{regexp.MustCompile(`\bclosure #(\d+) .*? in `), "closure $1 in "},
-		{regexp.MustCompile(`\bimplicit closure #\d+ .*? in `), ""},
-		{regexp.MustCompile(`\((\w+) in _[0-9A-F]{32}\)`), "$1"},
-		{regexp.MustCompile(`\(extension in \w+\):`), ""},
-		{regexp.MustCompile(`\bprotocol witness for (.*?) in conformance .*`), "$1"},
-		{regexp.MustCompile(`^__swift_\w+.*`), glue},
-		{regexp.MustCompile(`\.(?:getter|read|modify) : .*$`), ""},
-		{regexp.MustCompile(`\.(setter|didset|willset) : .*$`), ".$1"},
+		{lazyre.New(`^@objc .*`), glue},
+		{lazyre.New(`\bpartial apply forwarder for `), ""},
+		{lazyre.New(`^merged `), ""},
+		{lazyre.New(`^.*\breabstraction thunk helper.*`), glue},
+		{lazyre.New(`^outlined .*`), glue},
+		{lazyre.New(`^(?:generic |function signature )?specialization <.*?> of `), ""},
+		{lazyre.New(`\bclosure #(\d+) .*? in `), "closure $1 in "},
+		{lazyre.New(`\bimplicit closure #\d+ .*? in `), ""},
+		{lazyre.New(`\((\w+) in _[0-9A-F]{32}\)`), "$1"},
+		{lazyre.New(`\(extension in \w+\):`), ""},
+		{lazyre.New(`\bprotocol witness for (.*?) in conformance .*`), "$1"},
+		{lazyre.New(`^__swift_\w+.*`), glue},
+		{lazyre.New(`\.(?:getter|read|modify) : .*$`), ""},
+		{lazyre.New(`\.(setter|didset|willset) : .*$`), ".$1"},
 	}
-	generic = regexp.MustCompile(`<[^()<>]*>([.(])`)
+	generic = lazyre.New(`<[^()<>]*>([.(])`)
 )
 
 // Short is a demangled Swift name as one writes it, Type.function(label:): without the types, and without the names of module and of the
