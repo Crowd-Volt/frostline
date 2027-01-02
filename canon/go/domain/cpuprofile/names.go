@@ -2,6 +2,7 @@ package cpuprofile
 
 import (
 	"strings"
+	"unicode"
 
 	"frostline/domain/lazyre"
 )
@@ -64,12 +65,18 @@ func Short(name, module string) string {
 // name stands in many lines of an answer.
 const nameMost = 4 << 10
 
-// Clip is a name of the device's, cut when it is longer than any that says something to a reader.
+// Clip is a name of the device's in one plain line, cut when it is longer than any that says something to a reader. The app can name itself and
+// its threads as it likes: a line break would begin a line of its own in a terminal and in the file, and an escape could paint over others.
 func Clip(name string) string {
-	if len(name) <= nameMost {
-		return name
+	if len(name) > nameMost {
+		name = strings.ToValidUTF8(name[:nameMost], "") + "…"
 	}
-	return strings.ToValidUTF8(name[:nameMost], "") + "…"
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, name)
 }
 
 // dropModule takes "M." from the front of every dotted name.

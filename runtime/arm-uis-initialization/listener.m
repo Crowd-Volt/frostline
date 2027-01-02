@@ -144,6 +144,7 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 extern int linux_display_job_start_tag(const char *tag) __attribute__((weak));   /* lab 2 C59b (launcher.c) */
 extern long linux_display_job_open_view_service(const char *bundle_id,int wait_ms) __attribute__((weak));   /* review of #1137 (launcher.c): typed, kind-checked */
 extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59c (launcher.c) */
+extern int linux_display_host_return(long pid,const char *why) __attribute__((weak));   /* display.c: an app behind the home screen comes back when it is opened */
 extern int linux_display_job_set_launch_options(const char *tag,const char *args,size_t args_len,int argc,const char *env) __attribute__((weak));   /* lab 2 C153 */
 /* lab 2 C153: the open request's launch arguments and environment handed to the job's next spawn. testmanagerd puts
  * XCUIApplication.launchArguments/launchEnvironment in the request's debug options (FBSOpenApplicationOptionKeyDebuggingOptions
@@ -310,6 +311,7 @@ static Protocol *arm_open_application_protocol(void) {
             /* lab 2 C154: a live pid only. After a terminate or exit the job's slot keeps the reaped pid until the next spawn
              * replaces it; answering with that pid made XCTest report the relaunch as "did launch, but has since exited". */
             long vpid=0; for(int k=0;k<100 && linux_display_job_pid && ((vpid=linux_display_job_pid(idx))<=0||vpid>=0x7F000000||kill((pid_t)vpid,0));k++)usleep(50000);   /* 0x7F000000+: a placeholder owner id */
+            if (![tag hasPrefix:@"vs_"] && linux_display_host_return) linux_display_host_return(vpid, "open-application");
             if (url && ![tag hasPrefix:@"vs_"]) {
                 int error = vpid > 0 && vpid < 0x7F000000 && kill((pid_t)vpid, 0) == 0 && self.deliverToJob
                     ? self.deliverToJob(vpid, url) : EAGAIN;

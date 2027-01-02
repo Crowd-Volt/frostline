@@ -18,6 +18,7 @@ import (
 // seen is the sampler's answer as it writes it.
 type seen struct { //nolint:govet // wire order
 	MS        float64                          `json:"ms"`
+	CPUMS     float64                          `json:"cpu_ms"` // of the whole app but the sampler, with the threads that were never counted by themselves
 	Ticks     int64                            `json:"ticks"`
 	Looks     int64                            `json:"looks"`
 	Missed    int64                            `json:"missed"`
@@ -142,6 +143,13 @@ func Read(raw []byte) (*Report, error) {
 			}
 		}
 	}
+	for i := range s.Libraries {
+		s.Libraries[i].A = Clip(s.Libraries[i].A)
+	}
+	for id, t := range s.Threads {
+		t.A = Clip(t.A)
+		s.Threads[id] = t
+	}
 	return newJudge(&s).report(), nil
 }
 
@@ -153,6 +161,7 @@ const (
 	stallsMost    = 256
 	threadsMost   = 1024
 	functionsMost = 1 << 16
+	timesMost     = 600 * 250 // of the main thread's looks: LONGEST_S at the highest rate
 	foldedMost    = 32 << 20
 )
 
@@ -161,7 +170,7 @@ const (
 func (s *seen) sane() bool {
 	time := func(ms float64) bool { return ms >= 0 && ms < 1e12 }
 	if len(s.Stacks) > stacksMost || len(s.Stalls) > stallsMost || len(s.Threads) > threadsMost || len(s.Functions) > functionsMost ||
-		!time(s.MS) || !time(s.SpentMS) {
+		!time(s.MS) || !time(s.CPUMS) || !time(s.SpentMS) {
 		return false
 	}
 	for _, t := range s.Threads {
@@ -169,8 +178,10 @@ func (s *seen) sane() bool {
 			return false
 		}
 	}
+	times := 0
 	for i := range s.Stacks {
-		if k := &s.Stacks[i]; len(k.frames) > deepMost || !(k.count > 0 && k.count < 1e12) {
+		k := &s.Stacks[i]
+		if times += len(k.times); times > timesMost || len(k.frames) > deepMost || !(k.count > 0 && k.count < 1e12) {
 			return false
 		}
 	}
@@ -198,7 +209,7 @@ func newJudge(s *seen) *judge {
 
 func (j *judge) library(f int) string {
 	if k := j.Functions[f].B; k >= 0 && k < len(j.Libraries) {
-		return j.Libraries[k].A
+		return j.Libraries[k].A // Read has made it plain
 	}
 	return "?"
 }
@@ -246,6 +257,10 @@ func (j *judge) report() *Report {
 		if total += t.B; met[id] == 0 {
 			unseen += t.B
 		}
+	}
+	if short := j.CPUMS - total; short > 0 { // threads that came and went between two counts
+		total += short
+		unseen += short
 	}
 	worth := func(s *stack) float64 { return j.Threads[s.thread].B * s.count / met[s.thread] }
 	itself, all, looks, threads, system, inside := map[int]float64{}, map[int]float64{}, map[int]float64{}, map[string]float64{}, map[string]float64{}, map[int]float64{}

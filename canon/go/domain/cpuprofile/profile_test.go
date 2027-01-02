@@ -98,6 +98,33 @@ func TestSwiftNamesAreWrittenAsTheirAuthorWrites(t *testing.T) {
 	}
 }
 
+func TestThreadsThatCameAndWentAreTold(t *testing.T) {
+	r, err := Read([]byte(strings.Replace(looks, `"ms":2000`, `"ms":2000,"cpu_ms":2200`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1100 ms more than the counted threads had: the app had 2040 without Frostline's reading, and 1200 of them were never met
+	if r.CPUSeconds != 2.04 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "58.8 %") && strings.Contains(n, "never met") }) {
+		t.Errorf("cpu %v, %q", r.CPUSeconds, r.Notes)
+	}
+}
+
+func TestANameStaysInItsLine(t *testing.T) {
+	r, err := Read([]byte(strings.NewReplacer("UIApplicationMain", `a\nmain;evil 999\u001b[2J\u202e`, `"12":["",200]`, `"12":["w\r\nx",200]`, `"QuartzCore"`, `"Quartz\u0007Core"`).Replace(looks)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := string(r.Folded()) + r.System[0].Name + r.Threads[1].Name
+	for _, bad := range []string{"\r", "\x1b", "\a", "\u202e", "\nmain,evil"} {
+		if strings.Contains(said, bad) {
+			t.Errorf("%q got through: %q", bad, said)
+		}
+	}
+	if !strings.Contains(said, "a main,evil 999 [2J ;") || r.Threads[1].Name != "w  x" {
+		t.Errorf("the rest of the names: %q", said)
+	}
+}
+
 // The answer comes from the app's process, which can write what it likes up to the 4 MB that are read of it. Without the limits
 // the first of these goes on for minutes.
 func TestAnAnswerThatNoSamplerWroteCostsLittle(t *testing.T) {
@@ -120,6 +147,8 @@ func TestAnAnswerThatNoSamplerWroteCostsLittle(t *testing.T) {
 		"more functions than any app":  {raw: answer("f", functionsMost+1, 1, 0, 0, "1"), bad: true},
 		"looks that never were":        {raw: answer("f", 1, 1, 0, 0, "0"), bad: true},
 		"a look less than none":        {raw: answer("f", 1, 1, 0, 0, "-1"), bad: true},
+		"every time there is":          {raw: answer("f", 1, 1, stallsMost, timesMost, "1")},
+		"more times than looks":        {raw: answer("f", 1, 1, stallsMost, timesMost+1, "1"), bad: true},
 		"time without end":             {raw: strings.Replace(answer("f", 1, 1, 0, 0, "1"), "800", "1e308", 1), bad: true},
 	} {
 		t.Run(name, func(t *testing.T) {
