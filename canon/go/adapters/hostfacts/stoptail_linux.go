@@ -45,7 +45,7 @@ const (
 	deviceMax = 16
 	// warmPoolSizeDefault standbys of warmPoolIdleDefault idle minutes is the pool with no policy, on a box with
 	// warmPoolMinMemGB of MemTotal (root 12-13: a standby takes 1.1 GB; an 8 GiB box, MemTotal ~7.7, fits 3 devices, where it is
-	// a third of one). warmPoolIdleMax keeps a refill's --minutes (idle + the 60 a claim serves) within up's 1440.
+	// a third of one). warmPoolIdleMax leaves a claim an hour at least of up's 1440 minutes.
 	warmPoolSizeDefault = 1
 	warmPoolIdleDefault = 10.0
 	warmPoolMinMemGB    = 12.0
