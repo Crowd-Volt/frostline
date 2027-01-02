@@ -3296,7 +3296,7 @@
      "expect": ["expect-visible", "expect-gone", "expect-change", "expect-contains", "expect-timeout"],
      "strict": "strict"
     },
-    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--step": "a script's failure already names the call and its line"}
+    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--out": "d.tap({frames}) has the sheet attached: a script has no file of the caller's to write", "--step": "a script's failure already names the call and its line"}
    },
    "routes": {
     "tap": {
