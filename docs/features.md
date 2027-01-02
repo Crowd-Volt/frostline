@@ -151,6 +151,9 @@ device.
 frostline agent-device --device d1 -- agent-device snapshot -i
 ```
 
+It finds elements by what they show (`press 'role=button label="Log in"'`), waits for them (`wait id=cart`), checks them
+(`is visible id=cart`) and answers alerts (`alert accept`).
+
 ## Check it
 
 **Read the screen.** `look` lists what a person sees, with a point for each item. `--out` saves the picture.
