@@ -18,11 +18,11 @@
 //     line carries it is refused and the adapter exits so the leaked secret dies;
 //   - requests from a browser (Origin, Sec-Fetch-*), with another Host, chunked, oversized or unauthenticated are refused
 //     before their body is read;
-//   - screenshots are kept in memory, one-shot, and no request names a path on this machine.
+//   - screenshots and copies of the app's log are kept in memory, one-shot, and no request names a path on this machine.
 //
 // It serves health, devices, capabilities, open, close, snapshot, press/click, fill, type, scroll, back, screenshot, wait,
-// find, is, get, alert, longpress, swipe, focus, home, appstate, shake, orientation, clipboard, keyboard, settings and the lease
-// calls; every other command, and every flag a command does not read that asks for something, answers UNSUPPORTED_OPERATION and
+// find, is, get, alert, longpress, swipe, focus, home, appstate, shake, orientation, clipboard, keyboard, settings, logs, network and the
+// lease calls; every other command, and every flag a command does not read that asks for something, answers UNSUPPORTED_OPERATION and
 // runs nothing. open takes a link too (a scheme and ://, never file:), which iOS hands to the app that claims it.
 // The adapter stops nothing but the Safari that a web link of the same session started, when that session opens an app again. A secure field (the core's row: role field, the secure field label) gets its text
 // as a secret on the type verb's stdin, never in an argument. Text goes as plain only into a field the session's own frame
