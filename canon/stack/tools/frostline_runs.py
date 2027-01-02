@@ -460,6 +460,12 @@ def server_death(app_run):
     return d if isinstance(d, dict) and not d.get('teardown') else None
 
 
+def server_last_words(lines: list[str]) -> list[str]:
+    """the last three LINES of a log of the phone's server; of one that wrote its stack (DARLINGSERVER_FATAL_BACKTRACE=1) the stack too"""
+    fatal = next((i for i, x in enumerate(lines) if 'd187-fatal-signal' in x), len(lines) - 1)
+    return lines[max(0, fatal - 2):]
+
+
 def server_death_line(d):
     """one line for a person: darlingserver died (SIGKILL) 6.3 s into generation 1"""
     how = d.get('exit_signal') or ('exit status %s' % d.get('exit_status') if d.get('exit_status') is not None else 'no status')
@@ -1017,7 +1023,7 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
             'app_run': app_run}
     death = server_death(app_run)
     if death:   # lab 3 v141: the first thing to know about this run, before the app's own last lines
-        tails = {k: [_text(x, scrub)[:300] for x in (death.get(k) or [])[-3:]] for k in ('log_tail', 'dserver_log_tail')}
+        tails = {k: [_text(x, scrub)[:300] for x in server_last_words(death.get(k) or [])] for k in ('log_tail', 'dserver_log_tail')}
         out = dict({'ok': out.pop('ok'), 'server_died': dict({'what': server_death_line(death)},
                     **{k: death.get(k) for k in ('pid', 'exit_status', 'exit_signal', 't_run_s', 'generation', 'kept', 'app_pid', 'log')},
                     **tails)}, **out)
