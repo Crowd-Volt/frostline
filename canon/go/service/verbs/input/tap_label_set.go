@@ -111,7 +111,7 @@ func (r *labelRun) controlAtRest(ctx context.Context, c *control.Control) (*labe
 		}
 		r.verbs.poll(ctx, r.obs, setPoll)
 	}
-	screen, err := r.obs.Read(ctx, false)
+	screen, err := r.obs.Read(ctx, true) // with the views that say nothing of themselves: a slider's thumb, a picker's cells
 	if err != nil {
 		return nil, *c, false
 	}

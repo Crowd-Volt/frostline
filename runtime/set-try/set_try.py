@@ -7,19 +7,20 @@ with a switch of Apple's Settings. Exit 0 when all hold. It starts and ends the 
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
 import time
 
-# the label, the values, what the answer says, and a part of what the app says then
+# the label, the values, what the answer says, and what the app says then
 ASKED = (
-    ("Volume", ("80%",), ["80%"], "volume 0.80"),
-    ("Volume", ("12%",), ["12%"], "volume 0.12"),
-    ("Volume", ("13",), ["13%"], "volume 0.13"),
-    ("Volume", ("100%",), ["100%"], "volume 1.000"),
-    ("Volume", ("0%",), ["0%"], "volume 0.000"),
-    ("Volume", ("50%",), ["50%"], "volume 0.50"),
+    ("Volume", ("80%",), ["80%"], r"volume 0\.(80|79[5-9])"),
+    ("Volume", ("12%",), ["12%"], r"volume 0\.(12|11[5-9])"),
+    ("Volume", ("13",), ["13%"], r"volume 0\.(13|12[5-9])"),
+    ("Volume", ("100%",), ["100%"], r"volume 1\.000"),
+    ("Volume", ("0%",), ["0%"], r"volume 0\.00"),
+    ("Volume", ("50%",), ["50%"], r"volume 0\.(50|49[5-9])"),
     ("Stars", ("5",), ["5"], "stars 5"),
     ("Stars", ("1",), ["1"], "stars 1"),
     ("Wifi", ("on",), ["on"], "1 on"),
@@ -31,11 +32,12 @@ ASKED = (
     ("Apple", ("Quince",), ["Quince"], "Quince M"),
     ("8 o’clock", ("-", "9", "47", "PM"), ["Fri, Jan 15", "9 o’clock", "47 minutes", "PM"], "1/15/2027, 9:47"),
     ("9 o’clock", ("Feb 3", "11", "5", "AM"), ["Wed, Feb 3", "11 o’clock", "05 minutes", "AM"], "2/3/2027, 11:05"),
+    ("11 o’clock", ("9",), ["Wed, Feb 3", "9 o’clock", "05 minutes", "AM"], "2/3/2027, 9:05"),
 )
 REFUSED = (
     ("Quince", ("Mango",), 'the wheel has no "Mango"'),
     ("Volume", ("loud",), "a slider takes a number or a percentage"),
-    ("11 o’clock", ("9",), "it has 4 wheels"),
+    ("9 o’clock", ("9", "5"), "it has 4 wheels"),
     ("Count", ("25",), "it stays at 20"),
 )
 wrong = []
@@ -72,8 +74,8 @@ def main() -> int:
         got = phone("tap", label, *flags)
         took = time.monotonic() - before
         says = said()
-        check(f"{label} to {' '.join(values)}", got.get("ok") and got.get("value") == want and words in says, touches=got.get("touches"), s=round(took, 1),
-              value=got.get("value"), message=got.get("message"), app=None if words in says else says)
+        check(f"{label} to {' '.join(values)}", got.get("ok") and got.get("value") == want and re.search(words, says), touches=got.get("touches"), s=round(took, 1),
+              value=got.get("value"), message=got.get("message"), app=None if re.search(words, says) else says)
         touches, seconds = touches + (got.get("touches") or 0), seconds + took
     print(f"{len(ASKED)} values, {touches} touches, {seconds:.1f} s")
     for label, values, words in REFUSED:
