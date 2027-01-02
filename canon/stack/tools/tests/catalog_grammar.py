@@ -315,6 +315,7 @@ REACHES = {
         "expect_timeout": "none",
         "expect_visible": "none",
         "out": "none",
+        "set": "none",
         "step": "none",
         "surprise_config": "none",
         "text": "none",

@@ -156,7 +156,8 @@ class Plan(Tree):
 
     def test_the_jails_go_suite_runs_for_the_worker_the_broker_and_the_run_front_and_for_a_release(self):
         for path in ('canon/stack/tools/goru-worker/goru_containment_test.go', 'canon/stack/tools/goru-worker/main.go',
-                     'canon/stack/tools/prelude.js', 'canon/go/codemode/run/broker_linux.go', 'canon/go/cli/coderun/coderun_linux.go'):
+                     'canon/stack/tools/prelude.js', 'canon/go/codemode/run/broker_linux.go', 'canon/go/cli/coderun/coderun_linux.go',
+                     'canon/stack/tools/frostline_flow_script.py', 'canon/stack/tools/tests/flow_script_worker.py'):
             argv, env = self.plan([path])
             self.assertEqual((argv[-1], env['FROSTLINE_GORU_TESTS']), ('all', '1'), path)
         for path in ('canon/go/domain/x.go', 'canon/stack/tools/verbs.json', 'canon/ci/pr_check.py'):
@@ -791,7 +792,7 @@ class Gate(unittest.TestCase):
             self.assertIn(f'skips: 1 of {1 + sum(map(len, self.G.worker_tests().values()))} tests of the real worker did not run: 1 x {words}', self.said)
 
     def test_the_workers_tests_are_found_through_the_helpers_of_their_package(self):
-        self.assertEqual(sum(len(names) for names in self.G.worker_tests().values()), 59)
+        self.assertEqual(sum(len(names) for names in self.G.worker_tests().values()), 60)
         folder = self.tmp / 'go/a/b'
         folder.mkdir(parents=True)
         (folder / 'one_test.go').write_text('package b\n\nfunc short() int { return 1 }\n\nfunc TestReads(t *testing.T) {\n\tos.Getenv("FROSTLINE_TEST_GORU")\n}\n\n'

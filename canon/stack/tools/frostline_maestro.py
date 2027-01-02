@@ -9,6 +9,8 @@
   trim, includes, startsWith, endsWith, slice, substring, indexOf, split; `.length`; unary ! and -; * / %; + (concatenation
   as in JS); comparisons; === !== == !=; && || (JS short-circuit values); ?: ; parentheses. Anything else fails with a clear
   message, so a flow never runs on a guess.
+  From a flow's first runScript or evalScript on, its expressions are JavaScript, worked out where its scripts keep `output`:
+  the contained worker of frostline_flow_script.py.
 - Relative selectors (Maestro's below / above / leftOf / rightOf / childOf): filter view-tree nodes by their frames.
 """
 import os
@@ -57,6 +59,14 @@ class Env:
         if name in self.process:
             return self.process[name]
         raise KeyError(name)
+
+    def visible(self) -> dict[str, object]:
+        """what a script of the flow sees as names: the flow's own values and the call's, never the environment of this process"""
+        out: dict[str, object] = {}
+        for scope in self.scopes:
+            out.update(scope)
+        out.update((k, v) for k, v in self.cli.items() if not k.startswith('FROSTLINE_'))
+        return out
 
     def secret_values(self):
         """values from -e / --env-file: redacted wherever a report could show them; FROSTLINE_* are Frostline's own flow options"""
@@ -115,8 +125,13 @@ def _expr_spans(s):
         i = k
 
 
-def names_used(value):
-    """Variable names a flow value reads for the dry-run inventory."""
+def expressions(value: str) -> list[str]:
+    """the JavaScript in each ${...} of VALUE"""
+    return [value[start + 2:end - 1] for start, end in _expr_spans(value)]
+
+
+def names_used(value: object, lenient: bool = False) -> set[str]:
+    """Variable names a flow value reads for the dry-run inventory. LENIENT: the flow has scripts, so a ${...} may be JavaScript that is not read here."""
     out, seen = set(), set()
     nodes = 0
 
@@ -130,13 +145,15 @@ def names_used(value):
             if identity in seen:
                 return
             seen.add(identity)
-            for child in item.values() if isinstance(item, dict) else item:
+            for child in [v for k, v in item.items() if k != 'evalScript'] if isinstance(item, dict) else item:
                 visit(child, depth + 1)
         elif isinstance(item, str) and '${' in item:
             for start, end in _expr_spans(item):
-                for token in _tokens(item[start + 2:end - 1]):
-                    if token[0] == 'name':
-                        out.add(token[1])
+                try:
+                    out.update(token[1] for token in _tokens(item[start + 2:end - 1]) if token[0] == 'name')
+                except ExprError:
+                    if not lenient:
+                        raise
     visit(value, 0)
     return out
 
@@ -507,6 +524,8 @@ def evaluate(expr, env, scope_extra=None):
         except KeyError:
             raise ExprError('variable %s is not set (-e %s=..., --env-file, a runFlow env, the flow header env, or the '
                             'environment)' % (name, name))
+    if scope_extra and '__js__' in scope_extra:
+        return scope_extra['__js__'](expr, env)
     scope = dict(scope_extra or {})
     scope['__env__'] = env
     try:

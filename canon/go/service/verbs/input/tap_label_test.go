@@ -92,7 +92,14 @@ func (l *labelScreens) screen() ports.Screen {
 	return ports.Screen{Nodes: l.nodes(), App: l.app, Cut: l.cut, Orientation: model.Portrait, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}
 }
 
-func (l *labelScreens) Read(context.Context, bool) (ports.Screen, error) { return l.screen(), nil }
+// Read leaves out what the device's observer does: without all, a view that says nothing of itself.
+func (l *labelScreens) Read(_ context.Context, all bool) (ports.Screen, error) {
+	screen := l.screen()
+	if !all {
+		screen.Nodes = slices.DeleteFunc(slices.Clone(screen.Nodes), func(n observe.Node) bool { return n.Class == "_UILiquidLensView" })
+	}
+	return screen, nil
+}
 
 func (l *labelScreens) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
 	out := map[observe.NodeID]ports.Hit{}

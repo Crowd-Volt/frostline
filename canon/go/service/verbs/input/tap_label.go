@@ -34,8 +34,12 @@ type TapLabel struct{ verbs *Verbs }
 // TapLabel returns the tap-by-label handler.
 func (v *Verbs) TapLabel() *TapLabel { return &TapLabel{verbs: v} }
 
-// tapLabelOf is the label a tap names: its first positional when that is neither a number nor a ref.
+// tapLabelOf is the label a tap names: its first positional when that is neither a number nor a ref, and with --set also --text, for a
+// label that reads as a number.
 func tapLabelOf(args *schema.TapArgs) (string, bool) {
+	if len(args.Set) != 0 && args.X == nil && args.Text != nil {
+		return *args.Text, true
+	}
 	if args.X == nil || args.X.Text == nil || locator.IsReference(*args.X.Text) {
 		return "", false
 	}
@@ -47,7 +51,7 @@ func (v *Verbs) LabelledTap(next service.Handler) service.Handler {
 	label := v.Serve(v.TapLabel())
 	return func(ctx context.Context, call *service.Request) (service.Reply, error) {
 		if args, ok := typedArgs[schema.TapArgs](call.Args); ok {
-			if _, named := tapLabelOf(args); named {
+			if _, named := tapLabelOf(args); named || len(args.Set) != 0 {
 				return label(ctx, call)
 			}
 		}
@@ -108,6 +112,7 @@ type labelCall struct { //nolint:govet // read order
 	index    *int64
 	label    string
 	options  common
+	set      []string // the value of --set, one for each wheel of a picker
 	scroll   int64
 	hold     int64
 	contains bool
@@ -120,15 +125,18 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	}
 	label, named := tapLabelOf(args)
 	if !named {
+		if len(args.Set) != 0 {
+			return labelCall{}, refusal(nextstep.Help("tap"), "tap --set takes the LABEL of a control (--text LABEL when that is a number), not a point or a ref")
+		}
 		return labelCall{}, refusal(nextstep.Help("tap"), "tap takes a LABEL")
 	}
-	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--step", "--frames", "--out"); err != nil {
+	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--set", "--step", "--text", "--frames", "--out"); err != nil {
 		return labelCall{}, err
 	}
 	out := labelCall{label: label, wait: args.Wait, index: args.Index, contains: set(args.Contains), hold: defaultTapHoldMS,
 		options: common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}}
-	if args.Y != nil || args.Text != nil || args.Count != nil && *args.Count != 1 {
+	if args.Y != nil || args.Text != nil && args.X != nil || args.Count != nil && *args.Count != 1 {
 		return out, refusal(nextstep.Help("tap"), "tap takes a LABEL, --text TEXT, X Y or REF: one of them")
 	}
 	if args.HoldMs != nil {
@@ -136,6 +144,10 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	}
 	if err := out.options.filmed(call, args.Frames, args.Out, out.hold); err != nil {
 		return out, err
+	}
+	out.set = args.Set
+	if len(out.set) != 0 && (args.HoldMs != nil || args.Frames != nil || out.options.strict) {
+		return out, refusal(nextstep.Help("tap"), "tap --set makes its own touches and reads the value back: it takes no --hold-ms, --frames or --strict")
 	}
 	if args.Scroll != nil {
 		out.scroll = min(max(*args.Scroll, 0), observe.ScrollMaxPages)
@@ -318,6 +330,9 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 		return Reply{}, err
 	}
 	r.o.request.Call.Stages.Lap("seek")
+	if len(r.set) != 0 {
+		return r.bring(ctx, view, r.pick(view, pool))
+	}
 	return r.settleAndTap(ctx, view, r.pick(view, pool))
 }
 

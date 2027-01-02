@@ -49,6 +49,11 @@ def run(args: TapArgs, host: Host) -> Result:
             "usage",
             "tap --frames is filmed by the Go core: use the installed frostline command",
         )
+    if args.set is not None:
+        raise host.Fail(
+            "usage",
+            "tap --set is done by the Go core: use the installed frostline command",
+        )
     count = getattr(args, "count", 1)
     if count == 2 and target is Target.TEXT:
         raise host.Fail("usage", "tap --count 2 takes X Y or REF, not --text")

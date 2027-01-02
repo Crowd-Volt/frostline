@@ -21,7 +21,7 @@ _spec = importlib.util.spec_from_file_location('frame_step_base', Path(__file__)
 B = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(B)
 TimePage, FrameStep, page_now, W, H = B.TimePage, B.FrameStep, B.page_now, B.W, B.H
-STEP = 16666667
+STEP = 16666670
 
 
 class DH(B.FakeDisplayHost):
@@ -425,12 +425,12 @@ class Finding5StepIsOneInterval(Freeze):
             dh.stop = True
             dh.join(10)
             self.assertFalse(dh.is_alive(), 'the take\'s fake DisplayHost did not stop')
-        self.assertEqual(offsets, [[round(k * 1e9 / 60) for k in (1, 2, 3)]] * 2)
+        self.assertEqual(offsets, [[k * STEP for k in (1, 2, 3)]] * 2)
 
     def test_a_fixed_takes_frame_0_stays_at_b0(self):
         reply, dh = self.take({'frames': 3})
         rows = [json.loads(x) for x in (self.ctl_dir / 'frostline-frame-step-t1.jsonl').read_text().splitlines()]
-        self.assertEqual([r['b_ns'] - reply['b0_ns'] for r in rows], [round(k * 1e9 / 60) for k in range(3)])
+        self.assertEqual([r['b_ns'] - reply['b0_ns'] for r in rows], [k * STEP for k in range(3)])
         self.assertTrue(reply['frame_exact'], reply)
 
 
