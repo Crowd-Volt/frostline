@@ -15018,14 +15018,9 @@ def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
 def flow_default_permissions(state: dict[str, Any], cleared: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
     """what `launchApp` without `permissions` sets first: all that the app says it may ask for is allowed, as Maestro has it. Nothing when this flow has
     allowed it already, and nothing for an app that asks for nothing, which then starts as fast as ever."""
-    import plistlib
-
     app = state['session'].get('app') or {}
     own = Path(app['dir'], 'expanded', app['app_name']) if app.get('dir') and app.get('app_name') else Path(app.get('source') or '/nowhere')
-    try:
-        asked = MAE.default_permissions(plistlib.loads((own / 'Info.plist').read_bytes()))
-    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
-        asked = {}
+    asked = MAE.default_permissions(H.read_app_plist(own) or {})
     if not asked or (state.get('allowed') and not cleared):
         return [], []
     return MAE.permission_changes(asked, cleared)
