@@ -12203,11 +12203,16 @@ FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScrip
     dict.fromkeys(('setLocation', 'travel'), 'use frostline device location') | {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
+# options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
+FLOW_SWITCHES = {'optional', 'enabled', 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
+FLOW_SWITCH = {'true': True, 'yes': True, 'on': True, 'false': False, 'no': False, 'off': False}
 FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)
 FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
-FLOW_WHEN_S = 1.0         # runFlow when visible / notVisible: looked up for this long, as Maestro's condition check
+FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long after the flow's last action, as Maestro does, and once at least
+FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
+                        'stopRecording', 'runFlow', 'retry', 'repeat'))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
 FLOW_POSTURES = ('closed', 'half', 'open')
@@ -12223,6 +12228,13 @@ class StepFailed(Exception):
     def __init__(self, message='', detail=None):   # p-flow-tap-2: detail = evidence for the failed row (redacted there)
         super().__init__(message)
         self.detail = detail
+
+
+def flow_switches(arg: object) -> object:
+    """ARG with its switches as booleans, those in its selectors too: the text "false" is not on"""
+    if not isinstance(arg, dict):
+        return arg
+    return {k: FLOW_SWITCH.get(v.strip().lower(), v) if k in FLOW_SWITCHES and isinstance(v, str) else flow_switches(v) if k not in ('env', 'arguments') else v for k, v in arg.items()}
 
 
 def _selector(cmd, value, where, depth: int = 0):
@@ -12268,16 +12280,28 @@ def _flow_yaml_documents(text: str, path: Path, *, bounded: bool) -> list[object
 
     allowed_tags = {'tag:yaml.org,2002:' + tag for tag in ('str', 'int', 'float', 'bool', 'null', 'seq', 'map')}
 
-    class PlanLoader(yaml.SafeLoader):
-        nodes = depth = 0
+    class FlowLoader(yaml.SafeLoader):
+        """What a plain word is to Maestro: true and false alone are booleans, and a number is one only when it is written as numbers are. PyYAML's rules
+        typed 83 for 0123, 1.1 for 1.10 and True for yes"""
 
         def resolve(self, kind: type[yaml.Node], value: str | None, implicit: tuple[bool, bool] | bool) -> str:
             tag = super().resolve(kind, value, implicit)
-            prefix = 'tag:yaml.org,2002:'
-            if tag in (prefix + 'timestamp', prefix + 'value') or (
-                    tag in (prefix + 'int', prefix + 'float') and value is not None and ':' in value):
-                return prefix + 'str'
-            return tag
+            word = tag.removeprefix('tag:yaml.org,2002:')
+            if kind is not yaml.ScalarNode or value is None or word not in ('bool', 'int', 'float', 'timestamp', 'value'):
+                return tag
+            with contextlib.suppress(ValueError):
+                if word == 'bool' and value.lower() in ('true', 'false') or word == 'int' and str(int(value)) == value or word == 'float' and repr(float(value)) == value:
+                    return tag
+            return 'tag:yaml.org,2002:str'
+
+        def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
+            node = super().compose_node(parent, index)
+            if isinstance(parent, yaml.MappingNode) and index is None and isinstance(node, yaml.ScalarNode) and node.tag != 'tag:yaml.org,2002:merge':
+                node.tag = 'tag:yaml.org,2002:str'   # a key is its text: `true:` in a when, `on:` among a launch's arguments
+            return node
+
+    class PlanLoader(FlowLoader):
+        nodes = depth = 0
 
         def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
             event = self.peek_event()
@@ -12304,7 +12328,7 @@ def _flow_yaml_documents(text: str, path: Path, *, bounded: bool) -> list[object
 
     docs = []
     try:
-        loader = PlanLoader if bounded else yaml.SafeLoader
+        loader = PlanLoader if bounded else FlowLoader
         for index, doc in enumerate(yaml.load_all(text, Loader=loader)):
             if bounded and index >= 2:
                 raise FlowInvalid('resident flow plan exceeds two YAML documents')
@@ -12453,6 +12477,7 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             raise FlowSpecError('resident flow plan exceeds command limit')
         if arg is None and cmd not in NO_ARG_OK:
             raise FlowSpecError('%s: %s needs an argument' % (where, cmd))
+        arg = flow_switches(arg)
         st = {'n': n, 'cmd': cmd, 'arg': arg}
         dynamic = isinstance(arg, str) and '${' in arg
         if cmd in ('tapOn', 'assertVisible', 'assertNotVisible', 'copyTextFrom', 'longPressOn', 'doubleTapOn'):
@@ -12530,8 +12555,6 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                 except (TypeError, ValueError):
                     raise FlowSpecError('%s: retry maxRetries is 0..3 (Maestro\'s bound)' % where)
             when = a.get('when')
-            if isinstance(when, dict):   # YAML 1.1 reads the key `true:` as a boolean
-                when = {('true' if k is True else k): v for k, v in when.items()}
             if when is not None:
                 if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
                     raise FlowSpecError('%s: runFlow when takes visible, notVisible (with allowUnread), platform and true' % where)
@@ -12674,8 +12697,7 @@ def flow_matches(nodes, sel):
                 continue
         if 'id' in sel and not any(_name_matches(str(sel['id']), x) for x in ids_of(nd)):
             continue
-        # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's UIAccessibilityTraitNotEnabled). View-walk
-        # nodes carry no state, so `enabled: false` cannot be proven and stays unchecked (a settings screen asserts a disabled Continue).
+        # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled". What `enabled: false` leaves, _enabled_hits says: a label has its button's state
         if sel.get('enabled') is True and nd.get('disabled'):
             continue
         if any(not nd.get('f') or not any(a.get('f') and MAE.related(nd, a, rel) for a in candidates)
@@ -13052,7 +13074,11 @@ def _enabled_hits(s, hits, sel, nodes=()):
     """lab 4 t85: Maestro's `enabled: true` waits for an enabled match; drop hits known to be disabled.
     lab 4 t88: a label that is its own element inside a button (a script-driven button's text, which iOS folds into the
     button) is as enabled as that button. Without this the wait passed on the label while the button was still disabled
-    (a checkout screen's "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits)."""
+    (a checkout screen's "Continue to delivery": the tap went to the disabled button and was ignored; 4.37: 6 of 16 waits).
+    `enabled: false` wants the opposite: a match that is disabled itself or stands in a disabled button. Both walks of the tree mark what is disabled,
+    so one without the mark is enabled."""
+    if sel.get('enabled') is False:
+        return [h for h in hits if _node_disabled(s, h) or not h.get('button') and (b := _container_button(h, nodes)) is not None and _node_disabled(s, b)]
     if sel.get('enabled') is not True:
         return hits
     out = []
@@ -13140,7 +13166,8 @@ def flow_pass(s: dict[str, Any], sel: dict[str, Any]) -> tuple[list[dict[str, An
     tw, end = TreeWait(s, 0.3, search='index' not in sel), time.time() + FLOW_REST_S
     tree, first = tw.read(), True
     while True:
-        hits = flow_matches(tree.get('nodes', []), sel)
+        nodes = tree.get('nodes', [])
+        hits = _enabled_hits(s, flow_matches(nodes, sel), sel, nodes)
         if hits or not tw.goes_on() or not first and not is_rest(tree) or time.time() >= end:
             return hits, H.unread(dict(tree, ax_rest=0))
         time.sleep(tw.run_s)
@@ -14702,12 +14729,15 @@ def _flow_when(s, when, env, scope, state=None):
             # Control-only conditions can run before a nested launchApp.
             s = live_session() if s is None else s   # an empty session stub is still a session (test_flow_redaction_review8)
             sel = MAE.substitute(v, env, scope)
-            deadline = time.time() + FLOW_WHEN_S * session_time_scale(s)   # lab 5 r5: app time
+            acted = (state or {}).get('_acted')   # several conditions in a row share the time, so a screen that has none of them is waited for once
+            left = FLOW_WHEN_S * session_time_scale(s) - (time.monotonic() - acted if acted is not None else 0)   # lab 5 r5: app time
+            deadline = time.time() + max(0.0, left)
             want, late = k == 'visible', False
             tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
             while True:
                 tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
-                hits, _ = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
+                hits, nodes = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
+                hits = _enabled_hits(s, hits, sel, nodes)
                 unread = '' if hits else H.unread(dict(tree, ax_rest=0))
                 if hits and want or not hits and not want and (not unread or when.get('allowUnread') is True):
                     break
@@ -14732,7 +14762,7 @@ class _FlowRun:
 
     def __init__(self, out_dir_fn, cli_env):
         self.rows, self.out_dir_fn = [], out_dir_fn
-        self.state: dict[str, Any] = {'fresh': False}
+        self.state: dict[str, Any] = {'fresh': False, '_acted': time.monotonic()}
         self.cli_env = cli_env
         self.secrets = cli_env.secret_values()
         # lab 4 L4-0253 (4.36 review, #426): one execution stack for every runFlow / retry, static or ${...}-named, and one step
@@ -14787,6 +14817,8 @@ class _FlowRun:
                 row['ms'] = round((time.time() - t) * 1000)
                 raise _FlowStop(row)
         finally:
+            if st['cmd'] not in FLOW_LOOKS:
+                self.state['_acted'] = time.monotonic()
             row.setdefault('ms', round((time.time() - t) * 1000))
             if self.state.get('observe') and not prefix and row.get('status') in ('passed', 'warned'):
                 self.observe(st, row)
@@ -14873,11 +14905,10 @@ class _FlowRun:
             finally:
                 self.files.pop()
                 self.state.pop('_settle_floor', None)
-        arg = MAE.substitute(st['arg'], env, self.scope()) if st['arg'] is not None else None
+        arg = flow_switches(MAE.substitute(st['arg'], env, self.scope())) if st['arg'] is not None else None
         if cmd == 'assertTrue':
             v = arg.get('condition') if isinstance(arg, dict) else arg
-            ok = v.strip().lower() not in ('', 'false', '0', 'null', 'undefined') if isinstance(v, str) else MAE.truthy(v)
-            if not ok:
+            if not MAE.truthy(v):
                 raise StepFailed('assertTrue: the condition is false')
             return {'true': True}
         if cmd in ('clearState', 'clearKeychain'):   # the keychain lives in the app's data here: either clears both
