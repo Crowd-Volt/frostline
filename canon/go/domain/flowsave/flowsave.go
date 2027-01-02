@@ -232,6 +232,12 @@ func (w *writer) check(format string, args ...any) {
 }
 
 func (w *writer) tap(plain []string, options map[string][]string, result json.RawMessage) {
+	if values := options["--set"]; len(values) != 0 {
+		which := slices.Concat(plain, options["--text"])
+		w.step("# here: %s was set to %s; a flow has no step that brings a control to a value", oneLine(strings.Join(which, " ")), oneLine(strings.Join(values, ", ")))
+		w.note("a control that was set to a value stands in it as a comment")
+		return
+	}
 	command := "tapOn"
 	switch {
 	case options["--hold-ms"] != nil:

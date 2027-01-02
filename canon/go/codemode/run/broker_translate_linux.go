@@ -23,7 +23,7 @@ func argKeys(op string) (string, bool) {
 	keys, ok := map[string]string{
 		"artifacts": "action id cursor limit range",
 		"record":    "action target layers analyze seconds frames scale expectedEnd",
-		"tap":       "ref label text x y contains index wait scroll hold_ms settle frames",
+		"tap":       "ref label text x y contains index wait scroll hold_ms set settle frames",
 		"type":      "into text submit clear via settle",
 		"swipe":     "x1 y1 x2 y2 ms curve fingers hold_ms settle toward", "key": "name count hold_ms settle",
 		"wait": "label gone contains still ms timeout or_after for hold",
@@ -397,6 +397,22 @@ func translateTap(args map[string]any) ([]string, string, string, error) {
 		}
 		hold = append(hold, "--frames", strconv.FormatInt(n, 10))
 	}
+	if args["set"] != nil {
+		values, many := args["set"].([]any)
+		if !many {
+			values = []any{args["set"]}
+		}
+		if len(values) == 0 || len(values) > 16 {
+			return nil, "", "", refuse("set must be a value, or an array with one for each of a picker's wheels (1..16)")
+		}
+		for _, value := range values {
+			v, err := text(value, "set", 200, true)
+			if err != nil {
+				return nil, "", "", err
+			}
+			hold = append(hold, "--set="+v)
+		}
+	}
 	common := func(argv []string, scroll bool) ([]string, error) {
 		if runjson.Truthy(args["contains"]) {
 			argv = append(argv, "--contains")
@@ -445,6 +461,10 @@ func translateTap(args map[string]any) ([]string, string, string, error) {
 		label, err := text(args["label"], "label", 256, true)
 		if err != nil {
 			return nil, "", "", err
+		}
+		if args["set"] != nil { // a wheel is named by what it shows, and that may read as a number: the command line takes such a label as --text
+			argv, refused := common([]string{"tap", "--text=" + label}, true)
+			return argv, label, "action", refused
 		}
 		argv, err := common([]string{"tap"}, true)
 		if err != nil {
