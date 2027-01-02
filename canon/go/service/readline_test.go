@@ -15,7 +15,10 @@ func TestTheVerbsAboutNoDevice(t *testing.T) {
 	}
 	var reads, others []string
 	for name := range m.verbs {
-		verb := m.verbs[name]
+		verb, ok := m.verbs[name]
+		if !ok {
+			t.Fatalf("%s left the manifest while it was read", name)
+		}
 		switch {
 		case !aboutNoDevice(&verb) || strings.HasPrefix(name, "_"):
 		case isRead(name):
