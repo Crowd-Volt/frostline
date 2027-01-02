@@ -354,7 +354,7 @@
     "TextSize": ["\"extra-small\"", "\"small\"", "\"medium\"", "\"large\"", "\"extra-large\"", "\"extra-extra-large\"", "\"extra-extra-extra-large\"", "\"accessibility-medium\"", "\"accessibility-large\"", "\"accessibility-extra-large\"", "\"accessibility-extra-extra-large\"", "\"accessibility-extra-extra-extra-large\""],
     "OnOff": ["\"on\"", "\"off\""],
     "ProfileAction": ["\"start\"", "\"stop\"", "\"status\""],
-    "MemoryAction": ["\"start\"", "\"stop\""],
+    "MemoryAction": ["\"start\"", "\"stop\"", "\"warn\""],
     "FaceIdAction": ["\"enroll\"", "\"unenroll\"", "\"match\"", "\"no-match\"", "\"status\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"location\"", "\"location-always\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -430,7 +430,7 @@
     "interface FrostlineProfileShare { name: string; library?: string; share: number }",
     "interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }",
     "interface FrostlineMemoryKind { type: string; count: number; bytes: number }",
-    "interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }",
+    "interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; given_back?: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }",
     "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -9738,8 +9738,8 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": "start (count rounds from here, and note where things are made) or stop (the last round); nothing: look now",
-     "metavar": "start|stop",
+     "help": "start (count rounds from here, and note where things are made) or stop (the last round); warn: a memory warning first; nothing: look now",
+     "metavar": "start|stop|warn",
      "const": null,
      "reach": "none"
     },
@@ -9775,7 +9775,7 @@
    "cli": {
     "prog": "frostline device memory",
     "description": null,
-    "epilog": "examples:\n  frostline device memory   (what is lost, and what the app has most of)\n  frostline device memory --who DetailViewModel   (why is it still there?)\n  frostline device memory start, then a few times: open the page, go back, frostline device memory; the last time frostline device memory stop\nLOST: nothing in the app leads there any more, in two looks half a second apart; with the ring in which the objects hold each other, property by property.\nSTAYS BEHIND: still held by a timer, an observer or a cache, and one more after each round; where it was made. Any build as it runs, with no switch at its\nstart. The app stands still for about a tenth of a second at a look. Not seen: pictures of the drawing service, and what a web view has in its own process.",
+    "epilog": "examples:\n  frostline device memory   (what is lost, and what the app has most of)\n  frostline device memory --who DetailViewModel   (why is it still there?)\n  frostline device memory start, then a few times: open the page, go back, frostline device memory; the last time frostline device memory stop\n  frostline device memory warn   (what does the app give back at a memory warning?)\nLOST: nothing in the app leads there any more, in two looks half a second apart; with the ring in which the objects hold each other, property by property.\nSTAYS BEHIND: still held by a timer, an observer or a cache, and one more after each round; where it was made. Any build as it runs, with no switch at its\nstart. The app stands still for about a tenth of a second at a look. Not seen: pictures of the drawing service, and what a web view has in its own process.",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -9794,8 +9794,8 @@
      "d.device.memory(\"start\"); for (let i = 0; i < 4; i++) { d.tap(\"Detail\"); d.key(\"back\"); d.device.memory(); } d.device.memory(\"stop\").stayed"
     ],
     "fanout": true,
-    "doc": "Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: \"DetailViewModel\" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory(\"start\"), then a few times open it, go back, d.device.memory(); d.device.memory(\"stop\") gives stayed: the types that grew from round to round, with counts and made. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.",
-    "keywords": "memory leak leaks retain cycle retained reference cycle heap allocations instruments growth grows footprint deinit never called zombie object graph memgraph who holds",
+    "doc": "Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: \"DetailViewModel\" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory(\"start\"), then a few times open it, go back, d.device.memory(); d.device.memory(\"stop\") gives stayed: the types that grew from round to round, with counts and made. d.device.memory(\"warn\").given_back sends the app a memory warning first and has the bytes of heap it let go of. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.",
+    "keywords": "memory warning didReceiveMemoryWarning pressure leak leaks retain cycle retained reference cycle heap allocations instruments growth grows footprint deinit never called zombie object graph memgraph who holds",
     "args": {
      "change?": "MemoryAction",
      "who?": ["string", "string[]"]

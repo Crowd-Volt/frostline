@@ -1410,6 +1410,40 @@ static void answer(uint64_t myStack, NSArray *who, NSMutableDictionary *result) 
  *   memory-look JSON    two looks; {"who": [type, ...]} asks for the holders of these types; with {"rounds": true} only while rounds are counted
  *   memory-note         from here on each look is a round, and the app notes where each block is made
  *   memory-end          ends that */
+@interface NSObject (FrostlineMemoryWarning)   /* UIApplication's */
++ (id)sharedApplication;
+- (void)_performMemoryWarning;
+@end
+
+/* What UIKit does when the system is short of memory: the app's delegate, each page's didReceiveMemoryWarning and the notification. It is asked on
+ * the main thread as the app's own timers are, and a thread that is busy is waited for. `bytes` is the heap before it; the look that follows has the
+ * heap after it. A handler of dispatch's own (DISPATCH_SOURCE_TYPE_MEMORYPRESSURE) is not reached. */
+static BOOL toldWithin(dispatch_semaphore_t told, double ms) { // by Linux's clock: dispatch's own waits stand still when the app's clock is held
+    for (double end = host_ms() + ms; dispatch_semaphore_wait(told, DISPATCH_TIME_NOW); host_sleep(1))
+        if (host_ms() > end) return NO;
+    return YES;
+}
+static void warn(NSMutableDictionary *result) {
+    struct mstats before = mstats();
+    dispatch_semaphore_t told = dispatch_semaphore_create(0);
+    __block BOOL can = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSObject *app = [NSClassFromString(@"UIApplication") sharedApplication];
+        if ((can = [app respondsToSelector:@selector(_performMemoryWarning)])) [app _performMemoryWarning];
+        dispatch_semaphore_signal(told);
+    });
+    if (!toldWithin(told, 5000)) { result[@"status"] = @"busy"; return; }
+    if (!can) { result[@"status"] = @"unsupported"; return; }
+    /* what a page lets go of goes when the main thread comes round again */
+    for (int i = 0; i < 2; ++i) {
+        dispatch_async(dispatch_get_main_queue(), ^{ dispatch_semaphore_signal(told); });
+        toldWithin(told, 1000);
+    }
+    host_sleep(200);
+    result[@"bytes"] = @(before.bytes_used);
+    result[@"left"] = @(mstats().bytes_used);
+}
+
 void fl_memory_command(NSString *verb, NSString *argument, NSMutableDictionary *result) {
     static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&one);
@@ -1421,6 +1455,8 @@ void fl_memory_command(NSString *verb, NSString *argument, NSMutableDictionary *
         if (!rounds) result[@"status"] = @"not-running";
         rounds = nil;
         stopNoting();
+    } else if ([verb isEqualToString:@"memory-warn"]) {
+        warn(result);
     } else {
         NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[argument dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data options:0 error:NULL];
         if (![o isKindOfClass:NSDictionary.class]) o = nil;
