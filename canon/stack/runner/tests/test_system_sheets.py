@@ -281,7 +281,7 @@ class TheEnd(unittest.TestCase):
 #define ARM_FRONTBOARD_PROVIDER 1
 #define RTLD_DEFAULT ((void *)0)
 typedef int (*cv_rb_set_foreground_fn)(long,int);
-static _Atomic long scene_foreground_pid=7,uis_actual_child=7; static void *_Atomic scene_foreground_owner; static void *frontboard_provider_owner=&scene_foreground_pid;
+static _Atomic long scene_foreground_pid=7,uis_actual_child=7,host_home_pid; static void *_Atomic scene_foreground_owner; static void *frontboard_provider_owner=&scene_foreground_pid;
 static int refused; static int cv_provider_bridge_set_foreground(void *f,int on,const char *w){ (void)f;(void)w; printf("scene%%d ",on); return refused; }
 static void *dlsym(void *h,const char *n){ (void)h;(void)n; return NULL; }
 static void leave(void){ printf("leave "); }
