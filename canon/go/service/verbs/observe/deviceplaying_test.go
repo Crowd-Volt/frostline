@@ -28,7 +28,7 @@ func TestWhatTheLockScreenIsTold(t *testing.T) {
 func TestAButtonIsPressedAndItsHandlerAnswers(t *testing.T) {
 	t.Parallel()
 	for answer, want := range map[string]string{
-		`{"status":"ok","said":[0]}`: "success", `{"status":"ok","said":[0,100]}`: "no-such-content", `{"status":"ok","said":[200]}`: "failed", `{"status":"ok"}`: "success",
+		`{"status":"ok","said":[0]}`: "success", `{"status":"ok","said":[0,100]}`: "no-such-content", `{"status":"ok","said":[200]}`: "failed", `{"status":"ok"}`: "no-answer", `{"status":"ok","said":[]}`: "no-answer",
 	} {
 		device := &fakeDevice{answers: map[string]string{"playing-press": answer}}
 		if got := newRig(device).serve(t, "device now-playing", `{"button":"seek","to":42.5}`); got.str("said") != want {
@@ -40,6 +40,13 @@ func TestAButtonIsPressedAndItsHandlerAnswers(t *testing.T) {
 		if got := newRig(device).serve(t, "device now-playing", `{"button":"next"}`); got.str("error") != want {
 			t.Errorf("%s: %s", status, got.stdout)
 		}
+	}
+	late := newRig(&fakeDevice{answers: map[string]string{"playing-press": `{"status":"timeout"}`, "playing-list": `{"status":"timeout"}`}})
+	if got := late.serve(t, "device now-playing", `{"button":"next"}`); !strings.Contains(got.str("message"), "may still reach it") {
+		t.Error(got.stdout)
+	}
+	if got := late.serve(t, "device now-playing", `{}`); got.str("error") != "timeout" || strings.Contains(got.str("message"), "press") {
+		t.Error(got.stdout)
 	}
 	for _, bad := range []string{`{"to":3}`, `{"button":"seek"}`, `{"button":"rate"}`, `{"button":"next","to":3}`, `{"button":"seek","to":-1}`} {
 		if got := newRig(&fakeDevice{}).serve(t, "device now-playing", bad); got.str("error") != "usage" {

@@ -269,6 +269,9 @@ func profileHuman(reply *object) string {
 }
 
 // profileNatives are `device profile`, `device memory` and `device now-playing`.
+//
+// A press of `next` or `toggle` does not converge, as a shake or a push does not. Nobody of ours sends a call twice: the client sends one again only
+// when the core closed the connection unread (cli/local Client.Call), the mailbox hands a command over once, and a core that starts again knows none.
 func (v *Verbs) profileNatives() []service.Native {
 	return []service.Native{{Name: "device profile", Handle: v.cpuProfile, Repeat: service.Converges}, {Name: "device memory", Handle: v.memory, Repeat: service.Converges},
 		{Name: "device now-playing", Handle: v.nowPlaying, Repeat: service.Converges}}

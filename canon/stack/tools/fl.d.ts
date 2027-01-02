@@ -129,7 +129,7 @@ interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: n
 interface FrostlineMemoryKind { type: string; count: number; bytes: number }
 interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
 type MediaButton = "play" | "pause" | "toggle" | "stop" | "next" | "previous" | "forward" | "back" | "seek" | "rate" | "like" | "dislike" | "bookmark"
-interface FrostlineNowPlaying extends FrostlineResult { playing?: { title?: string; artist?: string; album?: string; duration?: number; elapsed?: number; rate?: number; live?: boolean; artwork: boolean }; buttons: { button: MediaButton; enabled: boolean; seconds?: number }[]; button?: MediaButton; said?: "success" | "no-such-content" | "nothing-playing" | "no-device" | "failed" }
+interface FrostlineNowPlaying extends FrostlineResult { playing?: { title?: string; artist?: string; album?: string; duration?: number; elapsed?: number; rate?: number; live?: boolean; artwork: boolean }; buttons: { button: MediaButton; enabled: boolean; seconds?: number }[]; button?: MediaButton; said?: "success" | "no-such-content" | "nothing-playing" | "no-device" | "failed" | "no-answer" }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -433,7 +433,7 @@ interface FrostlineDeviceNamespace {
   memory(options?: { change?: MemoryAction; who?: string | string[] }): FrostlineMemory;
   memory(change: MemoryAction, options?: { who?: string | string[] }): FrostlineMemory;
   /**
-   * What the app tells the lock screen of its music, podcast or video, and the buttons it takes from there, from headphones and from the car. Without an argument: playing (title, artist, album, duration and elapsed in seconds, rate, live, artwork) and buttons with enabled. With a button its handler in the app runs as on an iPhone, and said is what the handler gave: success, no-such-content, nothing-playing, no-device or failed. to: the second for seek, the speed for rate, the number of seconds for forward and back.
+   * What the app tells the lock screen of its music, podcast or video, and the buttons it takes from there, from headphones and from the car. Without an argument: playing (title, artist, album, duration and elapsed in seconds, rate, live, artwork) and buttons with enabled. With a button its handler in the app runs as on an iPhone, and said is what the handler gave: success, no-such-content, nothing-playing, no-device or failed, and no-answer when no handler gave anything. to: the second for seek, the speed for rate, the number of seconds for forward and back.
    * Example: d.device.nowPlaying().playing?.title
    * Example: d.device.nowPlaying("next").said
    * Example: d.device.nowPlaying("seek", {to: 42.5})

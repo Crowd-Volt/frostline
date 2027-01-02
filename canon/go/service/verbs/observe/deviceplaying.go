@@ -20,6 +20,7 @@ import (
 const (
 	playingWait = 15 * time.Second
 	playingTo   = 1e6
+	playingLate = " The press may still reach it: look at what plays before you press again."
 )
 
 type playingInfo struct {
@@ -46,8 +47,11 @@ type playingAnswer struct {
 	Said    []int64         `json:"said"`
 }
 
-// playingSaid is Apple's MPRemoteCommandHandlerStatus in words.
+// playingSaid is Apple's MPRemoteCommandHandlerStatus in words, or "no-answer" when the button was pressed and no handler gave one.
 func playingSaid(all []int64) string {
+	if len(all) == 0 {
+		return "no-answer"
+	}
 	worst := int64(0)
 	for _, one := range all {
 		worst = max(worst, one)
@@ -118,7 +122,11 @@ func (v *Verbs) nowPlaying(ctx context.Context, c *service.Request) (service.Rep
 		if exited, record := device.AppExited(ctx); exited { // its handler brought it down
 			return r.failed(urlAppGone(&session, record)), nil
 		}
-		return r.failed(readFailure(err)), nil
+		f := readFailure(err)
+		if what != nil {
+			f.Message += playingLate
+		}
+		return r.failed(f), nil
 	}
 	got := playingAnswer{}
 	if json.Unmarshal(raw, &got) != nil {
@@ -145,7 +153,12 @@ func playingRefused(got *playingAnswer, button string) *service.Failure {
 	case "disabled":
 		return fail("disabled", "The app has switched the button "+button+" off.").WithStep(list)
 	case "timeout":
-		return fail("timeout", "The app's main thread did not answer.").WithStep(nextstep.Frostline("status"))
+		f := fail("timeout", "The app's main thread did not answer within 5 seconds.").WithStep(nextstep.Frostline("status"))
+		if button != "" {
+			f.Message += playingLate
+			f.Step = list
+		}
+		return f
 	}
 	return fail("unsupported", "The app's observer cannot ask what it plays.").WithStep(oldKitNext)
 }
