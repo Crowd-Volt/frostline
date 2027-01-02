@@ -1508,6 +1508,7 @@
     "--hold-ms": "N",
     "--index": "N",
     "--scroll": "N:50",
+    "--set": "T+",
     "--settle": "F",
     "--step": "W",
     "--strict": "F",

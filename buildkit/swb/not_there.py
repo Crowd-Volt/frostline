@@ -10,7 +10,9 @@ from xml.etree import ElementTree
 
 FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
 FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
-                       r"|Unable to open base configuration reference file '([^']+)'")
+                       r"|Unable to open base configuration reference file '([^']+)'"
+                       r"|error: No such file or directory: '(/[^'\n]+)'|error: Run custom shell script '[^'\n]*': (/[^\n]+?) \(No such file or directory\)")
+RUSTS_FILE = re.compile(r"\berror: couldn't read `([^`\n]+)`: No such file or directory")
 KOTLINS_LIBRARY = re.compile(r"Could not find '([^'/]+\.a)' binary in neither of \[(/[^\]]+)\]")
 NO_HEADER = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '([^'\n]+\.(?:h|hpp))' file not found", re.M)
 NO_SYMBOL = re.compile(r'ld64\.lld: error: undefined symbol: ([A-Za-z]\w*)$', re.M)      # a name in C: those of Swift, C++ and Objective-C have other signs in them
@@ -195,6 +197,13 @@ def gone_files(folder, said, log):
                    + ['%s/%s' % (places.split(',')[0], name) for name, places in KOTLINS_LIBRARY.findall(said)], log)
 
 
+def gone_in_rust(folder, said, log):
+    """The compiler of Rust names a file as its crate does"""
+    names = RUSTS_FILE.findall(said)
+    crates = [one.parent for one in files(top_of(folder), 6, lambda one: one.name == 'Cargo.toml')] if names else []
+    return missing(folder, [path for name in names for path in (crate / name for crate in crates) if path.parent.is_dir()], log)
+
+
 def no_header(folder, said, log):
     """A file of the project includes a header that is nowhere in it: that of a library which a script of the project fetches or builds. Silent when no page and no script speaks
     of it, because then it can also be a header that these tools should have."""
@@ -243,6 +252,12 @@ def listed(text, key):
             yield from ('\n'.join(map(str.strip, below[at:end])) for at, end in zip(starts, [*starts[1:], None]))
 
 
+def makes_project(folder, name):
+    """The project's own script that sets NAME in the environment and runs XcodeGen after that, as its developers do"""
+    runs = re.compile(r'^\s*(?:export\s+)?%s=.*^\s*(?:exec\s+)?xcodegen\b' % re.escape(name), re.M | re.S)
+    return next((one for one in files(folder, 2, lambda one: one.suffix == '.sh') if runs.search(one.read_text(errors='replace'))), None)
+
+
 def included(folder):
     """What XcodeGen will stop at in the project.yml of FOLDER: files and folders that it names and that are not there, and names from the environment that nobody has set"""
     text = (folder / 'project.yml').read_text(errors='replace')
@@ -258,5 +273,10 @@ def included(folder):
     # Of the sources a whole folder that is missing is one thing, and not each file in it.
     gone = files_named + [next((up for up in reversed(one.parents) if up.is_relative_to(folder) and not up.exists()), one) for one in paths]
     top = top_of(folder)
+    # In an identifier the name can be a setting of the Xcode project as well, so there a script has to say that it is none.
+    names = [one for one in dict.fromkeys(re.findall(r'\$\{([A-Z][A-Z\d_]*)\}', ' '.join(re.findall(r'\b(?:PRODUCT_BUNDLE_IDENTIFIER|bundleIdPrefix):(.*)', text)))) if one not in os.environ]
+    script = next(((name, made) for name in unset[:1] + names for made in [makes_project(folder, name)] if made), None)
     said = ['project.yml takes %s from the environment, and nobody has set it. %s' % (unset[0], do_as_they_say(top, unset[:1]))] if unset else []
+    if script:
+        said = ['project.yml takes %s from the environment, and nobody has set it. %s sets it and runs XcodeGen: run that one instead' % (script[0], script[1].relative_to(top))]
     return ''.join('. Before that: ' + one for one in said + [missing(folder, gone)] if one)

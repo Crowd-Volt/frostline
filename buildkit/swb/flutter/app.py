@@ -35,8 +35,11 @@ OLD_DART = re.compile(r'The current Dart SDK version is (\d+\.\d+\.\d+)\S*\n(?:.
 NO_FILE = re.compile(r"Error when reading '([^']+\.dart)': No such file or directory")
 NO_ARM64 = re.compile(r'^(.*\bEXCLUDED_ARCHS\[sdk=iphonesimulator\*\]=.*?) arm64\b', re.M)
 NO_FLAVOR = re.compile(r'\breportFlavorNotFoundAndExit\b|\bspecify a --flavor option\b')
+NO_PLUGIN = re.compile(r"/GeneratedPluginRegistrant\.(?:m|swift):\d+:\d+: error: (?:module '\w+' not found|no such module '\w+'|'[^'\n]+' file not found)")
 NO_ASSET = re.compile(r'No file or variants found for asset: (\S+?)\.?(?:\\n|\s|$)')
 OWN_ERROR = re.compile(r'^ *(?:.*: )?lib/\S+\.dart:\d+:\d+: Error: ', re.M)
+MIRROR = re.compile(r'https://(?:pub\.flutter-io\.cn|mirrors\.tuna\.tsinghua\.edu\.cn/dart-pub|mirror\.sjtu\.edu\.cn/dart-pub)/?')     # those that Flutter's own page names
+OF_A_MIRROR = re.compile(r'(?m)^( +url: "?)%s("?)$' % MIRROR.pattern)
 
 
 class App:
@@ -74,6 +77,7 @@ class App:
         if not shutil.which('sysctl', path=env['PATH']):
             raise Fail("Flutter's tool asks sysctl about this machine, and there is none; `sudo apt-get install procps` brings it")
         self.forget_the_packages_of_another()
+        self.lock_of_a_mirror(env)
         try:
             with self.written_again():
                 sdk.call('`flutter pub get`', [*tool, 'pub', 'get'], self.log, env=env, cwd=self.root)
@@ -117,6 +121,10 @@ class App:
         gone = NO_FILE.findall(log)
         if any(Path(one).name == 'firebase_options.dart' for one in gone):
             return '%s belongs to a Firebase project, and the one of the author is not in the repository. `flutterfire configure` makes the file for a project of yours' % gone[0]
+        podfile = self.ios / 'Podfile'
+        if NO_PLUGIN.search(said) and podfile.is_file() and 'flutter' not in podfile.read_text(errors='replace').lower():
+            return ("%s does not install Flutter's plug-ins, so Xcode stops here too. If nothing in it is yours, delete it: the next build writes Flutter's own. Else take the lines with "
+                    'flutter_root, podhelper and flutter_install_all_ios_pods out of the Podfile of a new app (`flutter create`)' % podfile)
         text = not_there.missing(self.root, [self.root / one for one in gone + NO_ASSET.findall(said)])
         if text or not OWN_ERROR.search(said):
             return text
@@ -134,6 +142,19 @@ class App:
                     found = {'flutter': None}
                 if 'flutter' in found and found['flutter'] != (self.sdk.root / 'packages/flutter').as_uri():
                     listed.unlink()
+                return
+
+    def lock_of_a_mirror(self, env):
+        """In China pub reads a mirror of pub.dev (PUB_HOSTED_URL), and pubspec.lock then names that address. Where the variable is not set, pub takes each of these packages for
+        another one and its newest version in the place of the locked one. So the address changes before, as pub changes it anyway, and the versions and their sums stay."""
+        for folder in releases.where_pub_writes(self.root):
+            path = folder / 'pubspec.lock'
+            text = releases.read(path)
+            if text and not env.get('PUB_HOSTED_URL') and not MIRROR.search(releases.read(self.root / 'pubspec.yaml')):
+                changed = OF_A_MIRROR.sub(r'\1https://pub.dev\2', text)
+                if changed != text:
+                    path.write_text(changed)
+                    say('pubspec.lock names a mirror of pub.dev, and here pub reads pub.dev itself: the address was changed in it, and the versions stay')
                 return
 
     @contextlib.contextmanager

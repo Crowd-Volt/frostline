@@ -151,6 +151,17 @@ class Said(Project):
         self.write('Makefile', 'gen:\n\t# build_runner is run by hand\n\ttrue\n')
         self.assertEqual(self.ways(), [' && fvm dart run build_runner build --delete-conflicting-outputs'])
 
+    def test_a_script_that_waits_for_the_next_save_is_not_named(self):
+        runs = ' && dart run build_runner build --delete-conflicting-outputs'
+        self.write('Makefile', 'gen:\n\tflutter pub run build_runner watch -d -v\n')
+        self.assertEqual(self.ways(), [runs], 'it makes the files and never ends')
+        self.write('Makefile', 'gen:\n\tdart run build_runner build\n\tdart run build_runner -v watch\n')
+        self.assertEqual(self.ways(), [runs])
+        self.write('Makefile', 'watch:\n\tdart run build_runner watch\n\ngen:\n\tdart run build_runner build -o watch\n')
+        self.assertEqual(self.ways(), [' && make gen'])
+        self.write('melos.yaml', 'name: x\nscripts:\n  serve: dart run build_runner serve\n  once: dart run build_runner build\n')
+        self.assertEqual(self.ways(), [' && melos run once'])
+
     def test_two_steps(self):
         self.write('pubspec.yaml', 'dependencies:\n  slang: any\ndev_dependencies:\n  build_runner: any\n')
         self.write('Makefile', 'gen:\n\tdart run build_runner build\n')

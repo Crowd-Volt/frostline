@@ -274,6 +274,18 @@ class BeforeXcodeGenHasRun(Told):
         with unittest.mock.patch.dict(os.environ, APP_ROOT=str(self.top)):
             self.assertEqual(self.project_yml(*lines), '')
 
+    def test_a_script_that_sets_it_and_runs_xcodegen_is_the_way(self):
+        lines = 'targets:', '  App:', '    settings:', '      PRODUCT_BUNDLE_IDENTIFIER: ${APP_BUNDLE_ID}'
+        self.assertEqual(self.project_yml(*lines), '', 'it may be a setting of the Xcode project')
+        script = self.file('repo/App/tools/make.sh', '#!/bin/bash\n# xcodegen generate, with our names\nexport APP_BUNDLE_ID="${APP_BUNDLE_ID:-com.example.app}"\n')
+        self.assertEqual(self.project_yml(*lines), '', 'this one does not run XcodeGen')
+        script.write_text(script.read_text() + 'command -v xcodegen >/dev/null || exit 1\n  xcodegen generate --quiet\n')
+        said = '. Before that: project.yml takes APP_BUNDLE_ID from the environment, and nobody has set it. App/tools/make.sh sets it and runs XcodeGen: run that one instead'
+        self.assertEqual(self.project_yml(*lines), said)
+        self.assertEqual(self.project_yml('targets:', '  App:', '    sources:', '      - path: ${APP_BUNDLE_ID}/Classes'), said)
+        with unittest.mock.patch.dict(os.environ, APP_BUNDLE_ID='a.b'):
+            self.assertEqual(self.project_yml(*lines), '')
+
 
 class Git(Told):
     def test_a_repository_starts_no_program_of_its_own(self):

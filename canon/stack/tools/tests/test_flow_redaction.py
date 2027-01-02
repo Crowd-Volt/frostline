@@ -202,7 +202,7 @@ else:
             for body in (
                 '- runFlow: "${FILE}"',
                 '- runScript: sub.js',
-                '- evalScript: "${CODE}"',
+                '- evalScript: "${CODE"',
                 'name: 7\n---\n- assertTrue: true',
                 'appId: false\n---\n- assertTrue: true',
             ):

@@ -179,6 +179,13 @@ class TapArgs:
         metavar="FILE",
         help="with --frames: save the picture here (PNG)",
     )
+    set: list[str] | None = flag(
+        None,
+        "--set",
+        action="append",
+        metavar="VALUE",
+        help="bring the slider, switch, stepper or picker that the label names to this value, with real touches, and read it back; of a picker with several wheels once for each, from the left (- leaves one as it is)",
+    )
 
 
 TAP = Command[TapArgs, Host, Result](
@@ -192,6 +199,7 @@ TAP = Command[TapArgs, Host, Result](
         "frostline tap 200 400",
         "frostline tap 200 400 --hold-ms 600   (long press)",
         'frostline tap "Open" --frames 8 --out open.png   (one picture with 8 frames of what happens next)',
+        'frostline tap "Volume" --set 80%   (a slider, switch, stepper or picker)',
         'frostline tap --text "Continue"   (a ui-tree label first, else OCR of the frame)',
         "frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
     ),

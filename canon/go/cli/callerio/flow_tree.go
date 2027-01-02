@@ -183,9 +183,9 @@ func flowTreeRoot(target string, data []byte, home string) string {
 	return ""
 }
 
-// opensFiles is whether the text of a flow names a command that opens a file beside it: another flow, or what addMedia puts on the phone.
+// opensFiles is whether the text of a flow names a command that opens a file beside it: another flow, a script, or what addMedia puts on the phone.
 func opensFiles(data []byte) bool {
-	return bytes.Contains(data, []byte("runFlow")) || bytes.Contains(data, []byte("addMedia")) ||
+	return bytes.Contains(data, []byte("runFlow")) || bytes.Contains(data, []byte("addMedia")) || bytes.Contains(data, []byte("runScript")) ||
 		bytes.Contains(data, []byte("retry")) && bytes.Contains(data, []byte("file"))
 }
 

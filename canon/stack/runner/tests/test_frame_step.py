@@ -324,6 +324,52 @@ class HoldTests(Base):
 
 
 class TakeTests(Base):
+    def test_an_animation_that_began_on_a_hold_ends_before_a_later_hold(self):
+        """a run loop's timer that rings at a hold a rounding error before its animation's end sets its next date on a clock that stands
+        still: that date is the moment it rang at, the run loop takes only a later one, and the timer then rings in 16 years
+        (CFRunLoopTimerSetNextFireDate and __CFRunLoopDoTimer, CA::timer_callback and CA::update_timer, in doubles as they count: the wall
+        clock in seconds since 2001, steps of 119 ns; the uptime, steps of 7.5 ns after 400 days). No end of an animation reached the app
+        from then on: a sheet stayed half open. From every hold of a take (the steps', and the vsyncs' between them), at uptimes of minutes to
+        400 days: every length of whole frames, and some with a second animation that begins in the end of the first"""
+        held = self._holds()
+        reply, dh = self.take({'hz': 60, 'frames': 75})
+        self.assertTrue(reply['ok'], reply)
+        rows = [json.loads(x) for x in (self.ctl_dir / 'frostline-frame-step-t1.jsonl').read_text().splitlines()]
+        steps = [r['b_ns'] - reply['b0_ns'] for r in rows]
+        held = [x - reply['b0_ns'] for x in held if x >= reply['b0_ns']]   # the real ones, without the warm-up's
+
+        def rings(holds, begin, length, then):
+            """'end' when the timer finds the end due at a hold, 'lost' when its next date is not later than the one it rang at"""
+            end = begin / 1e9 + length + then
+
+            def wall(t):   # CFAbsoluteTimeGetCurrent, on 2027-01-02
+                return (820566463 * 10 ** 9 + t - holds[0]) / 1e9
+
+            def moment(t):   # CA's date for the end, and the run loop's moment for that date
+                now = wall(t)
+                date = now + (end - t / 1e9)
+                return t if date < now else t + int((date - now) * 1e9)
+            due = moment(begin)
+            for b in holds:
+                while b > begin and due <= b:
+                    if end <= b / 1e9:
+                        return 'end'
+                    due, rang = moment(b), due
+                    if due <= rang:
+                        return 'lost'
+            return 'later'
+        lost, n = [], 0
+        for up_s in (300, 14636, 1036800, 8640000, *range(34560000, 34560070, 7)):   # five minutes to 400 days
+            b0 = up_s * 10 ** 9 // 500000010 * 500000010 + 3125000
+            holds = [b0 + x for x in held]
+            for j in range(0, 24):
+                for length, then in [(k / 60, 0) for k in range(3, 61)] + [(x, y) for x in (.1, .2, .25, .35, .5) for y in (.1, .25, .5)]:
+                    n += 1
+                    if rings(holds, holds[j], length, then) == 'lost':
+                        lost.append((up_s, 'step' if held[j] in steps else 'vsync', j, round(length * 60), round(then * 60)))
+        self.assertEqual((n, lost[:5], len(lost)), (n, [], 0))
+        self.assertLess(max(x - k * 16666667 for k, x in enumerate(steps)), 1000)   # and a frame stays the display's: below 1 us in 75
+
     def test_one_composed_frame_per_step_at_b_k(self):
         reply, dh = self.take({'hz': 60, 'frames': 6, 'save': 'all'})
         self.assertTrue(reply['ok'], reply)
@@ -331,7 +377,7 @@ class TakeTests(Base):
                          (6, 6, 0, 0, 0))
         rows = [json.loads(x) for x in (self.ctl_dir / 'frostline-frame-step-t1.jsonl').read_text().splitlines()]
         b0 = reply['b0_ns']
-        self.assertEqual([r['b_ns'] - b0 for r in rows], [round(k * 1e9 / 60) for k in range(6)])
+        self.assertEqual([r['b_ns'] - b0 for r in rows], [k * 16666670 for k in range(6)])
         self.assertEqual(dh.renders, [r['b_ns'] for r in rows])   # every render saw the held B_k, nothing else
         self.assertEqual([r['present'] for r in rows], list(range(1, 7)))
         self.assertEqual(len({r['sha'] for r in rows}), 6)
@@ -565,7 +611,7 @@ class TakeTests(Base):
             v = row['b_ns'] // P * P
             self.assertTrue(prev['b_ns'] < v < row['b_ns'])
             i = held.index(row['b_ns'])
-            self.assertEqual(held[i - 1], v)   # the vsync, then B_k
+            self.assertEqual(held[i - 1], v + 3 * row['k'])   # the vsync, then B_k
             self.assertIn('vsync_ms', row)
             self.assertLess(row['h_vsync'], row['h_hold'])
         self.assertNotIn('vsync_ms', rows[0])
@@ -587,7 +633,7 @@ class TakeTests(Base):
         for k in (1, 7):
             v = rows[k]['b_ns'] // P * P
             i = held.index(rows[k]['b_ns'])
-            self.assertEqual(held[i - 3:i + 1], [rows[k - 1]['b_ns'], v - P + P // 4, v, rows[k]['b_ns']])
+            self.assertEqual(held[i - 3:i + 1], [rows[k - 1]['b_ns'], v - P + P // 4 + 3 * k, v + 3 * k, rows[k]['b_ns']])
             self.assertEqual((v - P) % (6 * P), 0)
             self.assertLess(rows[k]['h_hint'], rows[k]['h_vsync'])
             self.assertLess(rows[k]['h_vsync'], rows[k]['h_hold'])
@@ -598,7 +644,7 @@ class TakeTests(Base):
         rows = [json.loads(x) for x in (self.ctl_dir / 'frostline-frame-step-nh.jsonl').read_text().splitlines()]
         self.assertFalse(any('hint_ms' in r for r in rows))
         i = held.index(rows[6]['b_ns'])
-        self.assertEqual(held[i - 1], rows[6]['b_ns'] // P * P)
+        self.assertEqual(held[i - 1], rows[6]['b_ns'] // P * P + 3 * 6)
         reply, _ = self.take({'hz': 60, 'frames': 2, 'vsync_align': 1}, rid='a1')
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['vsync_align'], 1)
@@ -1298,7 +1344,7 @@ class InteractiveTests(Base):
         self.assertEqual([f['index'] for f in r3['frames']], [1, 2, 3])
         self.assertTrue(all(f['changed'] and f['presented'] and f['wall_ms'] >= 0 for f in r3['frames']))
         gaps = {b - a for a, b in zip([f['b_ns'] for f in r3['frames']], [f['b_ns'] for f in r3['frames']][1:])}
-        self.assertTrue(all(abs(g - 16666667) <= 1 for g in gaps), gaps)   # exactly one 60 Hz frame apart
+        self.assertEqual(gaps, {16666670})   # one frame of the display apart, and the 3 ns of step_of
         self.assertTrue(all(f['saved'] and (self.ctl_dir / 'frame-step-f1' / ('f%05d.png' % f['index'])).is_file() for f in r3['frames']))
         self.assertEqual(len(dh.renders), 4)   # one render per step, none between commands
         rr = self.cmd({'op': 'resume'}, 'c')

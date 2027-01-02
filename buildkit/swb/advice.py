@@ -8,6 +8,7 @@ from pathlib import Path
 
 import not_there
 import packages
+import pbx
 from listen import ELSEWHERE, read_json
 from not_there import do_as_they_say, files, names_of, top_of
 
@@ -171,6 +172,9 @@ MODEL = re.compile(r'^error: .*\bdata model\b.*|^\S.*\.(?:xcdatamodeld?|xcmappin
 NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibtool compiles yet| is unknown| has no fallback\b| (?:are not|aren't) supported\b))")
 NOT_ON_IOS = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '(\w+)' is unavailable: not available on iOS$", re.M)      # clang's words for a mark in the SDK's headers
 NO_IDENTIFIER = re.compile(r'bundle Info\.plist does not define CFBundleIdentifier: \S[^\n]*?/([^/\n]+)/Info\.plist')
+NO_NAME = re.compile(r"^error: Multiple commands produce '/[^'\n]*/\.(?:app|appex|framework)'", re.M)
+NO_TOOL = re.compile(r"^error: Tool [\u2018'](.+?)[\u2019'] is not supported on the target platform", re.M)
+SPECIALIZED = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '(\w+)' cannot be specialized: Users are not allowed to specialize this standard library entity", re.M)
 EMPTY_IDENTIFIER = re.compile(r'\bPRODUCT_BUNDLE_IDENTIFIER = "";')
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
@@ -210,12 +214,56 @@ def not_on_ios(folder, said, log):
         package[1] if package else Path(found[1]).name, found[2], 'A newer version of %s may do without it' % package[1] if package else 'The code has to do without it') if found else None
 
 
+def settings_gone(folder, target):
+    """The files with settings in folders of the project, as TARGET names them, that are not there"""
+    for file in sorted(folder.glob('*.xcodeproj')):
+        try:
+            one = pbx.Project(str(file))
+            owners = [one.o[name] for name, title, _, _ in one.targets() if title == target]
+            configs = [one.o[name] for owner in owners for name in one.o[owner['buildConfigurationList']]['buildConfigurations']]
+        except (pbx.NotAProject, KeyError, OSError):
+            continue
+        named = [(each['baseConfigurationReferenceAnchor'], each.get('baseConfigurationReferenceRelativePath', '')) for each in configs if each.get('baseConfigurationReferenceAnchor')]
+        yield from (path for path in dict.fromkeys(Path(one.path_of(anchor)) / name for anchor, name in named) if not path.is_file())
+
+
 def without_identifier(folder, said, log):
-    """The project leaves the place empty, so that each person writes a name of their own there"""
+    """The project leaves the place empty, or reads it from a file that it leaves out, so that each person writes a name of their own there"""
     found = NO_IDENTIFIER.search(said)
+    text = not_there.missing(folder, settings_gone(folder, Path(found[1]).stem), log) if found else None
+    if text:
+        return text
     empty = [one for one in sorted(folder.glob('*.xcodeproj/project.pbxproj')) if EMPTY_IDENTIFIER.search(one.read_text(errors='replace'))] if found else ()
     return '%s has no identifier, and iOS installs no app without one. PRODUCT_BUNDLE_IDENTIFIER (Bundle Identifier) is empty in %s: set one for the target, such as com.example.%s, then build again' % (
         found[1], empty[0].parent.name, re.sub(r'\W', '', Path(found[1]).stem).lower() or 'app') if empty else None
+
+
+def without_a_name(folder, said, log):
+    return ('The target has no PRODUCT_NAME (Product Name), so its product is called nothing but .app. Write into its build settings PRODUCT_NAME = $(TARGET_NAME), then build again'
+            if NO_NAME.search(said) else None)
+
+
+def plug_ins_program(folder, said, log):
+    found = NO_TOOL.search(said)
+    return 'A build plug-in of a package runs the program %s, which its author made for the Mac alone. %s' % (found[1], ELSEWHERE) if found else None
+
+
+def cmake_for_xcode(folder, said, log):
+    return 'A script of the build asks CMake for a project for Xcode, which CMake makes on a Mac alone. ' + ELSEWHERE if 'Could not create named generator Xcode' in said else None
+
+
+def flag_of_grpc(folder, said, log):
+    """Its podspec means a setting of Xcode and writes it as a flag. The compiler read -G with a value until LLVM 18."""
+    if "unsupported option '-G' for target" not in said or '-GCC_WARN_INHIBIT_ALL_WARNINGS' not in log:
+        return None
+    return ('The pod BoringSSL-GRPC gives the compiler the flag -GCC_WARN_INHIBIT_ALL_WARNINGS, which never was one, and Xcode 16 and later stop there too. A newer gRPC, which comes with a newer '
+            'version of the package that brings it (Firebase, mostly), does without it')
+
+
+def own_word_of_the_cpp_library(folder, said, log):
+    found = SPECIALIZED.search(said)
+    return ('%s writes its own std::%s, and the C++ library of this SDK forbids that: Xcode 27 stops here too. A newer version of that code may do without it' % (Path(found[1]).name, found[2])
+            if found else None)
 
 
 def for_a_newer_ios(folder, said, log):
@@ -340,7 +388,8 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, no_generator, interface, without_identifier, obsolete, not_on_ios, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
+KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.gone_in_rust, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, no_generator, interface, without_identifier, without_a_name,
+         plug_ins_program, cmake_for_xcode, flag_of_grpc, own_word_of_the_cpp_library, obsolete, not_on_ios, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

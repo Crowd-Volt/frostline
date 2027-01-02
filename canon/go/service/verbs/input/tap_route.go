@@ -35,7 +35,7 @@ const (
 // A tap that names a LABEL is the Go tap-by-label (TapLabelled) whatever else it sets: it never reaches this table.
 func tapFields() map[string]tapSide {
 	return map[string]tapSide{
-		"Contains": tapGo, "Frames": tapGo, "HoldMs": tapGo, "Index": tapGo, "Out": tapGo, "Scroll": tapGo, "Settle": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
+		"Contains": tapGo, "Frames": tapGo, "HoldMs": tapGo, "Index": tapGo, "Out": tapGo, "Scroll": tapGo, "Set": tapGo, "Settle": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
 		"ExpectChange": tapPython, "ExpectContains": tapPython, "ExpectTimeout": tapPython,
 		"ExpectGone": tapPython, "ExpectVisible": tapPython, "Strict": tapPython,
 		"SurpriseConfig": tapPython,
@@ -63,6 +63,9 @@ func TapRoute(args service.Args, env map[string]string) (service.Impl, error) {
 	}
 	if typed.Frames != nil || typed.Out != nil {
 		return service.ImplGo, nil // a filmed tap is played in steps, which only the Go core does, whatever else it sets
+	}
+	if len(typed.Set) != 0 {
+		return service.ImplGo, nil // a value is read from the screen's tree after each touch, which only the Go core does
 	}
 	for _, key := range tapPythonEnv() {
 		if _, set := env[key]; set {

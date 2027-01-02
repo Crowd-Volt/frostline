@@ -118,6 +118,17 @@ frostline key return
 frostline key back                       # the back button, or the edge swipe
 ```
 
+**Set a slider, a switch, a stepper or a picker to a value.** Name the control and say what it shall show. A finger does it on the
+screen, as a person would, and the answer has the value that the app shows afterwards, or says why it did not get there.
+
+```sh
+frostline tap "Volume" --set 80%
+frostline tap "Wi-Fi" --set off
+frostline tap "8 o’clock" --set - --set 9 --set 47 --set PM   # a date picker: one value for each wheel, - leaves one
+```
+
+A picker is named by what it shows now. A date picker that is only a button opens a calendar: tap the day there.
+
 **Act and check in one call.** The command fails if the result does not show up.
 
 ```sh
@@ -244,6 +255,9 @@ ffmpeg -framerate 60 -pattern_type glob -i 'film/*.png' -pix_fmt yuv420p film.mp
 ```
 
 While the app is frozen, `frostline look --scale native` takes a sharp picture of the frame it is held at.
+
+On 0.6.1 and older a sheet or another movement could stand half finished after `frostline frame resume`, mostly on a busy machine.
+A touch on an empty place of the screen sets it going again.
 
 **See what a tap sets off, in one picture.** `--frames` draws up to 24 frames on one sheet, in order, each with its time in
 milliseconds. The app is stepped frame by frame until the screen stands still, so no frame is missed on a busy machine. It takes
@@ -486,10 +500,10 @@ Frostline runs a subset of Maestro:
 | **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `inputRandomText` and the like, `copyTextFrom`, `pressKey`, `back` |
 | **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd` |
 | **Fold an iPhone Duo** | `devicePosture`, a step of Frostline's own |
-| **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values |
+| **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values, `runScript`, `evalScript` (JavaScript with `output` and `json()`, in a closed worker: no network, no files) |
 | **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
 | **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
-| **Not supported** | `runScript`, `evalScript`, airplane mode, the AI commands |
+| **Not supported** | `http` and `faker` in a script, airplane mode, the AI commands |
 
 A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
 what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
@@ -575,6 +589,7 @@ frostline compare --base-app old/MyApp.app --head-app new/MyApp.app --flow home.
 ```sh
 frostline rn up MyApp --forward 3000 --wait-for "Home"
 frostline rn reload --expect "Home"
+frostline rn tree "Sign in"        # the component that draws it, its line, its props and state
 frostline rn down
 ```
 
