@@ -107,6 +107,33 @@ class WhichRelease(Flutter):
         self.assertEqual(self.of(locked=lock('3.24.1'))[0], '3.24.5', 'the newest of the line')
         self.assertIn('GUESS', self.of(locked=lock('3.24.5', meta='9.9.9', characters='9.9.9', collection='9.9.9'), day='2024-10-02')[1], 'less than 0.7 of them')
 
+    def test_the_release_that_the_projects_own_checks_take(self):
+        checks, steps = 'app/.github/workflows/%s', '    - uses: subosito/flutter-action@v2\n      with:\n        flutter-version: %s\n'
+        lock_of = 'its pubspec.lock was written by Flutter 3.24'
+        named = ', and the workflows of its repository take %s'
+        for texts, locked, want, why in (
+                ((steps % "'3.24.1'",), '3.24.0', '3.24.1', lock_of + named % '3.24.1'),
+                (('env:\n  FLUTTER_VERSION: "3.24.1"   # pinned\n' + steps % '${{ env.FLUTTER_VERSION }}', steps % '3.24.1'), '3.24.0', '3.24.1', lock_of + named % '3.24.1'),
+                ((steps % '3.24.1', steps % '3.19.6'), '3.24.0', '3.24.1', lock_of + named % '3.24.1'),             # the other one is not of this line
+                ((steps % '3.24.1', steps % '3.24.3'), '3.24.5', '3.24.5', lock_of),                               # two: no answer
+                ((steps % '3.24.x', '#        flutter-version: 3.24.1\n'), '3.24.5', '3.24.5', lock_of),
+                ((steps % '3.24.1',), '3.24.5', '3.24.5', lock_of),                                                # the lock needs a newer Dart
+                ((steps % '3.24.99',), '3.24.5', '3.24.5', lock_of),                                               # never stable
+                ((steps % '3.32.1',), '3.29.3', '3.32.1', 'its pubspec.lock was written by Flutter 3.29 or 3.32, which fix the same versions' + named % '3.32.1'),
+                ((steps % '3.27.1',), None, '3.27.1', 'the workflows of its repository take it'),
+                ((steps % '3.10.6',), None, '3.24.5', None)):                                                      # older than what the project asks for
+            for index, text in enumerate(texts):
+                self.file(checks % ('%d.yml' % index), text)
+            with self.subTest(texts=texts, locked=locked):
+                root = self.dir / 'app'
+                (root / '.git').mkdir(exist_ok=True)
+                (root / 'pubspec.lock').unlink(missing_ok=True)
+                got, said = self.of(dart='^3.4.0', day='2024-10-02', locked=locked and lock(locked, '3.0.0'))
+                self.assertEqual(got, want, said)
+                self.assertEqual(said, why) if why else self.assertIn('GUESS', said)
+            for index in range(len(texts)):
+                (self.dir / (checks % ('%d.yml' % index))).unlink()
+
     def test_two_lines_that_fix_the_same_versions(self):
         both = 'its pubspec.lock was written by Flutter 3.29 or 3.32, which fix the same versions'
         for day, line in (('2025-03-20', '3.29'), ('2025-08-01', '3.32'), ('2025-12-01', '3.32'), (None, '3.29'), ('2020-01-01', '3.29')):
