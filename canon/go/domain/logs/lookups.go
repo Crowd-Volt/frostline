@@ -3,8 +3,9 @@ package logs
 import (
 	"bytes"
 	"fmt"
-	"regexp"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // iOS looks for its accessibility server when an app moves on the screen, and logs a message of some twenty lines each time there is
@@ -13,9 +14,9 @@ import (
 // them. Only a whole message is left out: a list of calls the app logged itself, or a message whose start or end the read does not
 // have, is shown.
 var (
-	lookupFirst = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+[+-]\d{4} .+\[\d+:\d+\] \[AXRuntimeCommon\] AX Lookup problem - ` +
+	lookupFirst = lazyre.New(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+[+-]\d{4} .+\[\d+:\d+\] \[AXRuntimeCommon\] AX Lookup problem - ` +
 		`errorCode:\d+ error:[^:]+ portName:'com\.apple\.iphone\.axserver' PID:\d+ \($`)
-	lookupCall = regexp.MustCompile(`^\t\d+ +[^ ].* 0x[0-9a-f]+ .+ \+ \d+$`)
+	lookupCall = lazyre.New(`^\t\d+ +[^ ].* 0x[0-9a-f]+ .+ \+ \d+$`)
 )
 
 const (

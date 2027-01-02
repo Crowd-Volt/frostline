@@ -3,12 +3,12 @@ package observe
 import (
 	"bytes"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 )
 
@@ -153,10 +153,10 @@ func VisibleNames(nodes []Node, limit int) []string {
 }
 
 var (
-	alertClass = regexp.MustCompile(`AlertController|FrostlineSystemAlert|OverlayView`)
-	alertWords = regexp.MustCompile(`(?i)\b(error|errors|failed|failure|fatal|unable to|could ?n[o']t|couldn’t|can ?not|can['’]t|not found|` +
+	alertClass = lazyre.New(`AlertController|FrostlineSystemAlert|OverlayView`)
+	alertWords = lazyre.New(`(?i)\b(error|errors|failed|failure|fatal|unable to|could ?n[o']t|couldn’t|can ?not|can['’]t|not found|` +
 		`timed out|went wrong|try again|denied|invalid|no (?:internet|connection|network)|offline|crashed)\b`)
-	failurePrefix = regexp.MustCompile(`(?i)^(?:error loading app\b|failed to connect\b|couldn['’]t load your feed\b)`)
+	failurePrefix = lazyre.New(`(?i)^(?:error loading app\b|failed to connect\b|couldn['’]t load your feed\b)`)
 )
 
 // IsErrorWords says a label reads like an error ("failed", "try again", "no connection").

@@ -5,11 +5,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // The rules of `frostline app add` that need no host: what a registry name may be, whose an app is, and the fingerprints the
@@ -30,7 +31,7 @@ const (
 	appAliasBytes   = 255 - len(".source.json.") - 10
 )
 
-var ownerName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+var ownerName = lazyre.New(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 
 // AppNameError is why name cannot be a registry name, "" when it can (frostline_users.app_name_error: an alias, or MEMBER/ALIAS).
 func AppNameError(name string) string {

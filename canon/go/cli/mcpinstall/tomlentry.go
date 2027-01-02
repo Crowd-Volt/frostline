@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // Codex keeps servers in config.toml as [mcp_servers.NAME] tables. The module has no TOML library, and one would rewrite
@@ -310,13 +311,13 @@ func (r *tomlReader) inlineTable(depth int) error {
 
 var (
 	// tomlScalar is a boolean or a number.
-	tomlScalar = regexp.MustCompile(`^(true|false|[+-]?(inf|nan)|0x[0-9A-Fa-f](_?[0-9A-Fa-f])*|0o[0-7](_?[0-7])*|0b[01](_?[01])*|` +
+	tomlScalar = lazyre.New(`^(true|false|[+-]?(inf|nan)|0x[0-9A-Fa-f](_?[0-9A-Fa-f])*|0o[0-7](_?[0-7])*|0b[01](_?[01])*|` +
 		`[+-]?(0|[1-9](_?[0-9])*)(\.[0-9](_?[0-9])*)?([eE][+-]?[0-9](_?[0-9])*)?)$`)
 	// tomlTime is a date, a time, or both with or without an offset; its groups are the date and the time.
-	tomlTime = regexp.MustCompile(`^(?:(\d{4}-\d\d-\d\d)(?:[Tt ](\d\d:\d\d:\d\d)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?|` +
+	tomlTime = lazyre.New(`^(?:(\d{4}-\d\d-\d\d)(?:[Tt ](\d\d:\d\d:\d\d)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?|` +
 		`(\d\d:\d\d:\d\d)(?:\.\d+)?)$`)
-	tomlDate  = regexp.MustCompile(`^\d{4}-\d\d-\d\d$`)
-	tomlHours = regexp.MustCompile(`^ \d\d:`)
+	tomlDate  = lazyre.New(`^\d{4}-\d\d-\d\d$`)
+	tomlHours = lazyre.New(`^ \d\d:`)
 )
 
 // scalar takes a value that has no quotes or brackets: a boolean, a number, a date or a time.

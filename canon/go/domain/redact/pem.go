@@ -3,10 +3,11 @@ package redact
 import (
 	"bytes"
 	"cmp"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+
+	"frostline/domain/lazyre"
 )
 
 // The two lines of a private key, PEM's and PGP's.
@@ -19,11 +20,11 @@ const (
 const keyTextMax = 8 << 10
 
 var (
-	pemBegin = regexp.MustCompile(pemBeginShape)
-	pemEnd   = regexp.MustCompile(pemEndShape)
+	pemBegin = lazyre.New(pemBeginShape)
+	pemEnd   = lazyre.New(pemEndShape)
 	// pemBody is a line that looks like a key's by itself: a long run of base64, a header, or nothing.
-	pemBody  = regexp.MustCompile(`^[` + uniSpace + `]*(?:[A-Za-z0-9+/=]{16,}|Proc-Type:.*|DEK-Info:.*)?[` + uniSpace + `]*$`)
-	pemSpace = regexp.MustCompile(`^[` + uniSpace + `]+|[` + uniSpace + `]+$`)
+	pemBody  = lazyre.New(`^[` + uniSpace + `]*(?:[A-Za-z0-9+/=]{16,}|Proc-Type:.*|DEK-Info:.*)?[` + uniSpace + `]*$`)
+	pemSpace = lazyre.New(`^[` + uniSpace + `]+|[` + uniSpace + `]+$`)
 )
 
 // PEMEdges says what a line does to a private key block: closes says it holds the END line of a block that began before it, opens
@@ -170,10 +171,10 @@ func trimmed(s string) string { return pemSpace.ReplaceAllString(s, "") }
 // What pemKeys reads: main's linear shape (tokenShapes' slot until now: its body stops at the next marker) and the line an old-shape
 // marker's words end with.
 var (
-	pemStrict = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----(?:-{0,4}[^-])*?-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----`)
+	pemStrict = lazyre.New(`-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----(?:-{0,4}[^-])*?-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----`)
 	pemKey    = []byte("PRIVATE KEY-----")
 	// cookieName says the cookie pass may match (Go's (?i) folds the Kelvin sign too).
-	cookieName = regexp.MustCompile(`(?i)cookie`)
+	cookieName = lazyre.New(`(?i)cookie`)
 )
 
 // pemKeys is Python's pem_keys: it hides every private key one of the PEM shapes before hid, never less than any of them, and every
@@ -301,7 +302,7 @@ type cookieFound struct {
 }
 
 // cookiesAfter is what the cookie pass with head met in data as cut leaves it. Counted first, so the slice is sized once.
-func cookiesAfter(data []byte, cut [][2]int, head *regexp.Regexp) []cookieFound {
+func cookiesAfter(data []byte, cut [][2]int, head *lazyre.Regexp) []cookieFound {
 	text, back := textAfter(data, cut)
 	n := 0
 	cookieSpans(text, head, func(int, int, bool) { n++ })

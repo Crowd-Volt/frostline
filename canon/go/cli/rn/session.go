@@ -14,13 +14,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
 	"frostline/internal/metrolog"
@@ -207,7 +207,7 @@ func (e *Env) refuse(w io.Writer, o *Options, err error) int {
 	return 1
 }
 
-var appURLRx = regexp.MustCompile(`(?i)(?:^|=)[a-z][a-z0-9+.-]*://([^/?#]*)(\S*)`)
+var appURLRx = lazyre.New(`(?i)(?:^|=)[a-z][a-z0-9+.-]*://([^/?#]*)(\S*)`)
 
 // appArgs are the launch arguments that point the app at this front and silence the dev menu.
 func appArgs(address string, caller []string) ([]string, error) {

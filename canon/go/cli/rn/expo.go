@@ -11,12 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/lifecycle"
 	"frostline/domain/nextstep"
 	"frostline/internal/lockwait"
@@ -39,7 +39,7 @@ const (
 	expoAnswerBytes = 8 << 20
 )
 
-var expoGoNameRx = regexp.MustCompile(`^` + expoGoPrefix + `([0-9]+)$`)
+var expoGoNameRx = lazyre.New(`^` + expoGoPrefix + `([0-9]+)$`)
 
 // expoProject is the Expo project a folder belongs to.
 type expoProject struct {
@@ -175,7 +175,7 @@ func (p *expoProject) tool(ctx context.Context, name string, args ...string) ([]
 var errNoNode = &nextError{msg: "node is not installed here (or not on PATH), and an Expo project needs it", next: anew().Hint("install Node.js first")}
 
 // nodeRx is one version in the range a package gives for Node ("^22.13.0 || >=24"); group 1 marks an upper end.
-var nodeRx = regexp.MustCompile(`(<=?\s*)?v?(\d+(?:\.\d+){0,2})`)
+var nodeRx = lazyre.New(`(<=?\s*)?v?(\d+(?:\.\d+){0,2})`)
 
 // nodeFits refuses a Node older than this Expo runs on, before anything is fetched: Expo would warn, start, and end in its own code.
 func (p *expoProject) nodeFits(ctx context.Context) error {
@@ -267,7 +267,7 @@ func (p *expoProject) toolJSON(ctx context.Context, answer any, question ...stri
 }
 
 // podRx is one built pod of a Podfile.lock ("  - ExpoFont (58.0.3):", "  - RNSVG/common (15.1):").
-var podRx = regexp.MustCompile(`(?m)^  - "?([^ "/(:]+)`)
+var podRx = lazyre.New(`(?m)^  - "?([^ "/(:]+)`)
 
 // insideExpoGo asks Expo what this SDK's Expo Go is built from: pod names and package names.
 func (p *expoProject) insideExpoGo(ctx context.Context) (map[string]bool, error) {

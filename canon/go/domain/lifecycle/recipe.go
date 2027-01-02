@@ -1,9 +1,10 @@
 package lifecycle
 
 import (
-	"regexp"
 	"slices"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // DiagnosticWords and DiagnosticPrefixes are the variant words a recipe never keeps: probes, diagnostic modes, logs,
@@ -31,7 +32,7 @@ var (
 		"period100", "period2000", "photos", "pwlsd", "pwsearchd", "scenelaunchactive", "skiaraster", "softmetal", "swserial",
 		"ukmarkonly",
 	}
-	RetiredPattern = regexp.MustCompile(`^scr[0-9]+$`)
+	RetiredPattern = lazyre.New(`^scr[0-9]+$`)
 )
 
 func diagnostic(w string) bool {

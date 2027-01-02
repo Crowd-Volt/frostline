@@ -8,11 +8,11 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
@@ -240,7 +240,7 @@ type hello struct {
 
 // takenText is the box end's own words for a port its previous channel still holds; it is the one thing matched by text, and it
 // only decides whether to try again. A refused token is told by the front's exit code (ExitTokenRefused), never by its wording.
-var takenText = regexp.MustCompile(`(?i)already forwards port|already held by`)
+var takenText = lazyre.New(`(?i)already forwards port|already held by`)
 
 // Exit codes of the front's `forward agent` when the box refuses the call for a reason the daemon must not retry.
 const (

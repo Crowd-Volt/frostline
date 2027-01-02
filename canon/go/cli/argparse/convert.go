@@ -4,18 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/schema"
 )
 
 var (
-	duration      = regexp.MustCompile(`^\s*(?:(?:app|wall)\s*:\s*)?\d+(?:\.\d+)?\s*(?:ms|s)?\s*$`)
-	ref           = regexp.MustCompile(`^@?e([1-9][0-9]{0,3})(?:~[sg]([1-9][0-9]{0,15}))?$`)
-	clock         = regexp.MustCompile(`^(?:[0-9]|[01][0-9]|2[0-3]):[0-5][0-9]$`)
-	signedDecimal = regexp.MustCompile(`^[+-]?\d(?:_?\d)*$`)
+	duration      = lazyre.New(`^\s*(?:(?:app|wall)\s*:\s*)?\d+(?:\.\d+)?\s*(?:ms|s)?\s*$`)
+	ref           = lazyre.New(`^@?e([1-9][0-9]{0,3})(?:~[sg]([1-9][0-9]{0,15}))?$`)
+	clock         = lazyre.New(`^(?:[0-9]|[01][0-9]|2[0-3]):[0-5][0-9]$`)
+	signedDecimal = lazyre.New(`^[+-]?\d(?:_?\d)*$`)
 )
 
 const minutesWhy = "--minutes takes a whole number of wall-clock minutes from 1 to 1440 (24 h); the session ends then. At --time-scale N that is minutes/N of app time: at scale 8, 60 wall minutes are 7.5 app minutes"

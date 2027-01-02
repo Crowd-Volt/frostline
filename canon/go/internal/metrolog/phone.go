@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"frostline/domain/lazyre"
 )
 
 // An answer that names an error is believed at once, so an error is named as a phone's own only when it is. The packager's log has two gaps:
@@ -295,9 +296,9 @@ func named(phones []string) []string {
 // its stack; one that is small at the foot of the screen reads "!, the message" beside the message alone. The red page of an app that died
 // while it started has "Unhandled JS Exception: the message".
 var (
-	pageRx     = regexp.MustCompile(`^Log [0-9]+ of [0-9]+$|^Unhandled JS Exception: `)
-	kindRx     = regexp.MustCompile(`^(?:\w+ )?\w*(?:Error|Exception|Violation): `)
-	pageHeadRx = regexp.MustCompile(`^(?:Unhandled JS Exception: |Uncaught |Possible unhandled promise rejection |\[runtime not ready\]: |\((?:in promise, )?id: [0-9]+\): "?)*`)
+	pageRx     = lazyre.New(`^Log [0-9]+ of [0-9]+$|^Unhandled JS Exception: `)
+	kindRx     = lazyre.New(`^(?:\w+ )?\w*(?:Error|Exception|Violation): `)
+	pageHeadRx = lazyre.New(`^(?:Unhandled JS Exception: |Uncaught |Possible unhandled promise rejection |\[runtime not ready\]: |\((?:in promise, )?id: [0-9]+\): "?)*`)
 )
 
 const (

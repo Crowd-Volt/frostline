@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"regexp"
 
+	"frostline/domain/lazyre"
 	"frostline/ports"
 )
 
@@ -14,7 +14,7 @@ import (
 // secret is kept (the secret is 256 random bits, shown once), against a name, scopes, devices and a lifetime. One store holds
 // one account's tokens; there is no uid column, because a per-user core owns its store and no row belongs to another account.
 
-var digestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var digestRE = lazyre.New(`^[0-9a-f]{64}$`)
 
 func validServeToken(t *ports.ServeToken) error {
 	switch {

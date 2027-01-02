@@ -14,13 +14,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/observe"
 )
 
@@ -117,7 +117,7 @@ func randomHex(n int) string {
 	return hex.EncodeToString(raw)
 }
 
-var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$`)
+var semverPattern = lazyre.New(`^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$`)
 
 // daemonVersion is the /health version: clients require semver, so a kit release that is not one becomes a prerelease tag.
 func daemonVersion(release string) string {

@@ -64,6 +64,13 @@ func newShellCore(t *testing.T, mine string) *shellCore {
 	return core
 }
 
+// print sets what it prints for every other call; it serves already.
+func (c *shellCore) print(says string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.says = says
+}
+
 func (c *shellCore) take() (calls []wire.Call, asked int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -120,7 +127,7 @@ func TestWhoGetsTheShortAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			core := newShellCore(t, c.mine)
-			core.says = whole + "\n"
+			core.print(whole + "\n")
 			app := shellFront(t, core, true, c.env)
 			out, _ := app.stdout.(*bytes.Buffer)
 			if code := app.run(t.Context(), c.argv); code != 0 || out.String() != c.want {

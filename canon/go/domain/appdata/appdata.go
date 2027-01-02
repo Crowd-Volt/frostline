@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 )
 
@@ -44,7 +44,7 @@ func VisibleTo(stores []Store, account string, everyone bool) []Store {
 
 // SnapshotName is the shape of a snapshot's name: a folder of the caller's own, never a path with a separator, a dot or a leading
 // hyphen in it.
-var snapshotName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`)
+var snapshotName = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`)
 
 // ValidSnapshotName says name may name a snapshot.
 func ValidSnapshotName(name string) bool { return snapshotName.MatchString(name) }
@@ -52,7 +52,7 @@ func ValidSnapshotName(name string) bool { return snapshotName.MatchString(name)
 // NameProblem is what a name that may not name a snapshot is told.
 const NameProblem = "snapshot names use 1 to 64 ASCII letters, digits or hyphens and start with a letter or digit"
 
-var bundleID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$`)
+var bundleID = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$`)
 
 // ValidBundleID says bundle may name a store (frostline_core.BUNDLE_ID_RE, and never a dot dot in it).
 func ValidBundleID(bundle string) bool {
@@ -250,4 +250,4 @@ func StorePath(state, key, bundle string) string {
 // ValidMember says member names a snapshot folder: "local" on a box with no accounts, "@account" on a team box.
 func ValidMember(member string) bool { return member == "local" || memberRE.MatchString(member) }
 
-var memberRE = regexp.MustCompile(`^@[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+var memberRE = lazyre.New(`^@[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)

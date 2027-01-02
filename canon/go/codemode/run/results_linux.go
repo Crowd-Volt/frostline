@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,6 +17,7 @@ import (
 
 	"frostline/codemode"
 	"frostline/codemode/runjson"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 )
 
@@ -237,7 +237,7 @@ func CapResult(result runjson.Object, limit int) runjson.Object {
 	return result
 }
 
-var controlRE = regexp.MustCompile("[\x00-\x08\x0b-\x1f\x7f-\u009f  ]")
+var controlRE = lazyre.New("[\x00-\x08\x0b-\x1f\x7f-\u009f  ]")
 
 // DisplaySafe shows every terminal control character of text as \xNN, so guest output cannot drive the caller's terminal.
 func DisplaySafe(text string) string {

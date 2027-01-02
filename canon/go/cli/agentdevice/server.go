@@ -7,12 +7,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"frostline/domain/lazyre"
 )
 
 // ErrSecretLeaked is an admission refusal after which the launch ends: a process holding a connection carries the
@@ -156,7 +157,7 @@ func refuseHTTP(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]any{"ok": false, "error": message})
 }
 
-var artifactPath = regexp.MustCompile(`^/artifacts/([0-9a-f]{32})$`)
+var artifactPath = lazyre.New(`^/artifacts/([0-9a-f]{32})$`)
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, _ := r.Context().Value(connKey{}).(net.Conn)
