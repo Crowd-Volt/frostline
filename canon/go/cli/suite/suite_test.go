@@ -172,6 +172,38 @@ func TestGlobsLeaveFlowsOutAndChooseAsMaestroDoes(t *testing.T) {
 	}
 }
 
+func TestTagsOfTheCallAreAddedToTheConfigs(t *testing.T) {
+	dir := tree(t) // its config excludes the tag optional
+	put(t, filepath.Join(dir, "e2e", "slow.yaml"), "appId: x\ntags: [money, slow]\n---\n- back\n")
+	for words, want := range map[string]string{
+		"--include-tags money":                           "e2e/buy.yaml e2e/slow.yaml",
+		"--include-tags=login,money --exclude-tags slow": "e2e/buy.yaml",
+		"--include-tags lab --include-tags slow":         "e2e/slow.yaml",
+		"--exclude-tags slow,money":                      "e2e/deep.yaml visual/home.yaml",
+		"--include-tags lab":                             "none of the 5 flows",
+		"--include-tags ,":                               "takes one or more tags",
+	} {
+		o, isSuite, problem := suite.Parse(append([]string{dir, "--dry-run"}, strings.Fields(words)...), dir)
+		if problem != nil || !isSuite {
+			if problem == nil || !strings.Contains(problem.Message, want) {
+				t.Errorf("%s: %v %+v", words, isSuite, problem)
+			}
+			continue
+		}
+		flows, err := suite.Select(&o)
+		var got []string
+		for _, f := range flows {
+			got = append(got, f.Rel)
+		}
+		if err != nil {
+			got = []string{err.Error()}
+		}
+		if text := strings.Join(got, " "); text != want && (err == nil || !strings.Contains(text, want)) {
+			t.Errorf("%s chose %s, want %s", words, text, want)
+		}
+	}
+}
+
 // fakeBox answers the calls of a suite: each device runs one call at a time, flows take their scripted time.
 type fakeBox struct {
 	codes   map[string][]int // flow file base -> exit codes of its tries
