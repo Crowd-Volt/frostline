@@ -6,11 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
+
+	"frostline/domain/lazyre"
 )
 
 const (
@@ -23,11 +24,11 @@ const (
 
 var (
 	errConfig    = errors.New("rn config")
-	configAppRx  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$`)
-	configKeyRx  = regexp.MustCompile(`^([A-Za-z_]+):(?: +(.*))?$`)
-	configItemRx = regexp.MustCompile(`^ *- +(.+)$`)
-	configPortRx = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
-	flagPortRx   = regexp.MustCompile(`^[0-9]{1,5}$`)
+	configAppRx  = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$`)
+	configKeyRx  = lazyre.New(`^([A-Za-z_]+):(?: +(.*))?$`)
+	configItemRx = lazyre.New(`^ *- +(.+)$`)
+	configPortRx = lazyre.New(`^[1-9][0-9]{0,4}$`)
+	flagPortRx   = lazyre.New(`^[0-9]{1,5}$`)
 )
 
 // Config is what .frostline.yaml may set. A nil Forward means the file did not say.

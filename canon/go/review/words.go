@@ -2,12 +2,12 @@ package review
 
 import (
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 
 	"frostline/codemode/runverbs"
+	"frostline/domain/lazyre"
 )
 
 // round is the nearest whole number, a half upward (JavaScript's Math.round): the boxes of two builds round the same way
@@ -71,16 +71,16 @@ const space = `[\s\v\p{Z}\x{feff}]`
 
 //nolint:gochecknoglobals // constant patterns
 var (
-	spaces     = regexp.MustCompile(space + `+`)
-	edgeSpaces = regexp.MustCompile(`^` + space + `+|` + space + `+$`)
-	quotes     = regexp.MustCompile(`^["'“”‘’]+|["'“”‘’]+$`)
-	camel      = regexp.MustCompile(`([a-z\d])([A-Z])`)
-	parts      = regexp.MustCompile(`(?:[-_./]|` + space + `)+`)
-	digits     = regexp.MustCompile(`^\d+$`)
-	hexWord    = regexp.MustCompile(`(?i)^[0-9a-f]+$`)
-	anyDigit   = regexp.MustCompile(`\d`)
-	digitRuns  = regexp.MustCompile(`\d+`)
-	sortWord   = regexp.MustCompile(space + `+(?:button|field|link|tab|icon|switch|image|picture|title|heading|text|label|row|card|sheet)$`)
+	spaces     = lazyre.New(space + `+`)
+	edgeSpaces = lazyre.New(`^` + space + `+|` + space + `+$`)
+	quotes     = lazyre.New(`^["'“”‘’]+|["'“”‘’]+$`)
+	camel      = lazyre.New(`([a-z\d])([A-Z])`)
+	parts      = lazyre.New(`(?:[-_./]|` + space + `)+`)
+	digits     = lazyre.New(`^\d+$`)
+	hexWord    = lazyre.New(`(?i)^[0-9a-f]+$`)
+	anyDigit   = lazyre.New(`\d`)
+	digitRuns  = lazyre.New(`\d+`)
+	sortWord   = lazyre.New(space + `+(?:button|field|link|tab|icon|switch|image|picture|title|heading|text|label|row|card|sheet)$`)
 )
 
 func trim(text string) string { return edgeSpaces.ReplaceAllString(text, "") }

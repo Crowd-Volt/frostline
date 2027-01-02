@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/internal/sampler"
@@ -42,7 +42,7 @@ var stillFor = 5 * time.Second
 
 // goesOnRx is a label of a screen that says itself that more is to come, though nothing on it may move: one of the usual first words, a loading
 // anywhere, or something that is being done, with dots at its end ("Setting up your account..."). A field's "Search…" is none.
-var goesOnRx = regexp.MustCompile(`(?i)^(loading|please wait|one moment|just a moment|connecting|signing in|fetching|preparing)\b.{0,40}$` +
+var goesOnRx = lazyre.New(`(?i)^(loading|please wait|one moment|just a moment|connecting|signing in|fetching|preparing)\b.{0,40}$` +
 	`|^.{0,40}\bloading(…|\.\.\.)$|^\p{L}{2,}[^aeiou\P{L}]?ing\b.{0,40}(…|\.\.\.)$`)
 
 // labelAsk is a wait for a label.

@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // Step is one point of a curve: ms, and the share of the way that is done.
@@ -62,7 +63,7 @@ func glideOf(curve []Step) (float64, []Step) {
 }
 
 // A caret and a scroll bar move by themselves, and so does whatever sits in them.
-var movesByItself = regexp.MustCompile(`Cursor|Caret|ScrollIndicator|TextSelection|UITextLoupe`) //nolint:gochecknoglobals // a constant pattern
+var movesByItself = lazyre.New(`Cursor|Caret|ScrollIndicator|TextSelection|UITextLoupe`) //nolint:gochecknoglobals // a constant pattern
 
 type layerPlace struct {
 	v  []float64 // where it is, how large, how opaque and how scaled; empty while it is hidden
@@ -254,7 +255,7 @@ func (l *layers) settles(left []float64, changed []int, most float64) int {
 	return max(settled, min(appears, last))
 }
 
-var ownName = regexp.MustCompile(`\(.*\)$`) //nolint:gochecknoglobals // a constant pattern
+var ownName = lazyre.New(`\(.*\)$`) //nolint:gochecknoglobals // a constant pattern
 
 // movedMost is the label of what the take's summary says moved most.
 func movedMost(summary []byte) string {

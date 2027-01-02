@@ -11,13 +11,13 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"regexp"
 	"strconv"
 	"sync"
 	"time"
 
 	"frostline/api/https"
 	"frostline/api/wire"
+	"frostline/domain/lazyre"
 )
 
 const (
@@ -39,9 +39,9 @@ const (
 // name. Checked by serve before the broker is asked, and again by the broker (the same function), so that nothing a caller chose
 // reaches the agent's command line unchecked.
 var (
-	fwdID     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)                                                   //nolint:gochecknoglobals // a compiled constant
-	fwdName   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*$`) //nolint:gochecknoglobals // a compiled constant
-	fwdDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)                                             //nolint:gochecknoglobals // a compiled constant
+	fwdID     = lazyre.New(`^[a-z0-9][a-z0-9-]{0,31}$`)                                                   //nolint:gochecknoglobals // a compiled constant
+	fwdName   = lazyre.New(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*$`) //nolint:gochecknoglobals // a compiled constant
+	fwdDevice = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)                                             //nolint:gochecknoglobals // a compiled constant
 )
 
 // ForwardPipe is the box end of a laptop's forward: the https.Pipe for `_forward-agent`. Serve execs nothing, so it asks the member's

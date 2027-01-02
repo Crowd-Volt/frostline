@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 
+	"frostline/domain/lazyre"
 	"frostline/internal/strictjson"
 )
 
@@ -62,7 +62,7 @@ func unsupported(what string) *rpcError {
 }
 
 // idPattern bounds a request id: a client's own id comes back in the reply, so it is a short plain token.
-var idPattern = regexp.MustCompile(`^"[A-Za-z0-9._:-]{1,128}"$|^[0-9]{1,15}$`)
+var idPattern = lazyre.New(`^"[A-Za-z0-9._:-]{1,128}"$|^[0-9]{1,15}$`)
 
 // decodeRequest reads one envelope: strict JSON (no duplicate keys, no invalid UTF-8), JSON-RPC 2.0, a plain id.
 func decodeRequest(body []byte) (rpcRequest, *rpcError) {
@@ -101,7 +101,7 @@ func decodeCommand(raw json.RawMessage) (commandParams, *rpcError) {
 	return p, nil
 }
 
-var sessionPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var sessionPattern = lazyre.New(`^[A-Za-z0-9._-]{1,64}$`)
 
 // rpcResult writes {jsonrpc, id, result:{ok:true, data}}.
 func rpcResult(w http.ResponseWriter, id json.RawMessage, data any) {

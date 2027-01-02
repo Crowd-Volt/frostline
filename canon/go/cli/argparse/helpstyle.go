@@ -2,10 +2,10 @@ package argparse
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/schema"
 )
 
@@ -21,9 +21,9 @@ const (
 )
 
 var (
-	epilogSection = regexp.MustCompile(`(?i)^(examples|see also):\s*$`)
-	remarkGap     = regexp.MustCompile(`\s{2,}`)
-	paragraphGap  = regexp.MustCompile(`\n\s*\n`)
+	epilogSection = lazyre.New(`(?i)^(examples|see also):\s*$`)
+	remarkGap     = lazyre.New(`\s{2,}`)
+	paragraphGap  = lazyre.New(`\n\s*\n`)
 	groupTitles   = map[string]string{"positional arguments": "Arguments", "options": "Flags", "optional arguments": "Flags"}
 )
 

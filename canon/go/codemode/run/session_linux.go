@@ -8,8 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // Frame limits (frostline_run.py MAX_REQ_BYTES, MAX_REPLY_BYTES).
@@ -116,8 +117,8 @@ func Wait(ctx context.Context, w *Worker) (timedOut bool) {
 
 // scriptError is the JavaScript error the worker printed: its name, message and script line (frostline_run.py SCRIPT_ERROR).
 var (
-	scriptError = regexp.MustCompile(`(?m)^(?:Possibly unhandled promise rejection: )?((?:[A-Z][A-Za-z]*)?Error: .+)$`) // Python's .{1,2048}: RE2 counts up to 1000, so the message is clipped below
-	scriptAt    = regexp.MustCompile(`\(?(<run>:\d+(?::\d+)?)\)?`)
+	scriptError = lazyre.New(`(?m)^(?:Possibly unhandled promise rejection: )?((?:[A-Z][A-Za-z]*)?Error: .+)$`) // Python's .{1,2048}: RE2 counts up to 1000, so the message is clipped below
+	scriptAt    = lazyre.New(`\(?(<run>:\d+(?::\d+)?)\)?`)
 )
 
 // ScriptErrorMessage is frostline_run.script_error_message: the last error the script died of, with its line.
