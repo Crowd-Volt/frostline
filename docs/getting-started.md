@@ -93,6 +93,8 @@ frostline up ./MyApp.app           # install the build, launch it, wait for its 
 frostline up MyApp                 # later launches, by name
 ```
 
+A link works too, such as that of an EAS build or of a file from your CI: `frostline app add https://…/MyApp.tar.gz`.
+
 An `.ipa` or `.xcarchive` (development, ad hoc or enterprise) also works: `app add` converts it. App Store downloads
 are encrypted and refused. What an app bundle needs: [INSTALL-CONTRACT.md](../canon/docs/INSTALL-CONTRACT.md).
 
