@@ -135,7 +135,20 @@ class Project:
         except (IndexError, KeyError, TypeError, NotAProject) as error:
             raise NotAProject('%s is no Xcode project: %s' % (self.file, error or 'it is cut off')) from error
         self.folder = os.path.normpath(os.path.join(self.dir, self.root.get('projectDirPath') or ''))
-        self.parent = {child: one for one, value in self.o.items() for child in value.get('children') or []}
+        self.parent = {}
+        for one in dict.fromkeys([*self.groups(), *self.o]):
+            for child in self.o[one].get('children') or []:
+                self.parent.setdefault(child, one)
+
+    def groups(self):
+        """The groups in the order of Xcode's list, from the main one down. A file can stand in several of them, after a merge for instance: Xcode keeps it in one and says so."""
+        found, waiting = {}, [self.root.get('mainGroup')]
+        while waiting:
+            one = waiting.pop()
+            if one in self.o and one not in found:
+                found[one] = True
+                waiting += reversed(self.o[one].get('children') or [])
+        return found
 
     def path_of(self, reference):
         """Where a file or a group lies on the disk"""

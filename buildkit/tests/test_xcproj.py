@@ -7,6 +7,7 @@ import shutil
 import sys
 
 from support import ROOT, Case, load, unittest
+from test_project import ProjectCase
 
 sys.path.insert(0, str(ROOT / 'swb'))
 import pbx                          # noqa: E402    imported and not loaded: a second copy has an error class of its own, and the other tests would not know it
@@ -36,6 +37,19 @@ def without_identifiers(objects):
             'settings': configurations(project), 'files': sorted(names.values()),
             'targets': {one['name']: {'settings': configurations(one), 'phases': [phase(each) for each in one['buildPhases']], 'needs': [each['name'] for each in one['dependencies']],
                                       'makes': one['productReference']['name'], 'kind': one['productTypeIdentifier'], 'language': one.get('predominantSourceCodeLanguage')} for one in targets}}
+
+
+class Groups(ProjectCase):
+    def test_a_file_that_stands_in_several_groups(self):
+        objects = {'Z': {'isa': 'PBXGroup', 'path': 'watch', 'sourceTree': '<group>', 'children': ['F']}, 'A': {'isa': 'PBXGroup', 'path': 'app', 'sourceTree': '<group>', 'children': ['F', 'F', 'E']},
+                   'E': {'isa': 'PBXFileReference', 'path': 'b.txt', 'sourceTree': '<group>'}, 'F': {'isa': 'PBXFileReference', 'name': 'Info.plist', 'path': 'Info.plist', 'sourceTree': '<group>'},
+                   '0': {'isa': 'PBXGroup', 'path': 'no group holds this one', 'sourceTree': '<group>', 'children': ['F']}}
+        for groups, where in ((['A', 'Z'], 'app'), (['Z', 'A'], 'watch')):
+            tree, _, said = self.converted(objects, groups=groups)
+            self.assertEqual([one['path'] for one in tree['groupTree']['children'] if 'F' in [each['guid'] for each in one['children']]], [where], 'the engine takes each name once')
+            self.assertEqual(sum(len(one['children']) for one in tree['groupTree']['children']), 2)
+            self.assertEqual(pbx.Project(str(self.dir / 'App.xcodeproj')).path_of('F'), str(self.dir / where / 'Info.plist'), 'the same place as in the tree')
+            self.assertEqual(said.count('Info.plist'), 1, said)
 
 
 class TheSameProject(Case):

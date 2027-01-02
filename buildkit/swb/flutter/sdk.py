@@ -181,6 +181,17 @@ def shader_files(root, engine, store):
                 packed.extractall(compiler.parent, [one for one in packed.namelist() if one.startswith('shader_lib/')])
 
 
+def libraries_of_arm(root):
+    """vector_graphics_compiler, which makes an app's SVG pictures small while it is built, opens two libraries of the engine in the folder linux-x64 on every Linux.
+    Flutter's tool puts those of an arm64 machine into linux-arm64, so the names lead there. The tool brings them during the build: a link may come before its file."""
+    if os.uname().machine == 'aarch64':
+        folder = root / 'bin/cache/artifacts/engine/linux-x64'
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ('libpath_ops.so', 'libtessellator.so'):
+            if not os.path.lexists(folder / name):
+                (folder / name).symlink_to('../linux-arm64/' + name)
+
+
 def size(folder):
     return sum(os.lstat(os.path.join(place, name)).st_size for place, _, names in os.walk(folder) for name in names)
 
@@ -224,6 +235,7 @@ def ready(folder, version, log):
             if found != (version, engine):
                 raise Fail('the Flutter in %s says that it is %s with the engine %s; delete it and build again' % (root, *found))
             ios_engine(root, engine, store)
+            libraries_of_arm(root)
             yield Sdk(root, version, engine), env
             shader_files(root, engine, store)
         shutil.rmtree(store.folder, ignore_errors=True)         # nothing reads them after they are unpacked

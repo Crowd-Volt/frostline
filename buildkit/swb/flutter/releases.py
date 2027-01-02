@@ -7,7 +7,8 @@
   3. A guess, and flb calls it one: the line that was current a month before pubspec.yaml was last changed, never older than what the project asks for. The
      oldest that fits when no day is known, and when the lock file is from before every release that is held.
 
-For 2 and 3 it is the newest release of the line. Asked about 231 public apps whose line rules 1 and 2 know, rule 3 finds the same line for 125 of them, and one
+Of the line in 2 it is the release that the workflows of the project's repository take (.github/workflows), when they name one of it, else the newest. Instead of a
+guess it is the one that they name, if it is a single one. For 3 it is the newest release of the line. Asked about 231 public apps whose line rules 1 and 2 know, rule 3 finds the same line for 125 of them, and one
 within one line of it for 185. The month was chosen on the same apps, so expect a little less.
 
 releases.json has every stable release from 2.8.0 on with its commit and the sums of what belongs to it; pin_release.py adds a new one."""
@@ -29,6 +30,8 @@ OFFICIAL = ('https://github.com/flutter/flutter', 'https://github.com/flutter/fl
 IS_APP = re.compile(r'[ \t]+flutter:\s*\n[ \t]+sdk:\s*flutter\b')
 ASKS = {name: re.compile(r'[ \t]+%s:[ \t]*["\']?([^"\'\n#]+)' % name) for name in ('sdk', 'dart', 'flutter')}
 NAMES = re.compile(r'[ \t]+flutter:\s*["\']?([^"\'\s#]+)')
+
+WORKFLOW = re.compile(r'''(?mi)^[ \t]*(?:- +)?flutter[-_]version:[ \t]*["']?(\d+\.\d+\.\d+)["']?[ \t]*(?:#.*)?$''')
 
 
 def held():
@@ -102,6 +105,12 @@ def named(app):
             if VERSION.fullmatch(version):
                 return version
     return None
+
+
+def in_workflows(app):
+    """The releases that the GitHub workflows of the project's repository name: the author's own builds take them"""
+    top = next((one for one in up_to_the_repository(app) if (one / '.git').exists()), app)
+    return {found for file in sorted((top / '.github/workflows').glob('*.y*ml')) for found in WORKFLOW.findall(read(file))}
 
 
 def git(folder, *words):
@@ -259,6 +268,12 @@ def choose(app):
         if share >= 0.7:
             alike[line_of(version)] = max(share, alike.get(line_of(version), 0))
     wrote = [line for line in alike if alike[line] == max(alike.values())]
+    checks = [version for version in able if version in in_workflows(app) and (not wrote or line_of(version) in wrote)]
+    if len(checks) == 1:
+        if not wrote:
+            return checks[0], 'the workflows of its repository take it' + note
+        return checks[0], 'its pubspec.lock was written by Flutter %s%s, and the workflows of its repository take %s%s' % (
+            ' or '.join(wrote), ', which fix the same versions' if len(wrote) > 1 else '', checks[0], note)
     if len(wrote) == 1:
         return newest[wrote[0]], 'its pubspec.lock was written by Flutter %s%s' % (wrote[0], note)
     first = {package: at for package, at in releases[order[0]]['fixes'].items() if wants['locked'].get(package)}

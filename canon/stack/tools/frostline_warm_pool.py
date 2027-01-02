@@ -103,7 +103,7 @@ def _warm_pool_args(fl: ModuleType, a: argparse.Namespace) -> None:
     # lab 3 v194 (F5)
     a.standby_idle_s = fl._standby_idle_s(getattr(a, "standby_idle", None))
     if getattr(a, "minutes", None) is None:  # root 12-13: a refill's lifetime
-        a.minutes = math.ceil(a.standby_idle_s / 60) + WARM_POOL_CLAIM_MINUTES
+        a.minutes = pool_minutes(a.standby_idle_s / 60)
     if not getattr(a, "target", None) and not getattr(a, "app", None):
         # the plain UIKit profile: no Metal, no WebKit bridge, scale 3
         a.target = "settings"
@@ -905,10 +905,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
 # device name (its trust roots, identifierForVendor seed and owner are fixed at boot), so it is never handed to another device
 # or another member. Each standby's supervisor stays its owner (lifecycle ruling): it expires it when idle or under memory
 # pressure; the pool manager only boots standbys through `up --standby` and stops them through the standby stop path.
-WARM_POOL_CLAIM_MINUTES = 60  # the longest --minutes a claim serves: a pool standby boots for its idle time plus this
-WARM_POOL_IDLE_MAX_MIN = (
-    1440 - WARM_POOL_CLAIM_MINUTES
-)  # Go hostfacts warmPoolIdleMax: idle + claim stays within up's 1440
+# The longest --minutes a claim serves: a pool standby boots for its idle time plus this. It was 60, and the hint of an ended session
+# says `up APP --minutes 240`: that `up` threw the started device away, waited for its end, and then booted another one.
+WARM_POOL_CLAIM_MINUTES = 480
+UP_MINUTES_MAX = 1440
+WARM_POOL_IDLE_MAX_MIN = UP_MINUTES_MAX - 60  # Go hostfacts warmPoolIdleMax
 STANDBY_COST_GB = 1.1  # lab 3 v197 MEASURED: one idle standby's PSS with its runner and supervisor (FROM-lab3-v197.md)
 POOL_PSI_REFILL = 1.0  # PSI memory "some avg10" (%) from which no refill starts
 POOL_PSI_EXPIRE = 5.0  # ... from which an unclaimed standby ends itself (lab 2 t177: 8-13 % avg60 = first frame 19-56 s)
@@ -1671,7 +1672,7 @@ def _pool_refill_once(
                     req["app"],
                     "--no-wait",
                     "--minutes",
-                    str(int(math.ceil(cfg["idle_min"])) + WARM_POOL_CLAIM_MINUTES),
+                    str(pool_minutes(cfg["idle_min"])),
                     "--standby-idle",
                     str(cfg["idle_min"]),
                     # the iOS of the phone before it: the next `up` of that app asks for the same one
@@ -1850,6 +1851,11 @@ def _pool_should_yield(
         if (x.get("t_up") or 0, d) < mine:
             return False  # an older one yields first
     return True
+
+
+def pool_minutes(idle_min: float) -> int:
+    """the --minutes a pool standby boots for. A long idle policy leaves less for the claim: _warm_mismatch looks at what is left"""
+    return min(int(math.ceil(idle_min)) + WARM_POOL_CLAIM_MINUTES, UP_MINUTES_MAX)
 
 
 def _session_bound_end(fl: ModuleType, s: dict[str, Any], launch_bound: float) -> float:
