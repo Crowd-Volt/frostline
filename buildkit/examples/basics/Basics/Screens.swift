@@ -85,10 +85,13 @@ struct Gestures: View {
     @State private var said = "none"
     @State private var scale = 1.0
     @State private var angle = 0.0
+    @State private var pairs = 0
     var body: some View {
         VStack(spacing: 14) {
             Text("said \(said)").accessibilityIdentifier("said")
             Text("scale \(String(format: "%.1f", scale)), angle \(Int(angle))").accessibilityIdentifier("turned")
+            // the text itself has to lie under both fingers: XCTest taps nothing when a part of the element, or what covers it, is found there
+            Text("pairs \(pairs)").frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()).gesture(TwoFingers { pairs += 1 }).accessibilityIdentifier("pairs")
             pad("Double").onTapGesture(count: 2) { said = "double" }
             pad("Long").onLongPressGesture(minimumDuration: 1) { said = "long" }
             pad("Drag").gesture(DragGesture().onEnded { said = abs($0.translation.width) > abs($0.translation.height) ? ($0.translation.width > 0 ? "right" : "left") : ($0.translation.height > 0 ? "down" : "up") })
@@ -99,6 +102,13 @@ struct Gestures: View {
     private func pad(_ name: String) -> some View {
         Text(name).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.blue.opacity(0.2)).contentShape(Rectangle()).accessibilityElement().accessibilityLabel(name).accessibilityAddTraits(.isButton)
     }
+}
+
+/// Each tap of two fingers at once: a tap of one finger does not count.
+struct TwoFingers: UIGestureRecognizerRepresentable {
+    let seen: () -> Void
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer { let it = UITapGestureRecognizer(); it.numberOfTouchesRequired = 2; return it }
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) { seen() }
 }
 
 struct Rows: View {

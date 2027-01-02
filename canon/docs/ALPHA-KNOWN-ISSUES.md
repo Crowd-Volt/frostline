@@ -310,7 +310,6 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   `--max-tests-per-session auto` sizes each part to end before that bound. `--devices N` runs it on several devices at once, and
   `--shard K/N` on several machines (TESTING.md, "Several devices, several machines"). All shards need the same release of Frostline.
 - Code coverage and the answers to `simctl` were not tried on iOS 27.2 yet.
-- `twoFingerTap()` of XCUITest fails: it finds no element at its point.
 - A `test xctest` run without `--headless` starts only some of iOS's services. The notification centre for Darwin notifications, LaunchServices and the
   service of background downloads are not among them, so a test that sends or waits for a Darwin notification fails.
 

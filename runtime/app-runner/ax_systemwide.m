@@ -668,6 +668,23 @@ static id fl_axsw_context_at_point(uint64_t attr, id param, int *rc_out, uint32_
     return *rc_out == 0 && *ctx_out ? @(*ctx_out) : nil;
 }
 
+// Attribute 91500, the app at a display point ({point, displayId}): a dictionary with the context there and the pid it belongs to. AXRuntime makes the
+// app's element of the pid. XCTest asks it once for each finger of a tap with several (twoFingerTap(), tap(withNumberOfTaps:numberOfTouches:)):
+// without an answer every such tap failed with "no element found at point". DisplayHost's hit test answers it, as it does 91507.
+// 0 with *context and *pid set; else an errno-style code. FROSTLINE_AXSW_CONTEXT_AT_POINT=0 turns this one off too.
+static int fl_axsw_app_at(double x, double y, uint32_t *context, int *pid) {
+    int rc = fl_role_sb || !fl_axhit_enabled() ? ENOTSUP : fl_axhit_query(x, y, context, pid);
+    if (!rc && (!*context || *pid <= 0)) rc = ESRCH;
+    if (rc) { *context = 0; *pid = 0; }
+    return rc;
+}
+static id fl_axsw_app_at_point(id param, int *rc, uint32_t *context, int *pid) {
+    CGPoint at; *context = 0; *pid = 0;
+    id point = [param isKindOfClass:NSDictionary.class] ? param[@"point"] : nil;
+    *rc = point && fl_axsw_point_param(point, &at) ? fl_axsw_app_at(at.x, at.y, context, pid) : EINVAL;
+    return *rc ? nil : @{@"contextId": @(*context), @"pid": @(*pid)};
+}
+
 // lab 2 t58 (C159): AXRuntime's hosted-coordinate conversions. On a device backboardd answers these system-wide parameterized
 // attributes with the context's layer transform: 91503 point from context space to the display, 91504 the reverse, 91505 rect
 // from context space, 91506 the reverse (23F77 AXConvert{Point,Rect}{From,To}HostedCoordinates; parameter [value, context id,
@@ -878,6 +895,12 @@ int main(int argc, char **argv) {
                 int rc; uint32_t ctx; int hpid; id answer = fl_axsw_context_at_point(attr, param, &rc, &ctx, &hpid);
                 AXLOG("param a=%#llx b=%#llx attr=%llu param=%s answer=%s rc=%d context=%u pid=%d", (unsigned long long)a,
                       (unsigned long long)b, (unsigned long long)attr, shape, answer ? "context" : "nil", rc, ctx, hpid);
+                return answer;
+            }
+            if (attr == 91500) {
+                int rc; uint32_t ctx; int hpid; id answer = fl_axsw_app_at_point(param, &rc, &ctx, &hpid);
+                AXLOG("param a=%#llx b=%#llx attr=%llu param=%s answer=%s rc=%d context=%u pid=%d", (unsigned long long)a,
+                      (unsigned long long)b, (unsigned long long)attr, shape, answer ? "app" : "nil", rc, ctx, hpid);
                 return answer;
             }
             id answer = fl_axsw_hosted_conversion(attr, param);

@@ -19,9 +19,7 @@ HERE = Path(__file__).resolve().parent
 ENDS = ["test1EndsAtTheFailure", "test2RunsInTheSameRunner"]
 SAME = "a failure, then the next test in the same runner"
 # What does not work yet: the test, and why in one sentence.
-GAPS = {
-    "test10TwoFingerTap": "red in every version we ran it on, cause not found yet",
-}
+GAPS: dict[str, str] = {}
 
 
 def names() -> list[str]:

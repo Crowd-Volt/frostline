@@ -19,7 +19,7 @@
 		C00000000000000000000004 /* Products */ = {isa = PBXGroup; children = (C00000000000000000000015, C00000000000000000000019); name = Products; sourceTree = "<group>"; };
 		C00000000000000000000020 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
 				SDKROOT = iphoneos;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				SWIFT_VERSION = 5.0;
 				GENERATE_INFOPLIST_FILE = YES;
 				CLANG_ENABLE_MODULES = YES;
@@ -34,7 +34,7 @@
 			}; name = Debug; };
 		C00000000000000000000021 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
 				SDKROOT = iphoneos;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				SWIFT_VERSION = 5.0;
 				GENERATE_INFOPLIST_FILE = YES;
 				CLANG_ENABLE_MODULES = YES;
