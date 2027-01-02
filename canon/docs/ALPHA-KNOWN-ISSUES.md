@@ -139,8 +139,9 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   before (`frostline relaunch` ends them), connections to an address or to localhost, or UDP; the answer names them. A server
   at a port other than 80 and 443 needs `--port N`, unless the app was already using it.
   "Old phone" is so many times slower than normal here, not a named iPhone (`docs/CONDITIONS.md`).
-- **An app finds a Bonjour service, but cannot connect to it by its name:** the connection stays in preparation (`NWConnection`:
-  `preparing`). A connection to the machine's address and the service's port works.
+- **A Bonjour service on a device is reached by its name from the same machine only, and over IPv4.** An app on another machine gets no
+  address for that name, and its connection stays in preparation (`NWConnection`: `preparing`). So does one to a service that listens on
+  IPv6 alone. A connection to the machine's address and the service's port works.
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
 - Apps that link MapKit, Metal, SceneKit or RealityKit draw through the software Metal layer. To try one without it:
   `frostline up MyApp --variant noindiummetal`.
