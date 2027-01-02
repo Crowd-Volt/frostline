@@ -269,6 +269,12 @@
     "digest": "d5f6c0fbcf341b6d303d551c8355f9e7d0c7822cbd7fb9b64d4b28082ade7f57"
    }
   },
+  "runtime/app-runner/press_ledger.h": {
+   "offset": {
+    "count": 27,
+    "digest": "719c51bdcb60510eafba13bca3cb8b9ecc67ac9fc65ebdc159afbf305124c39a"
+   }
+  },
   "runtime/app-runner/run.py": {
    "offset": {
     "count": 21,
