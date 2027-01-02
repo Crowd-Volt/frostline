@@ -121,7 +121,7 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	if !named {
 		return labelCall{}, refusal(nextstep.Help("tap"), "tap takes a LABEL")
 	}
-	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--step"); err != nil {
+	if err := supported("tap", call.Args.Flags(), "--contains", "--index", "--wait", "--hold-ms", "--settle", "--scroll", "--step", "--frames", "--out"); err != nil {
 		return labelCall{}, err
 	}
 	out := labelCall{label: label, wait: args.Wait, index: args.Index, contains: set(args.Contains), hold: defaultTapHoldMS,
@@ -132,6 +132,9 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	}
 	if args.HoldMs != nil {
 		out.hold = *args.HoldMs
+	}
+	if err := out.options.filmed(call, args.Frames, args.Out, out.hold); err != nil {
+		return out, err
 	}
 	if args.Scroll != nil {
 		out.scroll = min(max(*args.Scroll, 0), observe.ScrollMaxPages)

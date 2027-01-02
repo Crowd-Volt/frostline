@@ -112,7 +112,7 @@ function shaped(path, given) {
         if (plainObject(first)) {
             const target = {...first};
             const legacy = {};
-            for (const key of ["hold_ms", "contains", "index", "wait", "scroll"]) {
+            for (const key of ["hold_ms", "contains", "index", "wait", "scroll", "frames"]) {
                 if (Object.hasOwn(target, key)) {
                     legacy[key === "hold_ms" ? "holdMs" : key] = target[key];
                     delete target[key];

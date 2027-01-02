@@ -107,6 +107,7 @@ func TestOnlyWhatWorkedSinceTheLastStartIsInIt(t *testing.T) {
 
 func TestEveryOtherCallHasItsStep(t *testing.T) {
 	for argv, want := range map[string]string{
+		`"tap","Feed","--frames=8","--out=f.png"`:       "- tapOn: \"Feed\"\n",
 		`"swipe","--toward=up"`:                         "- swipe:\n    direction: UP\n",
 		`"key","back"`:                                  "- back\n",
 		`"key","return"`:                                "- pressKey: Enter\n",

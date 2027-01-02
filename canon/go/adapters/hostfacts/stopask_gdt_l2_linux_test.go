@@ -204,7 +204,7 @@ func gdtL2Holder(t *testing.T, slots, slot, marker string) *exec.Cmd {
 	if line, _ := bufio.NewReader(out).ReadString('\n'); !strings.HasPrefix(line, "held") {
 		t.Fatalf("the holder said %q", line)
 	}
-	raw, err := json.Marshal(map[string]any{"pid": cmd.Process.Pid, "start": startTicks(cmd.Process.Pid), "program": "xcodebuild"})
+	raw, err := json.Marshal(map[string]any{"pid": cmd.Process.Pid, "ino": inodeOf(t, cmd.Process.Pid), "program": "xcodebuild"})
 	if err != nil {
 		t.Fatal(err)
 	}

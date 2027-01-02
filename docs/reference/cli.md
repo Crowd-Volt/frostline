@@ -1110,6 +1110,8 @@ Examples
   frostline tap 200 400
   # long press
   frostline tap 200 400 --hold-ms 600
+  # one picture with 8 frames of what happens next
+  frostline tap "Open" --frames 8 --out open.png
   # a ui-tree label first, else OCR of the frame
   frostline tap --text "Continue"
   # a ref from look --only or the last action; fails closed when stale
@@ -1128,6 +1130,11 @@ Flags
   --wait SECONDS            keep looking for the label up to SECONDS app seconds
   --scroll N                scroll up to N pages looking for the label (default 0)
   --settle                  wait in the call for the screen to settle
+  --frames N                film what the tap sets off: one picture with N of the frames (2 to
+                            24), in order, each with its time. The app is stepped frame by frame
+                            until the screen stands still (2 s at most), so none is missed on a
+                            busy machine; it takes 5 to 20 s. Needs --out
+  --out FILE                with --frames: save the picture here (PNG)
 
 Expect
   Fail (exit 16, with a screenshot) unless this holds after the input.

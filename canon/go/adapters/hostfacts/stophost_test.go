@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/internal/events"
 	"frostline/ports"
 )
 
@@ -201,7 +202,7 @@ func TestBeginOfTheBackgroundDeviceThawsIt(t *testing.T) {
 	b := newStopBox(t)
 	b.docs["bgcache"] = map[string]any{"id": "bgcache-1"}
 	b.generating()
-	b.frozen(map[string]any{"unit": "app-bg.service", "since": 1_799_999_990.0, "launching": true, "t": 1_799_999_999.0, "pid": os.Getpid()})
+	b.frozen(map[string]any{"unit": "app-bg.service", "since": 1_799_999_990.0, "launching": true, "t": 1_799_999_999.0, "pid": os.Getpid(), "ino": ownInode()})
 	b.write(filepath.Join(b.agent(), "bgcache.json"), "{\n \"frozen_s\": 2.5,\n \"kit\": \"canon-é\",\n \"n\": 3\n}\n")
 	if _, err := b.stopper().Begin(t.Context(), ports.RunAs{Device: "bgcache", Solo: true}, ports.StopSpec{}); err != nil {
 		t.Fatal(err)
@@ -212,6 +213,12 @@ func TestBeginOfTheBackgroundDeviceThawsIt(t *testing.T) {
 	if got, want := b.read(filepath.Join(b.agent(), "bgcache.json")), "{\n \"frozen_s\": 12.5,\n \"kit\": \"canon-\\u00e9\",\n \"n\": 3\n}\n"; got != want {
 		t.Fatalf("build record\n%s\nwant (as frostline_core._bg_write writes it)\n%s", got, want)
 	}
+}
+
+// ownInode is the pidfs inode of this process, as a record of Python's keeps it beside the pid (0 on a kernel without one).
+func ownInode() uint64 {
+	ino, _ := events.Inode(os.Getpid())
+	return ino
 }
 
 // Another device's stop resumes the build only when its pause is due: not while a launch boots, nor while its hold runs and a
@@ -225,7 +232,8 @@ func TestBeginReleasesTheBackgroundBuildOnlyWhenDue(t *testing.T) {
 		fg         bool
 		thaw       bool
 	}{
-		{map[string]any{"unit": "u", "launching": true, "t": now - 10, "pid": os.Getpid(), "since": now - 10}, "a launch is booting", true, false, false},
+		{map[string]any{"unit": "u", "launching": true, "t": now - 10, "pid": os.Getpid(), "ino": ownInode(), "since": now - 10}, "a launch is booting", true, false, false},
+		{map[string]any{"unit": "u", "launching": true, "t": now - 10, "pid": os.Getpid(), "ino": ownInode() + 1, "since": now - 10}, "another process has the launch's pid", true, false, true},
 		{map[string]any{"unit": "u", "since": now - 10}, "outside the generation", false, true, true},
 		{map[string]any{"unit": "u", "since": now - 10, "hold_until": now + 5}, "its hold runs, a session lives", true, true, false},
 		{map[string]any{"unit": "u", "since": now - 10, "hold_until": now - 1}, "its hold ended, a session lives", true, true, false},

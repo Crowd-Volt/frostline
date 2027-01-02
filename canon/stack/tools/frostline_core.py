@@ -10089,6 +10089,33 @@ def system_alert(s):
     return d if d.get('state') == 'visible' else None   # system_alert.m: visible | answered | cancelled
 
 
+# what the flow that runs answers when its app asks to send notifications ('allow', 'deny' or None), and the questions it has answered, as it says them
+FLOW_NOTIFICATIONS: dict[str, Any] = {'answer': None, 'said': [], 'tapped': set()}
+NOTIFICATIONS_QUESTION = 'would like to send you notifications'   # Maestro too goes by these words
+
+
+def flow_answers(s: dict[str, Any], alert: dict[str, Any]) -> bool:
+    """answer ALERT when it is the question for notifications and the flow's `permissions` have an answer, as Maestro does whenever it reads a screen
+    that asks. True: it was answered and is gone."""
+    answer, serial = FLOW_NOTIFICATIONS['answer'], (s.get('id'), alert.get('serial'))
+    buttons = [b for b in alert.get('buttons') or [] if len(b.get('frame') or ()) == 4]
+    if not answer or serial in FLOW_NOTIFICATIONS['tapped'] or not buttons or NOTIFICATIONS_QUESTION not in str(alert.get('title')).lower():
+        return False
+    FLOW_NOTIFICATIONS['tapped'].add(serial)   # once: a question that stays is for the flow to see
+    allow = next((b for b in buttons if str(b.get('title')).lower() == 'allow'), buttons[-1])
+    button = allow if answer == 'allow' else next((b for b in buttons if b is not allow), allow)
+    _ready_to_tap(s, 2.0)
+    x, y, w, h = (float(v) for v in button['frame'])
+    send_plan(s, plan_tap(x + w / 2, y + h / 2, hold_ms=FLOW_TAP_HOLD_MS))
+    until = time.monotonic() + 3.0
+    while (now := system_alert(s)) and now.get('serial') == alert.get('serial'):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.05)
+    FLOW_NOTIFICATIONS['said'].append('%s: %s' % (alert.get('title'), button.get('title')))
+    return True
+
+
 HOSTED_TREE_TIMEOUT_S = 4.0
 # hosted processes asked at once: a view service or two shows at a time, so the read costs one reply timeout at most
 HOSTED_TREE_MAX = 8
@@ -10343,6 +10370,8 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
     # notifications; the prompt covered the app and every flow step tapped beneath it). Its title, message and buttons are added
     # as the topmost nodes (cls FrostlineSystemAlert, synthetic system-alert); tap-label "Allow" answers it like a user.
     al = system_alert(s)
+    if al and flow_answers(s, al):
+        return get_tree(s, all_nodes, extra, forget, deadline=deadline)
     if al:
         nodes = r.setdefault('nodes', [])
         r['system_alert'] = {k: al.get(k) for k in ('title', 'message', 'serial')}
@@ -12166,7 +12195,8 @@ FLOW_HEADER_KEYS = {'appId', 'name', 'tags', 'env', 'onFlowStart', 'onFlowComple
 # what a tap also takes, as Maestro's: it stands beside the words that say where
 TAP_OPTIONS = {'retryTapIfNoChange', 'waitToSettleTimeoutMs', 'waitUntilVisible', 'allowOccluded', 'repeat', 'delay'}
 # lab 4 L4-0220: enabled, and Maestro's relative selectors
-SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf'}
+SELECTOR_KEYS = {'text', 'id', 'index', 'point', 'optional', 'label', 'enabled', 'below', 'above', 'leftOf', 'rightOf', 'childOf',
+                 'containsChild', 'containsDescendants', 'selected', 'checked', 'focused', 'width', 'height', 'tolerance'}
 COMMAND_KEYS = {
     'launchApp': {'appId', 'stopApp', 'clearState', 'clearKeychain', 'permissions', 'arguments', 'label', 'optional'},
     'tapOn': SELECTOR_KEYS | TAP_OPTIONS,
@@ -12207,8 +12237,10 @@ NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
+FLOW_STATES = ('selected', 'checked', 'focused')   # what an element is now, as the phone's tree says it
+FLOW_SIZES = ('width', 'height')   # of the element in points, `tolerance` off at most
 # options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
-FLOW_SWITCHES = {'optional', 'enabled', 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
+FLOW_SWITCHES = {'optional', 'enabled', *FLOW_STATES, 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
 FLOW_SWITCH = {'true': True, 'yes': True, 'on': True, 'false': False, 'no': False, 'off': False}
 FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)
 FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
@@ -12263,13 +12295,26 @@ def _selector(cmd, value, where, depth: int = 0):
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
         if rel in out:
             out[rel] = _selector(cmd, out[rel], '%s %s' % (where, rel), depth + 1)
+    if 'containsChild' in out:
+        out['containsChild'] = _selector(cmd, out['containsChild'], f'{where} containsChild', depth + 1)
+    if 'containsDescendants' in out:
+        inside = out['containsDescendants']
+        if not isinstance(inside, list) or not inside:
+            raise FlowSpecError(f'{where}: {cmd} containsDescendants is a list of selectors')
+        out['containsDescendants'] = [_selector(cmd, one, f'{where} containsDescendants', depth + 1) for one in inside]
+    for key in FLOW_STATES:
+        if key in out and not isinstance(out[key], bool) and '${' not in str(out[key]):
+            raise FlowSpecError(f'{where}: {cmd} {key} is true or false, not {out[key]!r}')
+    for key in (*FLOW_SIZES, 'tolerance'):
+        if key in out and '${' not in str(out[key]) and not str(out[key]).isdigit():
+            raise FlowSpecError(f'{where}: {cmd} {key} is a whole number of points, not {out[key]!r}')
     if 'index' in out and '${' not in str(out['index']):
         try:
             flow_index(out)
         except StepFailed as error:
             raise FlowSpecError(f'{where}: {cmd} {error}') from error
-    if not ({'text', 'id', 'point'} & set(out)) and not (set(MAE.RELATIONS) & set(out)):
-        raise FlowSpecError('%s: %s selector needs text, id, point or a relative selector' % (where, cmd))
+    if not {'text', 'id', 'point', 'containsChild', 'containsDescendants', *FLOW_STATES, *FLOW_SIZES, *MAE.RELATIONS} & set(out):
+        raise FlowSpecError('%s: %s selector needs text, id, point, a state, a size or a relative selector' % (where, cmd))
     return out
 
 
@@ -12705,20 +12750,92 @@ def flow_index(sel: dict[str, Any]) -> int:
 def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
     element and one of the same name inside it Maestro takes the inner one"""
-    hits, parent = _grouping_dropped(hits, nodes), {n.get('i'): n.get('p', -1) for n in nodes}
-    around = set()
-    for hit in hits:
-        up, steps = parent.get(hit.get('i'), -1), 0
-        while up is not None and up >= 0 and steps < 256:
-            around.add(up)
-            up, steps = parent.get(up, -1), steps + 1
+    hits = _grouping_dropped(hits, nodes)
+    around = flow_above(hits, nodes)
     return [hit for hit in hits if hit.get('i') not in around]
+
+
+def flow_above(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> set[int]:
+    """the nodes that one of HITS stands in"""
+    parent = {n.get('i'): n.get('p', -1) for n in nodes}
+    around: set[int] = set()
+    for hit in hits:
+        at = hit['i']
+        for _ in range(256):
+            at = parent.get(at, -1)
+            if at is None or at < 0:
+                break
+            around.add(at)
+    return around
+
+
+def flow_layer(node: dict[str, Any]) -> tuple[bool, int, int]:
+    """how high on the screen NODE's window is: a system question over another process' sheet over the app, and in one process the later window.
+    The tree leaves nameless windows out, so each node of a window above the first says which it is in (wi)"""
+    hosted = node['i'] - node.get('hi', node['i']) if node.get('synthetic') == 'hosted' else -1
+    return node.get('synthetic') == 'system-alert', hosted, int(node.get('wi') or 0)
+
+
+def flow_is(state: str, node: dict[str, Any], by_index: dict[int, dict[str, Any]]) -> bool:
+    """whether NODE is `selected`, `checked` or `focused`. The text in a button or a field is what that is: Apple's tree has the two as one element"""
+    at: dict[str, Any] | None = node
+    for _ in range(64):
+        if at is None or at.get('button') or at.get('field'):
+            break
+        at = by_index.get(at.get('p', -1))
+    for one in (node, at or node):
+        if state == 'checked' and str(one.get('value')) == '1' and (one.get('toggle') or one.get('cls') == 'UISwitch'):
+            return True
+        if state != 'checked' and one.get('focus' if state == 'focused' else state):
+            return True
+    return False
+
+
+def flow_has_size(node: dict[str, Any], sel: dict[str, Any]) -> bool:
+    """whether NODE is as wide and as high as SEL says, in whole points as Maestro counts"""
+    try:
+        return all(abs(int(node['f'][n]) - int(sel[key])) <= int(sel.get('tolerance') or 0) for n, key in ((2, 'width'), (3, 'height')) if key in sel)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def flow_holds(sel: dict[str, Any]) -> bool:
+    """whether SEL, or a selector in it, asks what a node holds. Then the whole tree is read: the short one leaves out the views
+    without a name, so most of what it lists has no parent there"""
+    return any(k in sel for k in ('containsChild', 'containsDescendants')) or any(isinstance(sel.get(rel), dict) and flow_holds(sel[rel]) for rel in MAE.RELATIONS)
+
+
+def flow_nodes(s: dict[str, Any], sel: dict[str, Any]) -> list[dict[str, Any]]:
+    """the nodes of one look for SEL"""
+    return get_tree(s, **({'all_nodes': True} if flow_holds(sel) else {})).get('nodes', [])
+
+
+def flow_around(nodes: list[dict[str, Any]], sel: dict[str, Any]) -> set[int] | None:
+    """the nodes that hold what SEL's containsChild and containsDescendants name; None without either. The child of a node is one right below it,
+    or one with only nameless views between: the phone's tree has more of those than Apple's"""
+    by_index = {n.get('i'): n for n in nodes}
+    asked = [(one, True) for one in ([sel['containsChild']] if 'containsChild' in sel else [])] + [(one, False) for one in sel.get('containsDescendants') or ()]
+    held: set[int] | None = None
+    for one, child in asked:
+        found: set[int] = set()
+        for hit in flow_matches(nodes, one):
+            at = by_index.get(hit.get('p', -1))
+            for _ in range(256):
+                if at is None:
+                    break
+                found.add(at['i'])
+                if child and any(at.get(k) for k in ('label', 'text', 'id')):
+                    break
+                at = by_index.get(at.get('p', -1))
+        held = found if held is None else held & found
+    return held
 
 
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
-    buttons first, then the topmost (latest in window-level / subview order)."""
+    buttons first, then the highest window (an alert, a sheet of another process), in it the first of the tree as Maestro
+    takes it: of five "Delete" that is the top row's, and with `below: Item 2` that item's own. With an index as flow_order counts."""
     hits = []
     anchors = {}
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: Maestro relative selectors, by frames
@@ -12732,6 +12849,9 @@ def flow_matches(nodes, sel):
                 return []
             # Directional membership accepts any matching anchor, per relation; childOf keeps its first-parent behavior.
             anchors[rel] = found[:1] if rel == 'childOf' else found
+    held = flow_around(nodes, sel)
+    states = [key for key in FLOW_STATES if isinstance(sel.get(key), bool)]
+    by_index = {n.get('i'): n for n in nodes} if states else {}
     for nd in nodes:
         if not nd.get('vis') or not nd.get('c'):
             continue
@@ -12747,6 +12867,12 @@ def flow_matches(nodes, sel):
         # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled". What `enabled: false` leaves, _enabled_hits says: a label has its button's state
         if sel.get('enabled') is True and nd.get('disabled'):
             continue
+        if held is not None and nd.get('i') not in held:
+            continue
+        if states and (nd.get('axhidden') or any(flow_is(key, nd, by_index) is not sel[key] for key in states)):   # a hidden copy has no state to ask for
+            continue
+        if ('width' in sel or 'height' in sel) and not flow_has_size(nd, sel):
+            continue
         if any(not nd.get('f') or not any(a.get('f') and MAE.related(nd, a, rel) for a in candidates)
                for rel, candidates in anchors.items()):
             continue
@@ -12754,9 +12880,10 @@ def flow_matches(nodes, sel):
     if 'index' in sel:
         return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
-    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
+    around = flow_above(hits, nodes)
+    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false); an element before the one it is in
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
-                                        not nd.get('button'), -nd['i']))
+                                        not nd.get('button'), tuple(-int(n) for n in flow_layer(nd)), nd['i'] in around, nd['i']))
 
 
 def _grouped_by_labelled_button(n, by_index):
@@ -12948,10 +13075,10 @@ class TreeWait:
     """t = TreeWait(s, period); loop: nodes = t.nodes(); ...; if t.expired(deadline): ...; t.pause()
     SEARCH: for something that is there (search_word); then TOP is the last read that began at the top of the screen"""
 
-    def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None, *, search: bool = False):
+    def __init__(self, s, period=0.25, read=None, count=None, clock=None, sleep=None, *, search: bool = False, whole: bool = False):
         self.s, self.period, self.search = s, period, search
         self.capture_deadline = None
-        extra: dict[str, Any] = {'extra': search_word()} if search else {}
+        extra: dict[str, Any] = {'all_nodes': True} if whole else {'extra': search_word()} if search else {}
         self._read = read or (lambda: get_tree(s, **extra, deadline=self.capture_deadline)
                               if self.capture_deadline is not None else get_tree(s, **extra))
         self._count = count or (lambda: present_count(s))
@@ -13179,7 +13306,7 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
     """the element of SEL and the nodes of the look that has it, or None and the last look from the top. At the end of TIMEOUT it still reads the
     rest of a screen that one look had no time for (Go's search). TOP gets the last look from the top: to compare, and never a rest"""
     deadline = time.time() + timeout * session_time_scale(s)   # lab 5 r5: flow timeouts are app time, like every other wait
-    tw, late = TreeWait(s, 0.3, search='index' not in sel), False   # lab 5 r5
+    tw, late = TreeWait(s, 0.3, search='index' not in sel, whole=flow_holds(sel)), False   # lab 5 r5
     while True:
         try:
             tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
@@ -13210,7 +13337,7 @@ def flow_find(s: dict[str, Any], sel: dict[str, Any], timeout: float, top: dict[
 
 def flow_pass(s: dict[str, Any], sel: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """the matches of SEL in one pass over the whole screen, in as many looks as that takes (for up to FLOW_REST_S), and what was not read"""
-    tw, end = TreeWait(s, 0.3, search='index' not in sel), time.time() + FLOW_REST_S
+    tw, end = TreeWait(s, 0.3, search='index' not in sel, whole=flow_holds(sel)), time.time() + FLOW_REST_S
     tree, first = tw.read(), True
     while True:
         nodes = tree.get('nodes', [])
@@ -13235,12 +13362,12 @@ def flow_wait_detail(s, sel, trace):
         hits = _enabled_hits(s, _grouping_dropped([h for h in strict if h.get('i') not in covered], snap) if covered else strict, sel, snap)
         counted = {h.get('i') for h in ([flow_at(hits, sel) or {}] if 'index' in sel else hits)}
         loose = [by_i[m['i']] for m in flow_matches([dict(n, vis=True, c=n.get('c') or [0, 0]) for n in snap],
-                                                    {k: v for k, v in sel.items() if k not in ('index', 'enabled')})]
+                                                    {k: v for k, v in sel.items() if k not in ('index', 'enabled', *FLOW_STATES)})]
         rows = []
         for nd in sorted(loose, key=lambda n: n.get('i') not in counted)[:6]:
             i, up, inside = nd.get('i'), by_i.get(nd.get('p')), []
             why = ('counted' if i in counted else 'vis false: hidden, alpha 0 or outside its clip' if not nd.get('vis') or not nd.get('c') else
-                   'covered by a dimmed modal presentation' if i in covered else 'grouped into a labelled button, disabled, a relation or index')
+                   'covered by a dimmed modal presentation' if i in covered else 'grouped into a labelled button, disabled, another state, a relation or index')
             row = dict(describe(nd), i=i, why=why, hit_by=describe(by_i[nd['hit_by']]) if nd.get('hit') is False and nd.get('hit_by') in by_i
                        else nd.get('hit_by_cls'), **{k: nd[k] for k in ('vis', 'hit') if k in nd})
             while up is not None and (top := by_i.get(up.get('p'))) is not None and top.get('i', -1) < up.get('i', -1):   # parents first
@@ -14214,6 +14341,8 @@ def _flow_step(s, st, out_dir, state):
             changes, left = MAE.permission_changes(a['permissions'], bool(a.get('clearState'))) if a.get('permissions') else ([], [])
         except ValueError as error:
             raise StepFailed('launchApp: ' + flow_diagnostic(state, str(error))) from error
+        if a.get('permissions'):
+            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])   # the app may ask as it comes up
         up: dict[str, Any] = {}
         first_start = _first_start(state)
         cur = _session_once_down()
@@ -14397,10 +14526,10 @@ def _flow_step(s, st, out_dir, state):
                     state.pop('_pending_settle', None)   # the whole screen was quiet 250 ms: that settle is over
                     scope = 'screen'
                 else:   # guard a: the target's frame must also hold (1 pt) where it was found and in two tree reads after the wait
-                    nodes = get_tree(s).get('nodes', [])
+                    nodes = flow_nodes(s, arg)
                     again = _refind(nodes, arg, None)
                     frame_reads = 1 if ready['quiet'] and not _frame_moved(nd, again) else 0
-                    if frame_reads and not _frame_moved(again, again2 := _refind(later := get_tree(s).get('nodes', []), arg, None)):
+                    if frame_reads and not _frame_moved(again, again2 := _refind(later := flow_nodes(s, arg), arg, None)):
                         frame_reads, nodes, again = 2, later, again2
                     top.update(nodes=nodes)
                     if frame_reads < 2:   # not still there, or it moved: the whole screen decides
@@ -14412,7 +14541,7 @@ def _flow_step(s, st, out_dir, state):
                 ready, scope = _ready_to_tap(s, max(0.0, timeout - (time.monotonic() - t_ready)) if target else timeout,
                                              same=_pixel_seed(s, state), keep=keep), 'screen'
                 if ready['waited'] or lost:
-                    nodes = get_tree(s).get('nodes', [])
+                    nodes = flow_nodes(s, arg)
                     top.update(nodes=nodes)
                     nd = _refind(nodes, arg, None)
                     if nd is None:   # it may stand in the part that one look had no time for; where it stood before is no place to tap
@@ -14463,7 +14592,7 @@ def _flow_step(s, st, out_dir, state):
         if starved:   # {'waited_s', 'gave_up'}: an app that never had its CPU proved nothing by not changing: no retry
             out['starved'] = starved
         if before is not None and before.base is not None and not (starved or {}).get('gave_up'):
-            after = get_tree(s).get('nodes', [])
+            after = flow_nodes(s, arg)
             # p-flow-tap-2 (CI 47911902061 step 195: 20 s later the menu and its row were where the tap went): a tap sent while a
             # broad redraw ran (a transition) can be dropped, and the transition's last frame then draws after it. Once the
             # screen rested, a last update that is broad too is that motion's: the tree decides. A small last update blocks.
@@ -14509,7 +14638,7 @@ def _flow_step(s, st, out_dir, state):
         trace = {'reads': 0, 'changes': [], 'last': None}
         # lazy tap guard b: with a settle pending, an answer counts only when the next tree read, taken at once, gives it again
         # (the same frame within 1 pt; absent again): one read, not the earlier tap's remaining settle; within this step's timeout
-        tw = TreeWait(s, 0.3, search=want and 'index' not in sel and not state.get('_pending_settle'))
+        tw = TreeWait(s, 0.3, search=want and 'index' not in sel and not state.get('_pending_settle'), whole=flow_holds(sel))
         confirm, prev, prev_tree, force, forced_late = bool(state.get('_pending_settle')), None, None, False, False
         # ci-proof-01: a read still queued behind the app's main thread (a cold launch of a large script bundle
         # keeps it busy for 10+ s) is "not visible yet": Maestro keeps polling until the timeout. Before, the observer's
@@ -14816,6 +14945,7 @@ def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
             state['copied'] = str(a['text'])
             return {'copied_chars': len(state['copied'])}
         if cmd == 'setPermissions':
+            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])
             return flow_permissions(state, *MAE.permission_changes(a['permissions']), step=cmd)
         if cmd in ('assertDarkMode', 'assertLightMode'):
             dark = flow_dark(s)
@@ -14905,7 +15035,7 @@ def _flow_when(s, when, env, scope, state=None):
             left = FLOW_WHEN_S * session_time_scale(s) - (time.monotonic() - acted if acted is not None else 0)   # lab 5 r5: app time
             deadline = time.time() + max(0.0, left)
             want, late = k == 'visible', False
-            tw = TreeWait(s, 0.25, search=want and 'index' not in sel)   # lab 5 r5
+            tw = TreeWait(s, 0.25, search=want and 'index' not in sel, whole=flow_holds(sel))   # lab 5 r5
             while True:
                 tree = tw.read(True) if late else tw.last() if time.time() >= deadline else tw.read()
                 hits, nodes = flow_visible_hits(s, tree.get('nodes', []), sel)   # lab 4 t127
@@ -14942,6 +15072,7 @@ class _FlowRun:
         self.files, self.executed = [], 0
         self.state['_redact'] = self.red
         self.state['_secrets'] = self.secrets
+        FLOW_NOTIFICATIONS.update(answer=None, said=[], tapped=set())
 
     def scope(self):
         return {'maestro': {'copiedText': self.state.get('copied', ''), 'platform': 'ios'}, 'output': {}}
@@ -14966,6 +15097,9 @@ class _FlowRun:
             if self.executed > FLOW_MAX_STEPS:   # L4-0253
                 raise StepFailed('the flow ran more than %d steps (a runFlow or retry that never ends?)' % FLOW_MAX_STEPS)
             detail = self.execute(st, env, sid)
+            if FLOW_NOTIFICATIONS['said']:
+                detail = {**detail, 'answered': FLOW_NOTIFICATIONS['said'][:]}
+                FLOW_NOTIFICATIONS['said'].clear()
             row.update(status='warned' if detail.get('warning') else ('skipped' if detail.get('skipped') else 'passed'),
                        detail=self.red(detail))
         except _FlowStop as stop:   # a step inside this runFlow / retry failed
@@ -15324,6 +15458,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                            'error': flow_diagnostic(runner.state, str(exc))}
                     runner.rows.append(row)
                     failed = failed or row
+            FLOW_NOTIFICATIONS['answer'] = None   # the flow is over: a later reader of this screen answers nothing
             shot = shot_join(runner.state, runner.rows)   # always joined, also after a failed step
             failed = failed or shot
     rows = runner.rows

@@ -272,8 +272,10 @@ def donor_pid(s, mldr, env, device_host):
     import frostline_runs as FRU
     pid = checked_server((env or {}).get('__mldr_ptracer')) if s.get('runsh_pid') else None
     server = _proc_facts(pid) if pid else None
-    if not server or not (server[0] == s['runsh_pid'] or FRU.below_session(s, server[0])):
-        return None   # no runner, or the session's darlingserver is gone or not the runner's
+    # the server itself is asked about, not the runner above it: a runner at rest (frostline-resident runner, from about 25 s after the
+    # start) lets nobody inspect it, so the device's /proc (hidepid=invisible) has no entry for it
+    if not server or not (server[0] == s['runsh_pid'] or FRU.below_session(s, pid)):
+        return None   # no runner, or the session's darlingserver is gone or not the session's
     image = os.path.realpath(mldr)
     procs = {p: f for p, f in ((int(n), _proc_facts(int(n))) for n in os.listdir('/proc') if n.isdigit())
              if f and f[2] == image and FRU.below_session(s, p)}
