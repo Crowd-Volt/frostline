@@ -67,12 +67,14 @@ func FlowEnv(ctx context.Context, args schema.RawArgs, home string, stdin io.Rea
 }
 
 // shellNames adds the MAESTRO_ variables of the caller's shell that the call does not name itself, as Maestro does. The two that say
-// which part of a suite runs are the suite's alone. One that the flow's environment cannot carry (a line break) stays out: a step that
+// which part of a suite runs are the suite's alone, and the two keys that Maestro itself works with are no flow's: whoever wants a flow
+// to have one names it with -e. One that the flow's environment cannot carry (a line break) stays out: a step that
 // reads it says that it is not set, and a flow that does not read it runs.
 func shellNames(environ []string, values map[string]string) {
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
-		if !strings.HasPrefix(name, "MAESTRO_") || value == "" || strings.HasPrefix(name, "MAESTRO_SHARD_") {
+		if !strings.HasPrefix(name, "MAESTRO_") || value == "" || strings.HasPrefix(name, "MAESTRO_SHARD_") ||
+			name == "MAESTRO_CLOUD_API_KEY" || name == "MAESTRO_CLI_AI_KEY" {
 			continue
 		}
 		if _, named := values[name]; !named && wire.ValidateFlowEnv(map[string]string{name: value}) == nil {

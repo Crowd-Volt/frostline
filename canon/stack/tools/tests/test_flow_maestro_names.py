@@ -43,6 +43,16 @@ class Names(unittest.TestCase):
         )
         self.assertEqual(sorted(env.secret_values()), ["k3y", "s3cret"])
 
+    def test_a_name_that_says_secret_is_one_whatever_else_it_says(self) -> None:
+        names = [
+            "MAESTRO_CLI_AI_KEY",
+            "MAESTRO_CLI_TOKEN",
+            "MAESTRO_DRIVER_SECRET",
+            "MAESTRO_DEVICE_PASSWORD",
+        ]
+        env = M.Env({name: f"value of {name}" for name in names})
+        self.assertEqual(env.secret_values(), [f"value of {name}" for name in names])
+
     def test_a_flow_reads_them(self) -> None:
         folder = Path(scratch_dir(prefix="fl-flow-names-flow-")).resolve()
         flow = folder / "pay by card.yaml"

@@ -45,7 +45,7 @@ LITERALS = {'true': True, 'false': False, 'null': None, 'undefined': UNDEFINED} 
 
 # ------------------------------------------------------------------------------------------------ environment
 
-NO_SECRET = re.compile(r'MAESTRO_(CLI_|DRIVER_|DEVICE_|DISABLE_|SHARD_|XCODEBUILD_|FILENAME$|OPTS$|VERSION$)')   # what sets Maestro up, and run_names
+NO_SECRET = re.compile(r'(?!.*(KEY|TOKEN|SECRET|PASSWORD))MAESTRO_(CLI_|DRIVER_|DEVICE_|DISABLE_|SHARD_|XCODEBUILD_|FILENAME$|OPTS$|VERSION$)')   # what sets Maestro up, and run_names
 
 
 def run_names(flow: Path, device: str | None, given: dict[str, str]) -> dict[str, str]:

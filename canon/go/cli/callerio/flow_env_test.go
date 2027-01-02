@@ -83,3 +83,19 @@ func TestFlowEnvTakesMaestrosNamesFromTheShell(t *testing.T) {
 		t.Fatalf("the flow gets %q, want %q", flow, want)
 	}
 }
+
+func TestFlowEnvLeavesMaestrosOwnKeysInTheShell(t *testing.T) {
+	ctx := callerio.WithEnviron(t.Context(), []string{"MAESTRO_CLOUD_API_KEY=shell", "MAESTRO_CLI_AI_KEY=shell", "MAESTRO_MY_KEY=shell"})
+	for args, want := range map[string]map[string]string{
+		`[]`:                          {"MAESTRO_MY_KEY": "shell"},
+		`["MAESTRO_CLI_AI_KEY=call"]`: {"MAESTRO_MY_KEY": "shell", "MAESTRO_CLI_AI_KEY": "call"},
+	} {
+		flow, err := callerio.FlowEnv(ctx, schema.RawArgs{"env": json.RawMessage(args)}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(flow, want) {
+			t.Errorf("-e %s: the flow gets %q, want %q", args, flow, want)
+		}
+	}
+}
