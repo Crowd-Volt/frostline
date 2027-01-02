@@ -95,7 +95,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  go on: the page made a new drawing of the device. Only the token that opened the stream may
 
 The stream is the record format of `frostline live` itself: a JSON line, and when it has "bytes": N, exactly N bytes after it.
-Every record names its "device" and "source". Sources, per device:
+Two records are of the stream itself: {"at": MS}, each BEAT_S: all from before that moment has been sent, counted from the
+stream's start, so that a page knows how far behind it is; {"ping": 1} while nothing else comes. Every other names its "device" and "source". Sources, per device:
   frames  {"frame": SEQ, "w", "h", "type", "bytes", "presented_unix_ms"} + image. Latest wins: a browser that reads slowly
           skips frames, never queues them.
   calls   {"call": N, "session", "by", "grant"?, "status"?, "row": {"t", "argv", "result", "by", "status"?}}, each call made
@@ -179,11 +180,11 @@ ROWS_AHEAD = 874          # --drawn: points above and below the screen for which
 ROWS_REST_S = 2.0         # they go off this long after the last such browser went: one that opens its stream again keeps them
 FORM_AGAIN_S = 600.0      # a frostline that knew only the first form of the feed is asked for the second again this long after: it may be another by now
 SCENE_TOO_LARGE_S = 60.0  # a scene that grew past SCENE_HELD_BYTES starts again only this long after
-UNSENT_MOST = 16 << 10  # --drawn: what the kernel may hold of a stream that the line has not taken. It would hold megabytes, and over a slow
+UNSENT_MOST = 16 << 10  # what the kernel may hold of a stream that the line has not taken. It would hold megabytes, and over a slow
                        # line the page then hears of a touch behind seconds of pictures of before it
 SEND_PIECE = 64 << 10  # a large record goes to a browser in pieces of this, each with TIMEOUT_S to go
 PING_S = 10
-BEAT_S = 0.5          # --drawn: the stream says this often when it was written, so the page knows how far behind it is (Host.behind)
+BEAT_S = 0.5          # the stream says this often up to when all of it has been sent, so the page knows how far behind it is (Host.behind)
 CALLS_KEPT = 50       # a calls source's snapshot: its last rows
 STILL_S = 30          # a still taken with `look --now` serves this long
 MAX_STILL = 8 << 20
@@ -2457,23 +2458,25 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Transfer-Encoding', 'chunked')
                 self.end_headers()
-                if drawn_on():
-                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, UNSENT_MOST)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, UNSENT_MOST)
                 last = began = time.monotonic()
-                beat = 0.0
+                beat, told = 0.0, False
                 while not hub.stopped.is_set():
                     if who[0] == 'grant' and hub.who(self._token()) is None:
                         return                       # the grant ended: so does its stream
                     with hub.cond:
                         rec = s.next()
                         if rec is None:
-                            hub.cond.wait(BEAT_S if drawn_on() else 1.0)
+                            hub.cond.wait(BEAT_S)
                             rec = s.next()
                     now = time.monotonic()
-                    if drawn_on() and now - beat >= BEAT_S:
-                        head = b'{"at":%d}\n' % ((now - began) * 1000)   # of this stream: how long the machine has been up is not a link's to know
-                        self.wfile.write(b'%x\r\n%s\r\n' % (len(head), head))
+                    due = now - beat >= BEAT_S
+                    at = b'{"at":%d}\n' % ((now - began) * 1000)   # of this stream: how long the machine has been up is not a link's to know
+                    if due:
                         beat = now
+                    if due and (rec is None or not told):
+                        self.wfile.write(b'%x\r\n%s\r\n' % (len(at), at))
+                        due, told = False, True
                     if rec is None:
                         if self._closed():
                             return                       # its slot is free for the browser's next stream at once
@@ -2485,9 +2488,11 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                         self.wfile.write(b'%x\r\n%s%s\r\n' % (len(head) + len(body), head, body))
                     else:                                 # no copy of it, and the socket's time limit is for each piece
                         self.wfile.write(b'%x\r\n%s' % (len(head) + len(body), head))
-                        for at in range(0, len(body), SEND_PIECE):
-                            self.wfile.write(memoryview(body)[at:at + SEND_PIECE])
+                        for i in range(0, len(body), SEND_PIECE):
+                            self.wfile.write(memoryview(body)[i:i + SEND_PIECE])
                         self.wfile.write(b'\r\n')
+                    if due:      # behind the record, with the moment that was picked: the time its picture took is part of how old it is
+                        self.wfile.write(b'%x\r\n%s\r\n' % (len(at), at))
                     last = time.monotonic()
                     with hub.cond:
                         hub.stats['records'] += 1

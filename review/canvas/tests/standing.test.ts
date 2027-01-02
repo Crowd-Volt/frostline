@@ -8,7 +8,7 @@ import type { CallEntry } from '../src/lib/host.ts'
 
 // the page's files name each other without an ending, as its build reads them
 registerHooks({ resolve: (name, from, next) => next(/^\.{1,2}\/[^.]+$/.test(name) ? name + '.ts' : name, from) })
-const { standing } = await import('../src/lib/standing.ts')
+const { lag, standing } = await import('../src/lib/standing.ts')
 const { activity } = await import('../src/lib/activity.ts')
 
 const row = (o: Partial<DeviceRow> = {}): DeviceRow => ({ name: 'one', app: 'Counter.app', state: 'ready', paused: false, label: null, agent: false, type: 'iPhone 17', standby: false, points: [402, 874], watched: true, driven: false, ...o })
@@ -84,4 +84,10 @@ test('your own hold never makes your phone somebody else’s', () => {
   // the host's list cannot tell whose hold it is, or left before this page had it
   assert.equal(said({ device: row({ driven: 'other' }), holds: true }), null)
   assert.equal(said({ device: row({ driven: 'other' }), holds: false }), 'In use')
+})
+
+test('a slow connection is said when it lasts, and until the picture has caught up', () => {
+  const said: number[] = []
+  for (const ms of [300, 1400, 2300, 1600, 3100, 4300, 3200, 1000, 900, 1500]) said.push(lag(ms, said.at(-1) ?? 0))
+  assert.deepEqual(said, [0, 0, 2, 2, 2, 4, 4, 1, 0, 0])
 })
