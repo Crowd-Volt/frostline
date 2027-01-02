@@ -76,7 +76,7 @@ const EDGE = 8
  *  stand beside it, where the room is */
 export function handSize(W: number, H: number, aspect = ASPECT, maxW = 402): { w: number; h: number; sideways: boolean } {
   const sideways = W > H
-  const [roomW, roomH] = sideways ? [W - 2 * BAR, H - 4] : [W, H - FOOT - EDGE]
+  const [roomW, roomH] = sideways ? [W - 2 * BAR, H - 4] : [W - 2 * EDGE, H - FOOT - EDGE]
   const w = Math.max(1, Math.min(maxW, Math.floor(roomW), Math.floor(roomH / aspect)))
   return { w, h: Math.round(w * aspect), sideways }
 }

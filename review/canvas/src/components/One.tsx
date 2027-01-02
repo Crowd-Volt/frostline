@@ -266,6 +266,8 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
           <motion.div aria-hidden className="pointer-events-none absolute inset-0 bg-bg" initial={false} animate={{ opacity: ended || host.stopping.has(name) ? 0.62 : s.away && host.lastFrame(name) ? 0.4 : 0 }} transition={{ duration: 0.3 }} />
         </Phone>
       </div>
+      {/* in the hand the list lies over the phone: a tap beside it closes it (Line) and goes no further */}
+      {hand && open !== 'no' ? <div className="pointer-events-auto fixed inset-0 z-10" /> : null}
       <motion.div
         layout={reduce ? false : 'position'}
         transition={{ layout: MOVE }}

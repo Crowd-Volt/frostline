@@ -57,7 +57,7 @@ export function Line(p: Props) {
   const reduce = useReducedMotion()
   const box = useRef<HTMLDivElement>(null)
   const { open, onOpen } = p
-  // a press beside the line closes it: on the phone, that press is the phone's as well
+  // a press beside the line closes it. By mouse a press on the phone is the phone's as well; in the hand it is not (One)
   useEffect(() => {
     if (open === 'no') return
     const away = (e: PointerEvent) => {

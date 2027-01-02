@@ -79,7 +79,7 @@ test('a phone that was turned is shown with its app upright, and a click goes wh
 
 test('in the hand a phone that folds is as large as the room lets its own shape be', () => {
   const s = handSize(390, 844, 951 / 669, 669)
-  assert.deepEqual([s.w, s.h], [390, 554])
+  assert.deepEqual([s.w, s.h], [374, 532]) // the room, less 8 points on each side
 })
 
 test('the stage: on a desk the phone with its body stands in the middle over its line, and the calls move it aside', () => {
@@ -101,4 +101,6 @@ test('the stage: in the hand the screen has the room, and its line is under it o
   const up = stage({ w: 390, h: 844 })
   assert.ok(up.body === 0 && !up.sideways && up.y >= 0 && up.y + up.h <= 844 - 60)
   assert.ok(stage({ w: 844, h: 390 }).sideways)
+  const turned = stage({ w: 402, h: 714 }, { w: 874, h: 402 })
+  assert.deepEqual([turned.x, turned.w], [8, 386], 'a turned phone keeps off the edges')
 })
