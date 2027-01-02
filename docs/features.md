@@ -422,12 +422,13 @@ Frostline runs a subset of Maestro:
 | | |
 |---|---|
 | **App** | `launchApp`, `stopApp`, `killApp`, `clearState`, `clearKeychain`, `openLink` |
-| **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `copyTextFrom`, `pressKey`, `back` |
+| **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `inputRandomText` and the like, `copyTextFrom`, `pressKey`, `back` |
 | **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd` |
 | **Fold an iPhone Duo** | `devicePosture`, a step of Frostline's own |
 | **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values |
 | **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
-| **Not supported** | `runScript`, `evalScript`, `setLocation`, `travel`, `addMedia`, airplane mode, the AI commands |
+| **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard` |
+| **Not supported** | `runScript`, `evalScript`, `addMedia`, airplane mode, the AI commands |
 
 `--dry-run` checks a file without running it, and names anything that is not supported.
 
