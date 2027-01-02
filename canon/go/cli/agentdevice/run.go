@@ -36,6 +36,7 @@ const (
 // Options is one launch.
 type Options struct {
 	Core       Core
+	Front      Front // for what a call cannot carry: a recording
 	Admit      Admitter
 	Gone       func() bool // the launch's context was removed: the launch ends
 	Stderr     io.Writer
@@ -85,6 +86,10 @@ func Run(ctx context.Context, o *Options) int {
 		core = &boundCore{Core: core, gone: o.Gone}
 	}
 	adapter := NewAdapter(core, o.Device, time.Now, fatal)
+	if adapter.front = o.Front; !o.Remote {
+		adapter.owner = selfOwner()
+	}
+	defer adapter.endTake(context.WithoutCancel(ctx))
 	log := &RefusalLog{say: say}
 	refused := func(err error) {
 		if errors.Is(err, ErrSecretLeaked) {

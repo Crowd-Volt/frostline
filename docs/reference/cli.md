@@ -2239,6 +2239,20 @@ Reading and waiting
   alert [get|wait|accept|dismiss]
                                an alert of the app or of iOS (a permission prompt); --label names
                                the button when the labels do not say
+  logs read [LINES] [CURSOR]   the app's log from its start, 100 lines unless LINES says so, at
+                               most 500; the cursor of an answer goes on from there
+  logs path | mark | clear | start | stop | doctor
+                               path hands over a copy as a file, app-NAME.log; mark tells the
+                               cursor of now; clear makes read and path begin now. The log is
+                               always kept: start and stop change nothing
+  network dump [CALLS] [WHAT]  the app's newest HTTP calls, 25 unless CALLS says so, at most 200;
+                               WHAT: summary (default), headers, body, all. Passwords, tokens and
+                               cookies are hidden. The record begins with the first dump: open APP
+                               --relaunch then records from the app's first call
+  record start | stop          a film of the screen with a dot at each touch, handed over at stop,
+                               8 MiB at most; 15 frames a second unless --fps says so, and 1800
+                               frames at most (2 minutes); --hide-touches leaves the dots out. One
+                               at a time, and it ends with the adapter
 
 Gestures and the device
   longpress TARGET [MS]        hold a target; 800 ms unless MS says so
@@ -2266,10 +2280,11 @@ Secure fields
 
 Limits
   open takes an app installed on the box (frostline app list), a link (myapp://cart, https://…)
-  for the app that runs, or both; never a path or a file: link. Screenshots stay in memory for one
-  download. Only your own processes outside every device may connect; a client that puts the
-  secret on its command line ends the adapter. In the standalone form another process can take the
-  port once the adapter has stopped, and a SIGKILL leaves the file behind: prefer -- CMD.
+  for the app that runs, or both; never a path or a file: link. Screenshots, films and copies of
+  the log stay in memory for one download. Only your own processes outside every device may
+  connect; a client that puts the secret on its command line ends the adapter. In the standalone
+  form another process can take the port once the adapter has stopped, and a SIGKILL leaves the
+  file behind: prefer -- CMD.
 
 See also
   frostline help mcp

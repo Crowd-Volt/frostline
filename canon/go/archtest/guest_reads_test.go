@@ -344,6 +344,8 @@ func commandReadHelper(file, function string) bool {
 		"cli/agentdevice/admit_linux.go:readCmdline",                 // host: /proc/PID/cmdline of a process holding an adapter connection, for the leaked secret
 		"cli/view/held_linux.go:listeners",                           // host: /proc/net/tcp and tcp6 of the account's own view unit, the kernel's listening sockets
 		"cli/view/held_linux.go:socketsOf",                           // host: /proc/PID/fd links of the view unit's main process, to see that it holds the listener
+		"cli/agentdevice/record.go:selfOwner",                        // host: this process's own /proc/self/stat, to name it to the recorder
+		"cli/agentdevice/record.go:readFilm",                         // host: the film in the folder that the adapter made for it
 		"cli/agentdevice/run.go:privateDir",                          // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
 		"cli/agentdevice/run.go:writeConfig",                         // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
 		"cli/team/team.go:processesOf",                               // host: the owners of the /proc folders, to say how many processes a removal ends

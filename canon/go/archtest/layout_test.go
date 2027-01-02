@@ -106,7 +106,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11511,
 	"cmd/frostline-core/tap_records_linux.go":   699,
-	"cmd/frostline/agentdevice.go":              2811, // `frostline agent-device`: its usage refusals, the front's call path handed to cli/agentdevice, the context check; +153: a launch's watcher (the same verb run again by cli/agentdevice) ends the client's process group; +423: the front's call path for a front command (frontSend), shared with the device hub; +11: a next step is a nextstep.Step here
+	"cmd/frostline/agentdevice.go":              2888, // +77: the front of its own that it records through (agentdevice.OwnFront); `frostline agent-device`: its usage refusals, the front's call path handed to cli/agentdevice, the context check; +153: a launch's watcher (the same verb run again by cli/agentdevice) ends the client's process group; +423: the front's call path for a front command (frontSend), shared with the device hub; +11: a next step is a nextstep.Step here
 	"cmd/frostline/appium.go":                   3148, // +204: the team-box check a test can stand in, the listener-owner check wired; `frostline appium`: its refusals (sudo, team box, a context) and the front's own call handed to cli/appium
 	"cmd/frostline/compare.go":                  4845, // +659: a part of a split test run is a call of this front too, with a limit of its own; +5: a next step is a nextstep.Step here
 	"cmd/frostline/context_info.go":             5494, // +11: connect is a verb of this machine

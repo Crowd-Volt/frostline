@@ -36,7 +36,8 @@ func (app *frontend) routeAgentDevice(ctx context.Context, tokens []string, json
 	if err != nil {
 		return app.remoteFailure("agent-device", jsonMode, err), true
 	}
-	o := agentdevice.Options{Core: &agentdevice.FrontCore{Send: send, Device: device, Origin: callOrigin(app.lookupEnv)},
+	o := agentdevice.Options{Front: agentdevice.OwnFront(app.executable, contextName, string(device)),
+		Core:  &agentdevice.FrontCore{Send: send, Device: device, Origin: callOrigin(app.lookupEnv)},
 		Admit: agentdevice.KernelAdmission(), Stderr: app.stderr, Device: string(device), ConfigOut: configOut,
 		RuntimeDir: app.getenv("XDG_RUNTIME_DIR"), StateDir: local.StateDir(), Env: os.Environ(), Command: command, Remote: rc != nil}
 	if rc != nil {

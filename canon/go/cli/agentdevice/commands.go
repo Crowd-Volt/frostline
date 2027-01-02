@@ -20,7 +20,7 @@ import (
 // calls) is refused with UNSUPPORTED_OPERATION before anything runs. capabilities and the refusal tests read this list.
 var supported = []string{"devices", "capabilities", "open", "close", "snapshot", "press", "click", "fill", "type", "scroll", "back",
 	"screenshot", "wait", "find", "is", "get", "alert", "longpress", "swipe", "focus", "home", "shake", "orientation", "clipboard", "keyboard",
-	"appstate", "settings"}
+	"appstate", "settings", "logs", "network", "record"}
 
 func supportedList() string { return strings.Join(supported, ", ") }
 
@@ -89,6 +89,12 @@ func handlerFor(command string) handler {
 		return cmdAppstate
 	case "settings":
 		return cmdSettings
+	case "logs":
+		return cmdLogs
+	case "network":
+		return cmdNetwork
+	case "record":
+		return cmdRecord
 	}
 	return nil
 }
@@ -101,6 +107,7 @@ type session struct {
 	lease      string
 	browser    string // the core's session of the Safari that a link of this session started
 	nodes      []node
+	logFrom    logPlace // where the last logs clear was
 	viewport   [2]float64
 	generation uint64
 	focus      focus // what the last tap focused, as far as the session's own frame shows it
@@ -124,11 +131,14 @@ const (
 type Adapter struct {
 	core      Core
 	artifacts *artifactStore
+	front     Front // nil: this launch records nothing
+	take      *take // the recording that runs
 	now       func() time.Time
 	fatal     func(error)
 	sessions  map[string]*session
 	leases    map[string]*lease
 	device    string
+	owner     string // this process, as a recorder is told of it; "" through a context
 	mu        sync.Mutex
 }
 
@@ -233,6 +243,9 @@ var commandFlags = map[string]map[string]bool{
 	"find":      flagSet("findFirst", "findLast", "settle", "settleQuietMs", "timeoutMs"),
 	"alert":     flagSet("label", "timeoutMs"),
 	"longpress": flagSet("settle", "settleQuietMs", "timeoutMs"),
+	"logs":      flagSet("restart"),
+	"network":   flagSet("networkInclude"),
+	"record":    flagSet("fps", "hideTouches"),
 	"swipe":     flagSet("count", "pauseMs", "pattern", "settle", "settleQuietMs", "timeoutMs"),
 }
 
