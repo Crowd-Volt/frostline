@@ -253,8 +253,11 @@ func nextAnswer(file string) (string, bool) {
 		return "", false
 	}
 	first, rest, more := strings.Cut(string(data), "\n")
-	if more && rest != "" {
-		_ = os.WriteFile(file, []byte(rest), 0o600) //nolint:gosec // the test's own file
+	if more && rest != "" { // in one step: a wait asks the phone several things at once, and another call found the file empty while it was written
+		next := file + strconv.Itoa(os.Getpid())
+		if os.WriteFile(next, []byte(rest), 0o600) == nil { //nolint:gosec // the test's own file
+			_ = os.Rename(next, file)
+		}
 	}
 	return first, true
 }
