@@ -7,7 +7,7 @@
 	<key>CFBundleName</key>
 	<string>BackgroundTry</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array><string>dev.frostline.BackgroundTry.refresh</string><string>dev.frostline.BackgroundTry.clean</string><string>dev.frostline.BackgroundTry.slow</string><string>dev.frostline.BackgroundTry.stuck</string></array>
+	<array><string>dev.frostline.BackgroundTry.refresh</string><string>dev.frostline.BackgroundTry.clean</string><string>dev.frostline.BackgroundTry.ends</string><string>dev.frostline.BackgroundTry.slow</string><string>dev.frostline.BackgroundTry.stuck</string></array>
 	<key>UIBackgroundModes</key>
 	<array><string>fetch</string><string>processing</string></array>
 </dict>

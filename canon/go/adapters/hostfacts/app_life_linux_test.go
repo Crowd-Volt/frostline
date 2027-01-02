@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,25 @@ func TestHowAnAppEnded(t *testing.T) {
 				t.Errorf("it took %v", took)
 			}
 		})
+	}
+}
+
+// A call that took the session while the app ran learns of its end from the record as it is now: its process is gone by then, and the
+// record that the call began with has no word of it.
+func TestACallHearsOfAnEndDuringIt(t *testing.T) {
+	const nobody = 1 << 22 // over the most a process number can be
+	life, store := lifeOf(t, nobody)
+	o := observer{session: &ObservationSession{session: life.Session, state: life.State, uid: life.UID}, book: store}
+	if exited, _ := o.AppExited(t.Context()); exited {
+		t.Error("nobody has said that it ended")
+	}
+	store.put("app_exit", map[string]any{"pid": nobody, "exit_status": 3, "verified": true})
+	if exited, record := o.AppExited(t.Context()); !exited || !strings.Contains(string(record), `"exit_status"`) {
+		t.Errorf("%v %s", exited, record)
+	}
+	store.put("supervisor_pid", 124)
+	if exited, _ := o.AppExited(t.Context()); exited {
+		t.Error("the end of one launch is told of another")
 	}
 }
 

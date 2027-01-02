@@ -111,6 +111,9 @@ var (
 		`|^(__linux_(epoll_p?wait|futex|p?poll|p?select|(clock_)?nanosleep|rt_sigsuspend|rt_sigtimedwait)|sem_down|dserver_rpc_hooks_receive_message)`)
 	// handsOn is where Frostline stands in front of a system function and only hands on: what runs below it is the app's own work.
 	handsOn = regexp.MustCompile(`^__CFRunLoopDoObservers$|[ :](sendEvent:|layoutSubviews|viewWillAppear:|becomeFirstResponder|willMove\w+:|displayLinkWithTarget:selector:|setPreferredFrame\w+:|resume)\]$`)
+	// passesOn are Frostline's own functions that stand around the app's work and do none of their own (runtime/app-runner: press_ledger.h,
+	// press_answer.h, text_input.m), by their names in the library.
+	passesOn = []string{"__fl_press_counted_block_block_invoke", "fl_press_work", "fl_press_thread", "ax_host_view_will_appear"}
 	// helper is what everybody calls: it counts for the library that called it.
 	helper = regexp.MustCompile(`^(lib(system_|objc|swift|dispatch|c\+\+|icu|xpc)|CoreFoundation$|Foundation$|Linux|Frostline|\?)`)
 )
@@ -192,17 +195,18 @@ type judge struct {
 	*seen
 	names []string // short
 	// What each function is, asked once of each: one stands in thousands of looks.
-	authors, waiting, hands []bool
-	folded                  int // bytes of the lines so far
+	authors, waiting, hands, passes []bool
+	folded                          int // bytes of the lines so far
 }
 
 func newJudge(s *seen) *judge {
 	n := len(s.Functions)
-	j := &judge{seen: s, names: make([]string, n), authors: make([]bool, n), waiting: make([]bool, n), hands: make([]bool, n)}
+	j := &judge{seen: s, names: make([]string, n), authors: make([]bool, n), waiting: make([]bool, n), hands: make([]bool, n), passes: make([]bool, n)}
 	for i, f := range s.Functions {
 		j.names[i] = Short(f.A, strings.TrimSuffix(j.library(i), ".debug.dylib"))
 		j.authors[i] = f.B >= 0 && f.B < len(s.Libraries) && s.Libraries[f.B].B && j.names[i] != glue && !entry.MatchString(j.names[i])
 		j.waiting[i], j.hands[i] = wait.MatchString(j.names[i]), handsOn.MatchString(j.names[i])
+		j.passes[i] = j.frostlines(i) && slices.Contains(passesOn, j.names[i])
 	}
 	return j
 }
@@ -238,7 +242,12 @@ func (j *judge) waits(frames []int) bool {
 // ours says that Frostline read the screen there, for a look or a tap by name: the innermost of its functions decides.
 func (j *judge) ours(frames []int) bool {
 	k := slices.IndexFunc(frames, j.frostlines)
-	return k >= 0 && (k == 0 || !j.hands[frames[k-1]]) && j.names[frames[k]] != "ax_host_view_will_appear"
+	return k >= 0 && (k == 0 || !j.hands[frames[k-1]]) && !j.passes[frames[k]]
+}
+
+// callers are the frames without those of Frostline's that only pass on.
+func (j *judge) callers(frames []int) []int {
+	return slices.DeleteFunc(slices.Clone(frames), func(f int) bool { return j.passes[f] })
 }
 
 func tenth(x float64) float64 { return math.Round(10*x) / 10 }
@@ -360,7 +369,7 @@ func (j *judge) worker(frames []int) string {
 // line is a chain in the form that flame graph tools read: the outermost caller first.
 func (j *judge) line(s *stack) string {
 	parts := []string{strings.ReplaceAll(j.thread(s.thread), ";", ",")}
-	for _, f := range slices.Backward(s.frames) {
+	for _, f := range slices.Backward(j.callers(s.frames)) {
 		parts = append(parts, strings.ReplaceAll(j.names[f], ";", ","))
 	}
 	return strings.Join(parts, ";")
@@ -422,7 +431,8 @@ func (j *judge) stalls() []Stall {
 			stall.In = j.names[f]
 		}
 		if i, ok := most(stacks); ok {
-			for _, f := range j.Stacks[i].frames[:min(len(j.Stacks[i].frames), stackKept)] {
+			callers := j.callers(j.Stacks[i].frames)
+			for _, f := range callers[:min(len(callers), stackKept)] {
 				stall.Stack = append(stall.Stack, j.names[f])
 			}
 		}
@@ -450,6 +460,9 @@ func (j *judge) notes(r *Report, unseen float64) {
 	}
 	if unseen >= 5 {
 		say("%g %% of the CPU time is of threads that ran only for moments and were never met", unseen)
+	}
+	if part := r.FrostlineSeconds / (r.FrostlineSeconds + r.CPUSeconds); part >= .25 {
+		say("%.0f %% of the CPU time was spent in Frostline's own functions (frostline_seconds): no other number here has it", 100*part)
 	}
 	if slower := 300 * j.SpentMS / max(1, j.MS); slower > 5 {
 		say("looking slowed the app by up to %.0f %%: a lower --rate disturbs less", slower)
