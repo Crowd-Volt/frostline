@@ -13,9 +13,11 @@
   the contained worker of frostline_flow_script.py.
 - Relative selectors (Maestro's below / above / leftOf / rightOf / childOf): filter view-tree nodes by their frames.
 """
+import hashlib
 import json
 import unicodedata
 import re
+from pathlib import Path
 
 
 class ExprError(Exception):
@@ -42,6 +44,18 @@ LITERALS = {'true': True, 'false': False, 'null': None, 'undefined': UNDEFINED} 
 
 
 # ------------------------------------------------------------------------------------------------ environment
+
+NO_SECRET = re.compile(r'MAESTRO_(CLI_|DRIVER_|DEVICE_|DISABLE_|SHARD_|XCODEBUILD_|FILENAME$|OPTS$|VERSION$)')   # what sets Maestro up, and run_names
+
+
+def run_names(flow: Path, device: str | None, given: dict[str, str]) -> dict[str, str]:
+    """what Maestro tells every flow about its run. The device's identifier is the one that `frostline simctl list` prints. The shard is the number of
+    the device among those of `test flow DIR --devices N`, which GIVEN has from the suite; else it is the first"""
+    raw = bytearray(hashlib.sha1(b'frostline simulator ' + (device or '').encode(), usedforsecurity=False).digest()[:16])
+    raw[6], raw[8] = raw[6] & 0x0f | 0x50, raw[8] & 0x3f | 0x80
+    return {'MAESTRO_FILENAME': flow.stem, 'MAESTRO_DEVICE_UDID': re.sub(r'^(.{8})(.{4})(.{4})(.{4})', r'\1-\2-\3-\4-', raw.hex().upper()),
+            'MAESTRO_SHARD_ID': given.get('MAESTRO_SHARD_ID', '1'), 'MAESTRO_SHARD_INDEX': given.get('MAESTRO_SHARD_INDEX', '0')}
+
 
 class Env:
     """scoped variables: cli (-e) > runFlow env (innermost first) > header env > what PROCESS says. This process belongs to Frostline's service, so its
@@ -92,8 +106,9 @@ class Env:
         return out
 
     def secret_values(self):
-        """values from -e / --env-file: redacted wherever a report could show them; FROSTLINE_* are Frostline's own flow options"""
-        return [str(v) for k, v in self.cli.items() if v not in (None, '') and not k.startswith('FROSTLINE_')]
+        """values from -e, --env-file and the shell's MAESTRO_ names: redacted wherever a report could show them; FROSTLINE_* are Frostline's own
+        flow options, and NO_SECRET are Maestro's: a `true` or a `1` of theirs says nothing, and hiding it would hide every other"""
+        return [str(v) for k, v in self.cli.items() if v not in (None, '') and not k.startswith('FROSTLINE_') and not NO_SECRET.match(k)]
 
 
 IDENT = re.compile(r'\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*')

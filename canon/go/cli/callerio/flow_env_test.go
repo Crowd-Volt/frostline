@@ -2,6 +2,7 @@ package callerio_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,5 +69,17 @@ func TestFlowEnvExplicitErrorsDoNotPrintValues(t *testing.T) {
 		if _, err := callerio.FlowEnv(t.Context(), args, "", nil); err == nil || strings.Contains(err.Error(), "SECRET") {
 			t.Fatal("expected a redacted explicit env error")
 		}
+	}
+}
+
+func TestFlowEnvTakesMaestrosNamesFromTheShell(t *testing.T) {
+	ctx := callerio.WithEnviron(t.Context(), []string{"MAESTRO_EXAMPLE=shell", "MAESTRO_USER=shell", "MAESTRO_EMPTY=", "MAESTRO_SHARD_ID=9",
+		"MAESTRO_KEY=two\nlines", "HOME=/home/ada", "EXAMPLE=x"})
+	flow, err := callerio.FlowEnv(ctx, schema.RawArgs{"env": json.RawMessage(`["MAESTRO_USER=call"]`)}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"MAESTRO_EXAMPLE": "shell", "MAESTRO_USER": "call"}; !maps.Equal(flow, want) {
+		t.Fatalf("the flow gets %q, want %q", flow, want)
 	}
 }

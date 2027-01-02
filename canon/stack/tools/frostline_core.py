@@ -15490,6 +15490,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             box['dir'] = Path(a.output) if a.output else Path(s0['run']) / 'flows' / ('%s-%s' % (name, time.strftime('%H%M%S', time.gmtime())))
             box['dir'].mkdir(parents=True, exist_ok=True)
         return box.get('dir')
+    cli_env = {**cli_env, **MAE.run_names(Path(a.file), DEVICE, cli_env)}
     runner = _FlowRun(out_dir_fn, MAE.Env(cli_env))
     try:
         env = MAE.Env(cli_env).child(MAE.Env(cli_env).values(header.get('env'), runner.scope()))

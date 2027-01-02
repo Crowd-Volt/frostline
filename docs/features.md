@@ -492,6 +492,9 @@ Frostline runs a subset of Maestro:
 | **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
 | **Not supported** | `http` and `faker` in a script, airplane mode, the AI commands |
 
+A flow reads the variables of your shell whose names begin with `MAESTRO_`, as in Maestro, and the values you give with `-e` or
+`--env-file`. `MAESTRO_FILENAME`, `MAESTRO_DEVICE_UDID`, `MAESTRO_SHARD_ID` and `MAESTRO_SHARD_INDEX` are always set.
+
 A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
 what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
 
