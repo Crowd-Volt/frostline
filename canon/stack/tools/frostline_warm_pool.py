@@ -63,6 +63,7 @@ STANDBY_REFUSED = (
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
     ("app_logs", "--app-logs"),
+    ("date", "--date"),
     ("own_localhost", "--own-localhost"),
     ("machine_localhost", "--machine-localhost"),
     ("instant_navigation", "--instant-navigation"),
@@ -929,6 +930,7 @@ WARM_PLAIN_ONLY = (
     "xct",
     "dev",
     "sigtrace",
+    "date",  # the standby's clock runs already
     "app_logs",  # the standby's app host is up already: its environment is made
     "own_localhost",  # whose localhost it has was decided at the standby's start (frostline_forward_lease.LocalWall)
     "machine_localhost",

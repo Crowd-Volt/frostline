@@ -60,6 +60,22 @@ class TimePageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'in use'):   # its runner holds it
             TimePage(self.path, 1, p['hm'], p['hr'])
 
+    def test_another_date_moves_the_wall_clock_alone_and_holds_over_every_switch(self):
+        """frostline up --date: the calendar starts elsewhere, in the boot slot too (the device reads its boot time there), and the running
+        clock is the host's. A held and a slowed clock go on from that date."""
+        mono, real = self.now()
+        away = real + 363 * 86400 * 10**9
+        page = TimePage(self.path.parent / 'dated', 1, mono, real, slice_ns=1000000, a_real=away)
+        self.addCleanup(page.close)
+        p = read(page.path)
+        self.assertEqual((p['hm'], p['am'], p['hr'], p['ar']), (mono, mono, real, away))
+        self.assertEqual(struct.unpack_from('<5q', page.path.read_bytes(), 120), p['slots'][0])
+        for step in (lambda: page.switch(2), lambda: page.switch(1)):
+            step()
+            p = read(page.path)
+            self.assertLess(abs((p['ar'] - p['hr']) - (away - real)), 5 * 10**9)
+            self.assertLess(abs(p['am'] - p['hm']), 5 * 10**9)
+
     def slice_now(self):
         return read(self.path)['slice']
 
