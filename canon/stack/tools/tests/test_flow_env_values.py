@@ -117,6 +117,57 @@ class Flows(unittest.TestCase):
         self.assertTrue(self.play("-e", "USER=bo")["ok"])
         self.assertEqual(self.typed, ["bo", "Oslo nobody bo", "Rome bo bo"])
 
+    def test_the_header_wins_over_the_call(self) -> None:
+        """Maestro's own test "Case 162 - flow env overrides baseEnv"."""
+        self.write(
+            "main.yaml",
+            "appId: dev.example.app\nenv:\n  RUN_LABEL: from-flow\n---\n- inputText: ${RUN_LABEL}\n",
+        )
+        said = self.play("-e", "RUN_LABEL=s3cret-label")
+        self.assertEqual(self.typed, ["from-flow"])
+        self.assertEqual(said["env_overruled"], ["RUN_LABEL"])
+        self.assertIn("gives RUN_LABEL another value", said["warning"])
+        self.assertNotIn("s3cret-label", str(said))
+
+    def test_what_the_call_misses_overrules_nothing(self) -> None:
+        self.write(
+            "main.yaml",
+            "appId: dev.example.app\n---\n- runFlow: {file: sub.yaml, env: {CITY: '${NOWHERE}'}}\n",
+        )
+        self.write(
+            "sub.yaml",
+            "appId: dev.example.app\nenv: {CITY: Bonn}\n---\n- inputText: ${CITY}\n",
+        )
+        self.assertNotIn("warning", self.play())
+        self.assertEqual(self.typed, ["Bonn"])
+
+    def test_one_login_for_two_users(self) -> None:
+        self.write(
+            "main.yaml",
+            "appId: dev.example.app\n---\n"
+            "- runFlow: {file: login.yaml, env: {USER: ada}}\n- runFlow: {file: login.yaml, env: {USER: bo}}\n- inputText: ${USER}\n",
+        )
+        self.write(
+            "login.yaml",
+            "appId: dev.example.app\nenv:\n  USER: ${USER || 'nobody'}\n---\n- inputText: ${USER}\n",
+        )
+        said = self.play("-e", "USER=cy")
+        self.assertEqual(self.typed, ["ada", "bo", "cy"])
+        self.assertNotIn("warning", said)
+
+    def test_the_header_of_a_flow_that_another_runs_has_the_last_word(self) -> None:
+        self.write(
+            "main.yaml",
+            "appId: dev.example.app\nenv: {CITY: Rome}\n---\n- runFlow: {file: sub.yaml, env: {CITY: Oslo}}\n",
+        )
+        self.write(
+            "sub.yaml",
+            "appId: dev.example.app\nenv: {CITY: Bonn}\n---\n- inputText: ${CITY}\n",
+        )
+        said = self.play("-e", "CITY=Lima")
+        self.assertEqual(self.typed, ["Bonn"])
+        self.assertEqual(said["env_overruled"], ["CITY"])
+
     def test_a_condition_on_a_name_that_is_not_set_is_no(self) -> None:
         self.write(
             "main.yaml",

@@ -495,6 +495,9 @@ Frostline runs a subset of Maestro:
 A flow reads the variables of your shell whose names begin with `MAESTRO_`, as in Maestro, and the values you give with `-e` or
 `--env-file`. `MAESTRO_FILENAME`, `MAESTRO_DEVICE_UDID`, `MAESTRO_SHARD_ID` and `MAESTRO_SHARD_INDEX` are always set.
 
+A value in a flow's header wins over the one you give with `-e` or in the `env` of a `runFlow`, as in Maestro, and the answer names it. Write
+`USER: ${USER || "ada"}` in the header if the other one is to win and `ada` is only the default.
+
 A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
 what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
 

@@ -1,7 +1,7 @@
 """frostline_maestro.py (lab 4 t77, L4-0220): the parts of Maestro's flow semantics that need no device, for `frostline test flow`.
 
-- Variables: `${NAME}` and `${expression}`. Lookup order (Maestro's documented precedence): the CLI's -e KEY=VAL / --env-file
-  (external parameters override the flow), then the innermost runFlow `env`, outward, then the flow header's `env`. An unset
+- Variables: `${NAME}` and `${expression}`. Lookup order, Maestro's (its test "Case 162"): what is set later wins. That is the header of a flow that
+  another one runs, then the `env` of the runFlow that runs it, outward, then the flow's own header, then the call's -e and --env-file. An unset
   name fails the step (it never becomes the text "undefined"), but is undefined where an expression asks for it (`X || "y"`).
 - Expressions: a JavaScript subset, evaluated here without a JS engine: literals (strings, numbers, regex, true / false /
   null / undefined), names, `maestro.copiedText` / `maestro.platform` / `output.X`, member access, calls of String, Number,
@@ -58,7 +58,7 @@ def run_names(flow: Path, device: str | None, given: dict[str, str]) -> dict[str
 
 
 class Env:
-    """scoped variables: cli (-e) > runFlow env (innermost first) > header env > what PROCESS says. This process belongs to Frostline's service, so its
+    """scoped variables, the innermost first: a subflow's header > its runFlow's env > the flow's header > the call's (-e) > what PROCESS says. This process belongs to Frostline's service, so its
     own environment (USER, HOME) is nothing a flow may read: PROCESS is empty unless given"""
 
     def __init__(self, cli=None, process=None):
@@ -85,25 +85,28 @@ class Env:
         return out
 
     def get(self, name):
-        if name in self.cli:
-            return self.cli[name]
         for scope in reversed(self.scopes):
             if name in scope:
                 if isinstance(scope[name], NotSet):
                     raise scope[name]
                 return scope[name]
+        if name in self.cli:
+            return self.cli[name]
         if name in self.process:
             return self.process[name]
         raise KeyError(name)
 
     def visible(self) -> dict[str, object]:
         """what a script of the flow sees as names: the flow's own values and the call's, never the environment of this process"""
-        out: dict[str, object] = {}
+        out: dict[str, object] = {k: v for k, v in self.cli.items() if not k.startswith('FROSTLINE_')}
         for scope in self.scopes:
             out.update(scope)
-        out = {k: v for k, v in out.items() if not isinstance(v, NotSet)}
-        out.update((k, v) for k, v in self.cli.items() if not k.startswith('FROSTLINE_'))
-        return out
+        return {k: v for k, v in out.items() if not isinstance(v, NotSet)}
+
+    def overruled(self, header: dict[str, object]) -> set[str]:
+        """the names that the call or the runFlow gives a value and a flow's HEADER, as `values` read it here, another one"""
+        given = {name for name, value in {**self.cli, **(self.scopes[-1] if self.scopes else {})}.items() if not isinstance(value, NotSet)}
+        return {name for name, value in header.items() if name in given and not isinstance(value, NotSet) and to_text(value) != to_text(self.get(name))}
 
     def secret_values(self):
         """values from -e, --env-file and the shell's MAESTRO_ names: redacted wherever a report could show them; FROSTLINE_* are Frostline's own

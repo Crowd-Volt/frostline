@@ -43,8 +43,9 @@ class Expressions(unittest.TestCase):
         e = M.Env(cli={'A': 'cli'}, process={'A': 'proc', 'B': 'proc', 'C': 'proc'})
         h = e.child({'A': 'header', 'B': 'header'})
         r = h.child({'B': 'runflow'})
-        self.assertEqual([r.get('A'), r.get('B'), r.get('C')], ['cli', 'runflow', 'proc'])
+        self.assertEqual([r.get('A'), r.get('B'), r.get('C')], ['header', 'runflow', 'proc'])
         self.assertEqual(h.get('B'), 'header')
+        self.assertEqual(e.child({}).get('A'), 'cli')
         with self.assertRaises(KeyError):
             r.get('NOPE')
 
@@ -319,7 +320,7 @@ class Run(unittest.TestCase):
             return r, stop.row
 
     def test_env_when_retry_assert(self):
-        write(self.d, 'sub.yaml', 'appId: dev.example.app\nenv:\n  WHO: default\n---\n- inputText: ${WHO}-${TOKEN}\n')
+        write(self.d, 'sub.yaml', 'appId: dev.example.app\nenv:\n  WHO: ${WHO || "default"}\n---\n- inputText: ${WHO}-${TOKEN}\n')
         self.fail_times[json.dumps(['tapOn', {'id': 'flaky'}], sort_keys=True)] = 1
         r, failed = self.run_flow('''
             appId: dev.example.app
