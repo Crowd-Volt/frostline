@@ -181,6 +181,21 @@ class Release(Flutter):
                 self.assertEqual((len(self.fetched), not text or (tools / 'impellerc').read_text() == text), (times, True))
         self.assertEqual((tools / 'shader_lib/flutter/a').read_text(), '//')
 
+    def test_the_libraries_that_a_package_looks_for_in_the_folder_of_x64(self):
+        engine = self.dir / 'flutter/bin/cache/artifacts/engine'
+        for machine, there in (('x86_64', False), ('aarch64', True), ('aarch64', True)):          # again at each build
+            with patch.object(sdk.os, 'uname', return_value=type('Uname', (), {'machine': machine})):
+                sdk.libraries_of_arm(self.dir / 'flutter')
+            self.assertEqual((engine / 'linux-x64').is_dir(), there, machine)
+        for name in ('libpath_ops.so', 'libtessellator.so'):
+            self.file(engine / 'linux-arm64' / name, 'arm64 ' + name)                             # Flutter's tool brings them later
+            self.assertEqual((engine / 'linux-x64' / name).read_text(), 'arm64 ' + name)
+        (engine / 'linux-x64/libpath_ops.so').unlink()
+        self.file(engine / 'linux-x64/libpath_ops.so', 'a file of somebody')
+        with patch.object(sdk.os, 'uname', return_value=type('Uname', (), {'machine': 'aarch64'})):
+            sdk.libraries_of_arm(self.dir / 'flutter')
+        self.assertEqual((engine / 'linux-x64/libpath_ops.so').read_text(), 'a file of somebody')
+
     def test_the_other_releases_are_named_after_a_download(self):
         for version in ('3.24.5', '3.9.1', '3.27.4'):
             self.file('cache/%s/bin/cache/one' % version, b'x' * 60_000_000 if version == '3.24.5' else b'')

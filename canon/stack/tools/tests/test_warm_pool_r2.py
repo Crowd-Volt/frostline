@@ -50,6 +50,7 @@ NAMES = {
     "_warm_given",
     "_claim_bound_check",
     "_session_bound_end",
+    "pool_minutes",
     "_pool_wait_standby",
 }
 CONSTS = {
@@ -58,6 +59,7 @@ CONSTS = {
     "WARM_DEFAULT_ONLY",
     "WARM_PLAIN_ONLY",
     "WARM_POOL_CLAIM_MINUTES",
+    "UP_MINUTES_MAX",
     "CLAIM_LOOK_S",
     "STANDBY_BOOTING",
 }

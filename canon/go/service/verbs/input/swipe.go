@@ -414,6 +414,7 @@ func (h *Swipe) drag(ctx context.Context, o *opened, parsed *swipeCall, from, to
 		return Reply{}, asRefusal(err)
 	}
 	o.refine = func(_ context.Context, watched *Watched) { noMovement(watched, false) }
+	steps = gesture.Rested(steps) // kept there, it is not thrown
 	out, err := h.verbs.send(ctx, o, steps)
 	if err != nil {
 		return Reply{}, err

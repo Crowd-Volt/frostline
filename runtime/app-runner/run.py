@@ -12434,6 +12434,8 @@ def main(config=DEFAULT_CONFIG):
             record['scene_user_interface_style'] = {'env': 'FROSTLINE_SCENE_USER_INTERFACE_STYLE=' + args.user_interface_style,
                                                     'setter': 'UIMutableApplicationSceneSettings setUserInterfaceStyle:',
                                                     'origin': 'SpringBoard scene-settings appearance (simctl ui appearance)'}
+        if (record.get('xct') or {}).get('ui_target'):   # uitest_appearance.h: XCUIDevice.shared.appearance changes the phone
+            env['FROSTLINE_CHILD_ENV_FROSTLINE_UITEST_APPEARANCE'] = args.user_interface_style or 'light'
         # lab 3 v55 L3-0306: the host launches the scene foreground-inactive (systemAnimation) and activates it after the
         # app's first commit, as SpringBoard does.
         record['scene_launch'] = 'inactive-then-active-after-first-commit'
@@ -12961,6 +12963,10 @@ def main(config=DEFAULT_CONFIG):
                     'command': 'net calls, net fake, net clear (/frames/frostline-net.json)',
                     'mechanism': 'the steps of CFNetwork\'s __NSCFLocalSessionTask (six methods, their types checked) are noted; a request that a fake names is '
                                  'loaded by a URL protocol of ours, offered to CFNetwork alone'}
+                # Which functions use the CPU and what holds the main thread up, for `frostline device profile`. Nothing runs until somebody asks.
+                cp_source = observer_o2('cpu-profile-compile', 'cpu_profile.m')
+                record['cpu_profile'] = {'source_sha256': sha(cp_source), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device profile',
+                    'mechanism': 'a thread of ours asks Linux which threads of the app run, stops each for microseconds and notes its callers'}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')

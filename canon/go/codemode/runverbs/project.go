@@ -196,7 +196,10 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-privacy": {"change": "the script's own change word", "bundle": "the script's own bundle id",
 		"services": "the script's own service names"},
 	"device-face-id": {"change": "the script's own change word", "enrolled": "bool", "asking": "bool"},
-	"device-shake":   {"shaken": "bool", "route": "guest route string, at most 64 runes"},
+	"device-profile": {"running": "bool", "rate": "number", "at_most_s": "number", "seconds": "number", "cpu_seconds": "number", "looks": "number", "frostline_seconds": "number",
+		"functions": "names of the app's own functions and libraries, with numbers", "stalls": "numbers and names of functions, the app's and iOS's", "threads": "names of threads with a share",
+		"system": "names of iOS's libraries with a share", "inside": "names of functions and libraries with a share", "notes": "sentences of the core with numbers", "out": "the script's own output path", "hint": "a fixed sentence"},
+	"device-shake": {"shaken": "bool", "route": "guest route string, at most 64 runes"},
 	"device-motion": {"change": "the script's own change word", "mode": "fixed word: set or rest", "attitude": "the script's own angles",
 		"acceleration": "three finite numbers from the guest", "sensors": "four known sensor names, each three integer counts from the guest"},
 	"device-camera": {"change": "the script's own change word", "mode": "fixed word: on or off", "picture": "two positive integers from the guest",
@@ -229,7 +232,9 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-lock":       {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
 	"device-unlock":     {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
 	"test-flow":         {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
-	"test-xctest":       {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
+	"test-save": {"steps": "number", "checks": "number", "needs": "names of variables, made by the core", "notes": "sentences of the core with numbers", "app_id": "the app's bundle id",
+		"flow": "the script's own calls as a flow, with labels of the screen it read", "out": "the script's own output path", "hint": "a fixed sentence"},
+	"test-xctest": {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
 }
 
 // ProjectVerb is Project for one verb's reply: RESULT_FIELDS and the verb's own reviewed fields (verbReplyFields).

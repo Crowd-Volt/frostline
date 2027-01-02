@@ -108,6 +108,29 @@ When the app stops with a JavaScript error, `rn up` and `rn reload` answer `"err
 the project's file and line (`at`, `code`, `stack`). The device stays up. Mend the file, then run
 `frostline rn reload --expect LABEL`: where the app shows Expo Go's error page, it taps "Try again" there and says so.
 
+**Which component draws this?** `rn tree` says for the screen of a development build which of the project's components are on it,
+where, and which line wrote each. With a text, a label, an identifier, a component's name or a point it tells of that one thing, with
+the props and the state of it and of what it lies in:
+
+```console
+$ frostline --device my-device rn tree
+App  src/App.jsx  [0, 0, 402, 874]
+  Home  src/Home.jsx  [0, 116, 402, 758]
+    Counter "Count 3"  src/Home.jsx:22  [0, 116, 402, 17]
+    Button "Open"  src/Home.jsx:23, made in src/Button.jsx  [0, 133, 402, 45]
+    Row "Person 0"  src/Home.jsx:24  [0, 178, 402, 49]
+    Row "Person 1"  src/Home.jsx:24  [0, 227, 402, 49]
+    Row "Person 2"  src/Home.jsx:24  [0, 276, 402, 49]  and 12 more
+$ frostline --device my-device rn tree "Count 3"
+Text "Count 3"  src/Home.jsx:8  [0, 116, 402, 17]
+in Counter  src/Home.jsx:22  [0, 116, 402, 17]
+       state {count: 3}
+```
+
+It needs the new architecture and an app that takes more than one debugger, and it reads: nothing in the app changes, and a debugger
+that somebody has open stays open. A screen that another one covers is left out. What a field with `secureTextEntry` holds, and whatever has
+a name like password or token, is told as `<secret>`.
+
 When another phone has the whole machine, `rn up` is refused at once and says whose it is and until when. `--queue 600` waits in
 line for up to that many seconds instead, and starts by itself.
 
@@ -223,6 +246,7 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `frostline rn up [APP]` | launch the app against Metro and leave it running. The device must be down first |
 | `frostline rn reload` | reload the JavaScript |
 | `frostline rn devmenu` | open the app's dev menu |
+| `frostline rn tree [TEXT \| X Y]` | which component draws what the screen shows, and the line that wrote it. `--all`: every component of the project |
 | `frostline rn status` | the running session, or the last launch's run folder |
 | `frostline rn down` | stop the device and wait for its forwards to close |
 | `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` |

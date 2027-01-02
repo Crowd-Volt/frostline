@@ -22,6 +22,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-execrec-'))
 import frostline_core as F  # noqa: E402
 import frostline_exec as E  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
 
 NAME = '20261120T150000Z-abcd'
 
@@ -191,6 +192,18 @@ class ExecLaunchRecord(unittest.TestCase):
         spec = [self.DH, [[self.DH, [], 'stage2']], 'root']
         s, env, n, image = self.device(spec, older=older)
         self.assertEqual(E.donor_pid(s, image, env, False), n['stage2'])
+
+    def test_a_runner_that_hides_itself_keeps_the_donor(self) -> None:
+        # about 25 s after the start the runner becomes `frostline-resident runner`, which no other process may inspect, and the
+        # device's /proc (hidepid=invisible) then has no entry for it. Every tool started later got no donor, so it found none of
+        # the device's services: `defaults` could write nothing, and `device accessibility --text-size` failed.
+        spec = [self.DH, [[self.DH, [], 'stage2']], 'root']
+        s, env, n, image = self.device(spec)
+        runner, inside = s['runsh_pid'], FRU.below_session
+        s = dict(s, runsh_pid=os.getpid())   # as in a launch: run.sh is above the runner, and not the server's parent
+        self.assertEqual(E.donor_pid(s, image, env, False), n['stage2'])
+        with mock.patch.object(FRU, 'below_session', lambda s, pid: pid != runner and inside(s, pid)):
+            self.assertEqual(E.donor_pid(s, image, env, False), n['stage2'])
 
     def test_a_tree_outside_the_session_is_not_read(self) -> None:
         spec = [self.DH, [[self.DH, [], 'stage2']], 'root']

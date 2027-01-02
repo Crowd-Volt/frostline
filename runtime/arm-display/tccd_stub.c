@@ -29,6 +29,8 @@
  *     preflight or request in this run returns the recorded answer ("persist per app run": the table lives as long as
  *     this DisplayHost, one app run). Answers are also appended to LINUX_DISPLAY_TCCD_STATE (a run-directory file).
  *   - do_not_cache is always set, so the client never caches an unknown across a recorded answer.
+ *   - "TCCAccessResetInternal" from XCTest's daemon (a UI test's resetAuthorizationStatus): the answers kept for "client" (a bundle id) and
+ *     "service" are forgotten, reply "result" true. From anybody else it is one of the others:
  *   - every other "function" gets an empty reply when one is expected, logged by name.
  * Bounded logging: the first 64 requests (with the request shape), then every power of two.
  * Opt-in: run.py --tccd-stub (env LINUX_DISPLAY_TCCD_STUB=1, ARM_TCCD_STUB).
@@ -230,6 +232,36 @@ static bool tc_kit_job(pid_t pid, int kind, long subject, const char *service) {
     return allows(pid, subject, service) == 1;
 }
 
+/* this run's answers to prompts for the bundle go, so the next request asks again */
+static void tc_forget(const char *bundle, const char *service) {
+    for (unsigned r = 0; r < tc_nrecords; )
+        if (!strcmp(tc_records[r].service, service) && !strcmp(tc_records[r].bundle, bundle)) tc_records[r] = tc_records[--tc_nrecords];
+        else r++;
+}
+
+/* One service of one app as if nobody had answered yet, asked by pid. On tc_queue. false: not allowed, not understood, or not kept. */
+static bool tc_reset_for(pid_t pid, xpc_object_t msg) {
+    typedef int (*resets_fn)(long);
+    static resets_fn resets;
+    if (!resets) resets = (resets_fn)dlsym(RTLD_DEFAULT, "cv_job_tcc_resets");
+    const char *type = xpc_dictionary_get_string(msg, "client_type"), *bundle = xpc_dictionary_get_string(msg, "client"),
+               *service = xpc_dictionary_get_string(msg, "service");
+    if (!resets || resets(pid) != 1 || !type || strcmp(type, "bundle") || !bundle || !*bundle || !service || !*service) return false;
+    int rc = 0;
+    if (tc_set_path[0]) {
+        tc_set_load();
+        int i = tc_set_find(bundle, service);
+        if (i >= 0) {
+            tc_set[i] = tc_set[--tc_nset];
+            rc = tc_set_save();
+            if (rc) { tc_set_seen = false; tc_set_load(); }   /* the file's answer stays in force */
+        }
+    }
+    if (!rc) tc_forget(bundle, service);
+    TC_LOG("reset bundle=%s service=%s rc=%d\n", bundle, service, rc);
+    return !rc;
+}
+
 static void tc_handle(xpc_connection_t peer, xpc_object_t msg) {
     unsigned long n = atomic_fetch_add(&tc_requests, 1) + 1;
     const char *fn = xpc_dictionary_get_string(msg, "function");
@@ -239,6 +271,10 @@ static void tc_handle(xpc_connection_t peer, xpc_object_t msg) {
     if (n <= 8) {   /* request shape, bounded */
         char *d = xpc_copy_description(msg);
         if (d) { TC_LOG("request-shape n=%lu pid=%d %.1500s\n", n, pid, d); free(d); }
+    }
+    if (fn && !strcmp(fn, "TCCAccessResetInternal") && tc_reset_for(pid, msg)) {
+        if (reply) { xpc_dictionary_set_bool(reply, "result", true); xpc_connection_send_message(peer, reply); xpc_release(reply); }
+        return;
     }
     if (!fn || strcmp(fn, "TCCAccessRequest")) {
         if (tc_should_log(n)) TC_LOG("request n=%lu pid=%d function=%s reply=%s\n", n, pid, fn ? fn : "(none)", reply ? "empty" : "none");
@@ -311,11 +347,8 @@ __attribute__((visibility("default"))) int cv_tccd_stub_privacy(const char *bund
         }
         rc = tc_set_save();
         if (rc) { tc_set_seen = false; tc_set_load(); }   /* not kept: the answers in force are the file's, as before */
-        else if (value < 0)   /* kept: this run's prompt answers for the bundle go too, so the next request asks again */
-            for (unsigned r = 0; r < tc_nrecords; )
-                if (!strcmp(tc_records[r].service, service) && !strcmp(tc_records[r].bundle, bundle))
-                    tc_records[r] = tc_records[--tc_nrecords];
-                else r++;
+        else if (value < 0)   /* kept */
+            tc_forget(bundle, service);
         TC_LOG("privacy bundle=%s service=%s value=%d rc=%d answers=%u\n", bundle, service, value, rc, tc_nset);
     });
     return rc;

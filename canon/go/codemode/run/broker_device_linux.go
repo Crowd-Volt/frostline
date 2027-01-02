@@ -152,6 +152,7 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 		b.notUp(ctx, s.c, res)
 	}
 	b.expectImage(res)
+	b.filmImage(res)
 	if s.kind == "look" && runjson.Truthy(res["ok"]) && !b.opts.CaptureImages && (runjson.Truthy(args["image"]) || args["zoom"] != nil) {
 		res["image_attached"], res["image_reason"] = false, noImageChannel
 	}
@@ -811,6 +812,31 @@ func (b *Broker) expectImage(result map[string]any) {
 		return
 	}
 	result["image_attached"] = b.captureImage(result, result["png_b64"], "failed-expectation", maxRunImageBytes)
+}
+
+// filmImage attaches the sheet of an input with {frames: N}, or names its file to a caller that takes no picture.
+func (b *Broker) filmImage(result map[string]any) {
+	film, _ := result["frames"].(map[string]any)
+	if film == nil {
+		return
+	}
+	encoded := film["png_b64"]
+	delete(film, "png_b64")
+	kept, _ := film["sheet"].(string)
+	text, _ := encoded.(string)
+	switch {
+	case text == "" && kept == "": // the film has no picture, and its note says why
+	case text == "":
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.keepsPicturesLocked() {
+			b.imagePaths = append(b.imagePaths, kept)
+		}
+	case b.opts.CaptureImages && b.imageRoom():
+		film["image_attached"] = b.captureImage(film, text, "frames", maxRunImageBytes)
+	default:
+		b.fileOnly(film, text)
+	}
 }
 
 // expectFile names the picture of an unmet expectation among the run's files: the one that the expectation kept, else one of its own.

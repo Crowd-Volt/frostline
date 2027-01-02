@@ -20,6 +20,7 @@ import (
 	"frostline/adapters/guest/validated"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
+	"frostline/adapters/workspace"
 	"frostline/domain/budget"
 	"frostline/domain/model"
 	"frostline/ports"
@@ -59,9 +60,11 @@ func nativeInput(ctx context.Context, legacy service.LegacyRunner, catalog *sche
 	if _, err := log.Reconcile(ctx, native.openRequestLog); err != nil {
 		return service.Family{}, nil, err
 	}
-	input := inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}).
+	eyes := hostfacts.OpenObserver(state, uid, store)
+	input := inputverbs.New(tap.New(log, clock), native.inputTarget, eyes, &observeverbs.Verbs{Open: eyes, Clock: observeverbs.RealClock()}).
+		WithClocks(hostfacts.OpenClock(state, uid, store), workspace.Sealed).
 		WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)}).
-		WithLabels(&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(), Pages: pages}, hostfacts.StatusBarHeight(home, state, uid, store))
+		WithLabels(&observeverbs.Verbs{Open: eyes, Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(), Pages: pages}, hostfacts.StatusBarHeight(home, state, uid, store))
 	var natives []service.Native
 	if tapEnabled {
 		natives = append(natives, input.TapNative(tap.New(log, clock), native.target, inputverbs.TapFallback(legacy)))

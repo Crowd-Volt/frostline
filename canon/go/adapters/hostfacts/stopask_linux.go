@@ -22,6 +22,7 @@ import (
 	"frostline/adapters/pyruntime"
 	"frostline/domain/model"
 	"frostline/domain/redact"
+	"frostline/internal/events"
 	"frostline/internal/lockwait"
 	"frostline/internal/statelayout"
 	"frostline/ports"
@@ -329,7 +330,7 @@ func (r rows) encode() json.RawMessage {
 }
 
 // stopExecs ends every `frostline exec` that holds one of the device's slots for session sid (stop_execs, lab 4 t86, REVIEW-1286
-// F6). The holder is the process its slot's record names, trusted only while its start time matches; it and its descendants get
+// F6). The holder is the process its slot's record names, trusted only while its pidfs inode matches; it and its descendants get
 // SIGTERM, then SIGKILL, exact processes only. A slot recorded for another session is left alone, and so is one
 // with no session while the device runs another.
 func (s *Stopper) stopExecs(ctx context.Context, device, sid string) rows {
@@ -347,7 +348,7 @@ func (s *Stopper) stopExecs(ctx context.Context, device, sid string) rows {
 		}
 		row := obj{{k: "slot", v: slot}}
 		rec := readJSON(filepath.Join(dir, slot+".json"))
-		pid, start, ok := slotHolder(rec)
+		pid, ino, ok := slotHolder(rec)
 		if !ok {
 			out = append(out, append(row, kv{k: "error", v: "holder-unknown"}))
 			continue
@@ -357,7 +358,7 @@ func (s *Stopper) stopExecs(ctx context.Context, device, sid string) rows {
 			out = append(out, append(row, kv{k: "left_alone", v: true}, kv{k: "session", v: other}))
 			continue
 		}
-		victims, ok := pinVictims(pid, start, descendants(pid))
+		victims, ok := pinVictims(pid, ino, descendants(pid))
 		if !ok {
 			out = append(out, append(row, kv{k: "error", v: "holder-changed"}))
 			continue
@@ -394,18 +395,15 @@ type victim struct {
 	pid, fd int
 }
 
-// pinVictims pins the slot's holder, while it is still the process its slot named (its start time), and the descendants listed
+// pinVictims pins the slot's holder, while it is still the process its slot named (its pidfs inode), and the descendants listed
 // for it, each while its parent is still one of them (a listed pid may have been reused since). ok is false when the holder is
 // not the one the slot named.
-func pinVictims(pid int, start *int64, listed []int) ([]victim, bool) {
-	if start == nil {
-		return nil, false
-	}
+func pinVictims(pid int, ino uint64, listed []int) ([]victim, bool) {
 	fd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
 		return nil, false
 	}
-	if startTicks(pid) != *start { // checked after the pin: the pidfd is of the process that has this start
+	if !events.Runs(pid, ino) { // checked after the pin: the pidfd is of the process that has this inode
 		_ = unix.Close(fd)
 		return nil, false
 	}
@@ -461,31 +459,21 @@ func slotFreed(ctx context.Context, lock string, within time.Duration) bool {
 	return lockwait.Within(ctx, f, syscall.LOCK_SH, within) == nil
 }
 
-// slotHolder is the process an exec slot's record names and its start time (nil when the record has none).
-func slotHolder(rec map[string]any) (pid int, start *int64, ok bool) {
+// slotHolder is the process an exec slot's record names, as frostline_exec.slot_record writes it: its pid and its pidfs inode (0, which
+// no process has, when the record holds none).
+func slotHolder(rec map[string]any) (pid int, ino uint64, ok bool) {
 	if rec == nil {
-		return 0, nil, false
+		return 0, 0, false
 	}
 	n, isNum := rec["pid"].(json.Number)
 	if !isNum {
-		return 0, nil, false
+		return 0, 0, false
 	}
 	p, err := n.Int64()
 	if err != nil || p <= 0 || p > math.MaxInt32 {
-		return 0, nil, false
+		return 0, 0, false
 	}
-	if v, isNum := rec["start"].(json.Number); isNum {
-		if t, err := v.Int64(); err == nil {
-			start = &t
-		} else {
-			bad := int64(-1) // a start that is not a whole number matches no process
-			start = &bad
-		}
-	} else if rec["start"] != nil {
-		bad := int64(-1)
-		start = &bad
-	}
-	return int(p), start, true
+	return int(p), recordedInode(rec), true
 }
 
 // slotHeld says an exec holds the slot: its lock cannot be shared now.

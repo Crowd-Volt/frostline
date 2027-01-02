@@ -103,7 +103,7 @@ directly (`execute`, `search`), restart it: a new session loads the server that 
   `frostline up ./MyApp.app`.
 - A React Native or Expo app: register one simulator development build with `frostline app add`, start Metro as usual,
   then `frostline rn up MyApp --wait-for "Home"` (it carries Metro to the device) and, after a JavaScript edit,
-  `frostline rn reload --expect Home`. Guide: https://github.com/crowd-volt/frostline/blob/main/docs/react-native.md
+  `frostline rn reload --expect Home`. `frostline rn tree "Sign in"` names the component and the line that draw it. Guide: https://github.com/crowd-volt/frostline/blob/main/docs/react-native.md
 - The full guide for agents: `frostline mcp skill --print` (step 3 installed it for Claude Code and Codex).
 - An agent on another machine: `claude mcp add frostline -- ssh USER@BOX frostline mcp`.
 - Help for people: `frostline help`. Docs: https://github.com/crowd-volt/frostline/tree/main/docs

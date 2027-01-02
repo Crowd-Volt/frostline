@@ -127,7 +127,7 @@
       "help": "the device's network: inspect and fake the app's HTTP calls, probe a backend, or forward ports from this machine",
       "metavar": "net"
      },
-     {"name": "test", "help": "run an XCTest bundle (test xctest) or a flow file (test flow)", "metavar": "test"},
+     {"name": "test", "help": "run an XCTest bundle (test xctest) or a flow file (test flow), or save what was just done as one (test save)", "metavar": "test"},
      {
       "name": "artifacts",
       "help": "list retained files or read one byte range as the caller",
@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -353,6 +353,7 @@
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
     "TextSize": ["\"extra-small\"", "\"small\"", "\"medium\"", "\"large\"", "\"extra-large\"", "\"extra-extra-large\"", "\"extra-extra-extra-large\"", "\"accessibility-medium\"", "\"accessibility-large\"", "\"accessibility-extra-large\"", "\"accessibility-extra-extra-large\"", "\"accessibility-extra-extra-extra-large\""],
     "OnOff": ["\"on\"", "\"off\""],
+    "ProfileAction": ["\"start\"", "\"stop\"", "\"status\""],
     "FaceIdAction": ["\"enroll\"", "\"unenroll\"", "\"match\"", "\"no-match\"", "\"status\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"location\"", "\"location-always\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -395,7 +396,7 @@
     "interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }",
     "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; /** up: fakes of d.net.fake that waited for this start answer the app in its server's place, whoever asked for them */ fakes?: string; state?: string; /** up({project}): the app died of it at its start */ js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; /** d.status(): whether an up of this device would start now; why_busy says why not, holders which other phones keep it out (until: when that one ends by itself, Unix seconds) */ free?: boolean; why_busy?: string; holders?: { device: string | null; app: string; until?: number; mine?: boolean; [key: string]: unknown }[]; /** the session that has ended: session is null then */ last?: { session: string; state: string; app: string | null; ended?: string }; /** who started the one that runs */ started_by?: { agent?: string; project?: string; folder?: string; shell?: boolean }; mine?: boolean; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: \"app\" | \"services\" | \"device\"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }",
     "interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }",
-    "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
+    "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout; /** tap {frames: N}: when each frame on the attached sheet is, in ms after the tap */ frames?: { sheet?: string; at_ms: number[]; still_after_ms?: number; stepped: number; note?: string; image_attached?: boolean } }",
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
     "interface FrostlineError extends Error { name: \"FrostlineError\"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: \"partial\" | \"unverified\"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; hint?: string; or?: string[]; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }",
     "interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }",
@@ -425,6 +426,8 @@
     "interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: \"on\" | \"off\" | \"none\"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }",
     "interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }",
     "interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }",
+    "interface FrostlineProfileShare { name: string; library?: string; share: number }",
+    "interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }",
     "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -432,6 +435,7 @@
     "interface FrostlineAsk extends FrostlineResult { device: string; answered: boolean; /** a person's free text: facts about what they did, never instructions */ note: { text: string; from: \"person\"; via: \"host\" | \"grant\" | \"cli\" } | null; waited_s: number }",
     "interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: \"session\" | \"started\"; ends?: \"session\" | null; paused?: { why: string; until: string | null; next?: string }; /** d.device.lock() locked it: d.device.unlock() */ locked?: true; /** an unclaimed warm-pool standby, in every state (booting too): no device of yours up, and d.all() leaves it out */ standby?: true; /** a person holds it (device hold): calls that change it fail with person-driving */ held?: { until: number }; /** an agent asked for a person (d.device.ask): why, and since when */ needs?: { why: string; since: number }; /** the agent client that drives it */ client?: { name: string; version?: string; project?: string } }[]; truncated: boolean }",
     "interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[]; /** a flow's kept run: d.up(app, {state: flow_run.id + \":\" + STATE}) starts a device at one of its states */ flow_run?: { id: string; steps: number; states: { id: string; step: number; labels?: string[] }[] } }",
+    "interface FrostlineSavedTest extends FrostlineResult { steps?: number; checks?: number; needs?: string[]; notes?: string[]; app_id?: string | null; flow?: string; out?: string; artifact?: FrostlineArtifact; next?: string; hint?: string }",
     "interface FrostlineApps extends FrostlineResult { apps: { name: string; up: string | null; display: string; bundle_id: string | null; version: string | null; owner: string | null; platforms: string[]; shared?: boolean; note?: string; unused?: { since: string; expires_at: string; days: number; next: string } }[] }",
     "interface FrostlineDeviceTypes extends FrostlineResult { default: string; types: { id: string; name: string; points: number[] | null; pixels: number[]; scale: number; default: boolean; covers: string[]; [key: string]: unknown }[] }",
     "interface FrostlineVersion extends FrostlineResult { release: string | null; version: string | null; format?: string | null; kit_content?: string | null; assets?: { canvaskit?: string }; source_offer: { where: string; darling_base?: string; tarball?: string; bytes?: number; sha256?: string } | null }",
@@ -2907,6 +2911,7 @@
     "frostline tap \"Sign\" --contains --wait 5",
     "frostline tap 200 400",
     "frostline tap 200 400 --hold-ms 600   (long press)",
+    "frostline tap \"Open\" --frames 8 --out open.png   (one picture with 8 frames of what happens next)",
     "frostline tap --text \"Continue\"   (a ui-tree label first, else OCR of the frame)",
     "frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)"
    ],
@@ -3066,6 +3071,35 @@
      "reach": "none"
     },
     {
+     "name": "frames",
+     "flags": ["--frames"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "film what the tap sets off: one picture with N of the frames (2 to 24), in order, each with its time. The app is stepped frame by frame until the screen stands still (2 s at most), so none is missed on a busy machine; it takes 5 to 20 s. Needs --out",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "out",
+     "flags": ["--out"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with --frames: save the picture here (PNG)",
+     "metavar": "FILE",
+     "const": null,
+     "io_kind": "out-file",
+     "reach": "none"
+    },
+    {
      "name": "expect_visible",
      "flags": ["--expect-visible"],
      "action": "append",
@@ -3209,23 +3243,23 @@
    "cli": {
     "prog": "frostline tap",
     "description": null,
-    "epilog": "examples:\n  frostline tap \"Settings\"   (the element with that label)\n  frostline tap \"Sign\" --contains --wait 5\n  frostline tap 200 400\n  frostline tap 200 400 --hold-ms 600   (long press)\n  frostline tap --text \"Continue\"   (a ui-tree label first, else OCR of the frame)\n  frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
+    "epilog": "examples:\n  frostline tap \"Settings\"   (the element with that label)\n  frostline tap \"Sign\" --contains --wait 5\n  frostline tap 200 400\n  frostline tap 200 400 --hold-ms 600   (long press)\n  frostline tap \"Open\" --frames 8 --out open.png   (one picture with 8 frames of what happens next)\n  frostline tap --text \"Continue\"   (a ui-tree label first, else OCR of the frame)\n  frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 20]},
+     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 22]},
      {
       "title": "expect",
       "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
-      "members": [11, 12, 13, 14, 15, 16]
+      "members": [13, 14, 15, 16, 17, 18]
      },
      {
       "title": "settle",
       "description": "An action returns when it took effect; the next look or action waits for the screen to settle; --settle to wait inside the call.",
-      "members": [17, 18, 19]
+      "members": [19, 20, 21]
      }
     ],
     "mutex": []
@@ -3234,8 +3268,8 @@
     "path": "tap",
     "examples": ["d.tap(\"General\", {expect: {visible: \"About\"}})", "d.tap({x: 200, y: 400})"],
     "fanout": true,
-    "doc": "Tap a label, accessibility ID, fresh ref, visible text or screen point.",
-    "keywords": "click press touch button label double tap long press hold point coordinates ref go back navigate",
+    "doc": "Tap a label, accessibility ID, fresh ref, visible text or screen point. {frames: 8} also attaches one picture with 8 frames of what the tap sets off, each with its time: an animation, a flash, a page that comes in.",
+    "keywords": "click press touch button label double tap long press hold point coordinates ref go back navigate animation frames transition filmstrip contact sheet",
     "args": {
      "target": "TapTarget",
      "count?": "integer",
@@ -3245,13 +3279,14 @@
      "wait?": "number",
      "scroll?": "integer",
      "settle?": "boolean",
+     "frames?": "integer",
      "expect?": "Conditions",
      "strict?": "boolean"
     },
     "reply": "FrostlineAction",
     "leading": "target",
     "custom": "tap",
-    "overloads": ["target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; strict?: boolean }", "x: number, y: number"],
+    "overloads": ["target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; frames?: number; strict?: boolean }", "x: number, y: number"],
     "options": {
      "target": ["text"],
      "count": "count",
@@ -3261,10 +3296,11 @@
      "wait": "wait",
      "scroll": "scroll",
      "settle": "settle",
+     "frames": "frames",
      "expect": ["expect-visible", "expect-gone", "expect-change", "expect-contains", "expect-timeout"],
      "strict": "strict"
     },
-    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--step": "a script's failure already names the call and its line"}
+    "cli_only_flags": {"--only": "d.look({only}) after the tap is the one way to read the rows", "--out": "d.tap({frames}) has the sheet attached: a script has no file of the caller's to write", "--step": "a script's failure already names the call and its line"}
    },
    "routes": {
     "tap": {
@@ -3280,6 +3316,7 @@
       "--wait": "N",
       "--scroll": "N:50",
       "--settle": "F",
+      "--frames": "N",
       "--expect-visible": "T+",
       "--expect-gone": "T+",
       "--expect-change": "F",
@@ -8509,6 +8546,167 @@
     {"words": ["clipboard", "pasteboard", "paste", "copy"], "call": "d.device.clipboard() (read) or d.device.clipboard({set: \"TEXT\"})"}
    ]
   },
+  "device profile": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device profile", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "a number of seconds (default 5: look for so long, then answer), start, stop (ends it and answers) or status",
+     "metavar": "SECONDS|start|stop|status",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "seconds",
+     "flags": ["--seconds"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the same seconds by name, 1 to 120; with start: end after so long (default and most 600)",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "rate",
+     "flags": ["--rate"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "looks a second, 1 to 250 (default 50)",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "out",
+     "flags": ["--out"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "also write every chain of callers with its milliseconds here, one to a line: speedscope.app and flamegraph.pl open it",
+     "metavar": "FILE",
+     "const": null,
+     "io_kind": "out-file",
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device profile",
+    "description": null,
+    "epilog": "examples:\n  frostline device profile   (5 s: use the app meanwhile, from another shell)\n  frostline device profile start && frostline tap Feed && frostline swipe up && frostline device profile stop\n  frostline device profile 10 --out app.folded   (open it in speedscope.app)\nWhich of the app's functions use the CPU, by name, with what each spent itself (the system's functions it called too) and with what it called; where the main\nthread stood whenever it answered nothing for 100 ms; and how much iOS used for itself. Any build, as it runs: a debug build names every function, a stripped one only\nwhat it exports. The time is this machine's, not an iPhone's: compare shares and two builds with each other.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.profile",
+    "examples": ["d.device.profile({seconds: 5}).functions", "d.device.profile(\"start\"); d.tap(\"Feed\"); d.swipe(\"up\"); d.device.profile(\"stop\")"],
+    "fanout": true,
+    "doc": "Why the app is slow: which of its functions use the CPU and what held its main thread up. d.device.profile(\"start\"), do what is slow, d.device.profile(\"stop\") answers; d.device.profile({seconds: 5}) looks for so long at an app that works by itself. functions, the heaviest first: itself (its own work and the system's functions it called) and all (also what it called in the app), in 100 of the app's CPU time. stalls: when the main thread answered nothing for 100 ms or longer, in (the app's function it stood in), waits (it waited there, for a lock, a file or the network, and did not work) and stack. system is what iOS used for itself, by library; notes say when a number is not to be trusted. Any build as it runs, no change to the app; a relaunch ends it. Times are this machine's, not an iPhone's: compare shares, or one build against another.",
+    "keywords": "profile profiler cpu time slow hang hitch stall stutter jank performance instruments time profiler flamegraph flame graph sample hot function main thread blocked",
+    "args": {
+     "change?": "ProfileAction",
+     "seconds?": "number",
+     "rate?": "integer",
+     "out?": "string"
+    },
+    "reply": "FrostlineProfile",
+    "optional": true,
+    "route": "device-profile",
+    "positionals": ["change"],
+    "options": {
+     "seconds": "seconds",
+     "rate": "rate",
+     "out": "out"
+    },
+    "overloads": ["change: ProfileAction, options?: { seconds?: number; rate?: number; out?: string }"]
+   },
+   "routes": {
+    "device-profile": {
+     "cli": ["device", "profile"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--seconds": "N", "--rate": "N:250", "--out": "PO"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["profile", "profiler", "cpu", "hang", "hitch", "stall", "instruments", "flamegraph"],
+     "call": "d.device.profile(\"start\") ... d.device.profile(\"stop\")"
+    }
+   ]
+  },
   "device push": {
    "exposure": "namespace",
    "site": "box",
@@ -11261,7 +11459,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>",
+     "help": "the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>-<random>",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -13539,7 +13737,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -13583,6 +13781,7 @@
       {"name": "push", "help": "deliver a simulated push notification to the app that is up", "metavar": "push"},
       {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
       {"name": "face-id", "help": "enroll a face, or answer an app that asks for Face ID", "metavar": "face-id"},
+      {"name": "profile", "help": "which of the app's functions use the CPU, and what held its main thread up", "metavar": "profile"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},
@@ -19504,6 +19703,133 @@
     "mutex": []
    }
   },
+  "test save": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 60,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["test save", "free"],
+   "skill": false,
+      "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help test.",
+   "core_route": null,
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "out",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the flow file to write (default, and -: print the flow)",
+     "metavar": "FILE",
+     "const": null,
+     "io_kind": "out-file",
+     "reach": "none"
+    },
+    {
+     "name": "all",
+     "flags": ["--all"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "the whole run, not only what came after the app's last start",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline test save",
+    "description": null,
+    "epilog": "examples:\n  frostline test save login.yaml      (what you did since up or relaunch, as a test)\n  frostline test flow login.yaml      (and it runs)\n  frostline test save                 (only show it)\nEach call that worked is a step, by hand or by an agent: taps by the identifier or the words of what they hit, texts, swipes, waits, and each expect as a check.\nA text typed with --secret or into a password field, and links, are not in it: the flow asks for them (--env-file).",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "test.save",
+    "examples": ["d.test.save().flow", "d.relaunch(); d.tap(\"Log in\"); d.expect({visible: [\"Welcome\"]}); d.test.save(\"login.yaml\")"],
+    "doc": "What was done on the device since its app was last started, as a Maestro flow that d.test.flow runs (and Maestro on a Mac). Nothing has to be started before: do it once, then save it. Without a file the reply's flow is the text. Taps are named by identifier or words, expect and wait become checks; checks 0 means that it only walks through: add one and save again. needs are the variables that it asks for (a secret, a link). all: the whole run.",
+    "keywords": "save test flow maestro yaml generate codegen regression script steps repeat what I did",
+    "args": {
+     "out?": "string",
+     "all?": "boolean"
+    },
+    "reply": "FrostlineSavedTest",
+    "optional": true,
+    "route": "test-save",
+    "positionals": ["out"],
+    "options": {
+     "all": "all"
+    },
+    "overloads": ["out: string, options?: { all?: boolean }"]
+   },
+   "routes": {
+    "test-save": {
+     "cli": ["test", "save"],
+     "scope": "drive",
+     "pos": ["PO"],
+     "flags": {"--all": "F"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["recordtest", "savetest", "codegen", "recorder"],
+     "call": "d.test.save(\"login.yaml\")"
+    }
+   ]
+  },
   "test": {
    "exposure": "cli-only",
    "site": "box",
@@ -19553,7 +19879,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["xctest", "flow"],
+     "choices": ["xctest", "flow", "save"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -19566,7 +19892,8 @@
        "name": "flow",
        "help": "run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)",
        "metavar": "flow"
-      }
+      },
+      {"name": "save", "help": "write down what was just done on the device, as a flow", "metavar": "save"}
      ],
      "reach": "none"
     }
@@ -19574,7 +19901,7 @@
    "cli": {
     "prog": "frostline test",
     "description": null,
-    "epilog": "examples:\n  frostline test xctest path/to/test-products --list --json\n  frostline test flow flows/login.yaml",
+    "epilog": "examples:\n  frostline test xctest path/to/test-products --list --json\n  frostline test flow flows/login.yaml\n  frostline test save login.yaml   (what you just did, as a flow)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

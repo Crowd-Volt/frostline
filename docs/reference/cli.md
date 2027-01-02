@@ -372,6 +372,7 @@ Commands
   push           deliver a simulated push notification
   privacy        grant, revoke or reset a permission
   face-id        enroll a face, or answer an app that asks for Face ID
+  profile        which of the app's functions use the CPU, and what held its main thread up
   location       set a location or a route
   keyboard       use another app's keyboard
   accessibility  text size, contrast, less motion
@@ -1110,6 +1111,8 @@ Examples
   frostline tap 200 400
   # long press
   frostline tap 200 400 --hold-ms 600
+  # one picture with 8 frames of what happens next
+  frostline tap "Open" --frames 8 --out open.png
   # a ui-tree label first, else OCR of the frame
   frostline tap --text "Continue"
   # a ref from look --only or the last action; fails closed when stale
@@ -1128,6 +1131,11 @@ Flags
   --wait SECONDS            keep looking for the label up to SECONDS app seconds
   --scroll N                scroll up to N pages looking for the label (default 0)
   --settle                  wait in the call for the screen to settle
+  --frames N                film what the tap sets off: one picture with N of the frames (2 to
+                            24), in order, each with its time. The app is stepped frame by frame
+                            until the screen stands still (2 s at most), so none is missed on a
+                            busy machine; it takes 5 to 20 s. Needs --out
+  --out FILE                with --frames: save the picture here (PNG)
 
 Expect
   Fail (exit 16, with a screenshot) unless this holds after the input.
@@ -1681,10 +1689,13 @@ Usage
 Examples
   frostline test xctest path/to/test-products --list --json
   frostline test flow flows/login.yaml
+  # what you just did, as a flow
+  frostline test save login.yaml
 
 Commands
   xctest  run an XCTest bundle
   flow    run a flow file
+  save    write down what was just done on the device, as a flow
 ```
 
 #### `frostline test flow`
@@ -1780,7 +1791,7 @@ Flags
   --xctestrun FILE            the .xctestrun file (default: the only one next to TARGET)
   --target TARGET             TestTarget (BlueprintName) when the .xctestrun has several
   --name NAME                 the name of this test run (its results are RUNS/NAME.test); default
-                              test-<UTC time>
+                              test-<UTC time>-<random>
   --replace                   with --name: run again under a name that was used before (its old
                               results are removed)
   --minutes N                 bound of each iteration: wall-clock minutes, 1..1440 (default 10)
@@ -2658,6 +2669,7 @@ Usage
   frostline rn up --attach | rn down | rn status
   frostline rn reload [--expect LABEL] [--settle SECONDS]
   frostline rn devmenu
+  frostline rn tree [TEXT | X Y] [--all]
   frostline rn push APP [--shell PATH.app] [--project DIR] [--hermesc PATH] [--no-warm]
   frostline rn push --shell PATH.app --out PATH.app [--entry-file FILE] [--exporter NAME]
   frostline rn stamp PATH.app [--project DIR] [--native-input FILE]...
@@ -2677,6 +2689,8 @@ Commands
   reload               reload the JavaScript bundle; over Expo Go's error page, open the project
                        again
   devmenu              open the app's React Native dev menu (Metro's d)
+  tree                 which component of the project draws what the screen shows, and the line
+                       that wrote it; with TEXT or a point, its props and state too
   push                 put the project's JavaScript into a release build and add it as APP; later
                        pushes reuse the build
   stamp                record the project's native inputs in a build made from it, so a push
@@ -2697,6 +2711,8 @@ Flags
                        shell as --wait-for does
   --settle SECONDS     reload: how long after the reload before it (default 20; a second one right
                        after the first can end the app)
+  --all                tree: every component that the project wrote, those without a word of their
+                       own too
   --shell PATH.app     push: the release build to start from (default: the one the last push of
                        APP used)
   --out PATH.app       push: write the app there and add nothing; needs no device

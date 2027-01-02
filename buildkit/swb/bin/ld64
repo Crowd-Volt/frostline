@@ -12,6 +12,8 @@ take a symbol from a library that has it too, and then find it twice.
 Two faults of ld64.lld are mended on the way: swb/selector_names.py and swb/method_lists.py say which. Two libraries that define the same names are linked where Apple's linker links them, and a warning says so:
 swb/same_names.py. A framework that is asked for in other capitals than it has is found, as on a Mac's disk (-framework composeApp for ComposeApp.framework).
 
+Xcode's words for which of Apple's two linkers is to run (-ld_classic) say nothing here, where there is one; ld64.lld would read a library d_classic in them.
+
 Everything else reaches ld64.lld as it was given."""
 import fcntl
 import hashlib
@@ -36,6 +38,8 @@ ARCHIVE, OBJECT, FAT = b'!<arch>\n', b'\xcf\xfa\xed\xfe', (b'\xca\xfe\xba\xbe', 
 VALUED = {'-o', '-object_path_lto', '-lto_library', '-dependency_info', '-map', '-order_file', '-exported_symbols_list', '-unexported_symbols_list', '-force_load', '-load_hidden',
           '-add_ast_path', '-install_name', '-arch', '-syslibroot', '-u', '-e', '-rpath', '-L', '-F', '-weak_library', '-reexport_library', '-framework', '-weak_framework',
           '-needed_framework', '-mllvm', '-current_version', '-compatibility_version', '-bundle_loader', '-final_output', '-client_name'}
+# which of Apple's two linkers runs: no word about the program
+CHOICE = {'-ld_classic', '-ld_new', '-ld64'}
 # what a relocatable link may be told: these say nothing about the objects. Libraries are named again by the link that makes the program.
 PLAIN = {'-r', '-demangle', '-dynamic', '-export_dynamic', '-w', '-no_deduplicate'}
 WITH_VALUE = {'-o', '-arch', '-dependency_info', '-syslibroot', '-object_path_lto', '-lto_library', '-add_ast_path', '-final_output', '-framework', '-weak_framework',
@@ -48,6 +52,11 @@ def expanded(words):
             yield from expanded(shlex.split(Path(word[1:]).read_text()))
         else:
             yield word
+
+
+def without_choice(words):
+    """WORDS without those that choose a linker; where one is the value of an option it stays"""
+    return [word for before, word in zip(['', *words], words) if word not in CHOICE or before in VALUED]
 
 
 def begins(path, size=8):
@@ -241,5 +250,5 @@ def link(words):
 
 
 if __name__ == '__main__':
-    given = list(expanded(sys.argv[1:]))
+    given = without_choice(list(expanded(sys.argv[1:])))
     sys.exit(relocatable(given) if '-r' in given else link(in_disk_case(given)))

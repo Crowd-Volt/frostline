@@ -19,6 +19,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/nextstep"
+	"frostline/internal/events"
 	"frostline/internal/lockwait"
 	"frostline/internal/statelayout"
 	"frostline/ports"
@@ -361,7 +362,7 @@ func (s *Stopper) releaseIfDue(ctx context.Context) {
 		return
 	}
 	now := epochS(s.now())
-	if truthy(rec["launching"]) && now-num(rec["t"]) < bgBootingS && pidExists(rec["pid"]) {
+	if truthy(rec["launching"]) && now-num(rec["t"]) < bgBootingS && events.Runs(int(num(rec["pid"])), recordedInode(rec)) {
 		return
 	}
 	if s.held(ctx, rec) { // the build's watchdog ends it past its bound (frostline_bgbuild.preempt_over)
@@ -581,13 +582,17 @@ func truthy(v any) bool {
 	return true
 }
 
-func pidExists(v any) bool {
-	pid := int(num(v))
-	if pid <= 0 {
-		return false
+// recordedInode is the pidfs inode a record of Python's keeps beside a pid ("ino"), 0 when it has none or it is no whole number.
+func recordedInode(rec map[string]any) uint64 {
+	n, isNum := rec["ino"].(json.Number)
+	if !isNum {
+		return 0
 	}
-	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
-	return err == nil
+	ino, err := strconv.ParseUint(n.String(), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return ino
 }
 
 func epochS(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }

@@ -18,11 +18,11 @@ import (
 // A tap held longer than the control socket presses for (domaintap.ControlMaxHoldMS) is one finger's path with keep-alive frames,
 // sent as a plan: the finger goes down at the point, rests there for the hold and lifts. The tap handler serves every other tap.
 
-// LongPress serves `tap` for a call whose --hold-ms is a long press, and hands every other tap to next.
+// LongPress serves `tap` for a call whose --hold-ms is a long press and for one that is filmed (--frames), and hands every other tap to next.
 func (v *Verbs) LongPress(next service.Handler) service.Handler {
 	press := v.Serve(&Press{verbs: v})
 	return func(ctx context.Context, call *service.Request) (service.Reply, error) {
-		if args, ok := typedArgs[schema.TapArgs](call.Args); ok && IsLongPress(args) {
+		if args, ok := typedArgs[schema.TapArgs](call.Args); ok && (IsLongPress(args) || args.Frames != nil || args.Out != nil) {
 			return press(ctx, call)
 		}
 		return next(ctx, call)
@@ -56,13 +56,23 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 	if !ok {
 		return Reply{}, &model.InvalidValue{Field: "tap arguments"}
 	}
-	if err := supported("tap", request.Call.Args.Flags(), "--hold-ms", "--text", "--contains", "--index", "--count"); err != nil {
+	if err := supported("tap", request.Call.Args.Flags(), "--hold-ms", "--text", "--contains", "--index", "--count", "--frames", "--out"); err != nil {
 		return Reply{}, err
 	}
 	options := common{hard: args.Deadline, settle: set(args.Settle), strict: set(args.Strict),
 		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}
 	if args.Count != nil && *args.Count != 1 {
+		if args.Frames != nil {
+			return Reply{}, refusal(nextstep.Step{}, "--frames films one press: no --count")
+		}
 		return Reply{}, refusal(nextstep.Step{}, "a long press is one press: --count does not go with --hold-ms over %d", domaintap.ControlMaxHoldMS)
+	}
+	hold := int64(defaultTapHoldMS)
+	if args.HoldMs != nil {
+		hold = *args.HoldMs
+	}
+	if err := options.filmed(request.Call, args.Frames, args.Out, hold); err != nil {
+		return Reply{}, err
 	}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
@@ -81,7 +91,6 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 		return Reply{}, &domaintap.OutsideScreen{Point: model.Point{X: aim.x, Y: aim.y, Space: model.SpaceInterface}, Width: width, Height: height}
 	}
 	x, y := display.DisplayPoint(display.Orientation, aim.x, aim.y)
-	hold := *args.HoldMs
 	path := []gesture.Sample{{TMS: 0, X: x, Y: y}, {TMS: float64(hold), X: x, Y: y}}
 	steps, _, err := gesture.FitFingers([][]gesture.Sample{path}, gesture.DefaultFrameMS, float64(display.Width), float64(display.Height))
 	if err != nil {
@@ -99,7 +108,7 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 	if display.Orientation != model.Portrait {
 		body.Orientation = display.Orientation
 	}
-	reply := Reply{Body: body, Watched: out.watched, DeviceNS: out.deviceNS, Text: fmt.Sprintf("✓ tap %g %g (held %d ms)", aim.x, aim.y, hold)}
+	reply := Reply{Body: body, Watched: out.watched, DeviceNS: out.deviceNS, Text: fmt.Sprintf("✓ tap %g %g (held %d ms)", aim.x, aim.y, hold) + out.filmed.text()}
 	if err := o.strictly(&out, map[string]any{"x": body.X, "y": body.Y}); err != nil {
 		return reply, err
 	}

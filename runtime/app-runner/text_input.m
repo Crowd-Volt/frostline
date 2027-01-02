@@ -326,6 +326,9 @@ static BOOL tree_extended(void) { return ax_runtime && [ax_runtime[@"enabled"] b
 
 #include "ax_saved_switch.h"
 #include "ax_drawn_notes.h"
+#if !FROSTLINE_HOSTED_TREE
+#include "press_answer.h"
+#endif
 static void ax_runtime_switch_on(void);
 
 /* Off for this app process whatever the device saved, where run.py writes it off (FROSTLINE_AX_START_OFF=1, accessibility_seed): a UI
@@ -1037,6 +1040,12 @@ static void tree_set_label(NSMutableDictionary *node, NSString *label, tree_stat
     if (prefix.length > TREE_STRING_LIMIT) s->label_extra_remaining -= prefix.length - TREE_STRING_LIMIT;
 }
 
+/* what an element is now: a chosen tab or segment, and that it is a switch, whose value "1" means on */
+static void tree_set_state(NSMutableDictionary *node, UIAccessibilityTraits traits) {
+    if (traits & UIAccessibilityTraitSelected) node[@"selected"] = @YES;
+    if (traits & UIAccessibilityTraitToggleButton) node[@"toggle"] = @YES;
+}
+
 /* A tree read lists at most TREE_MAX_NODES nodes, visits at most TREE_MAX_VISITS views and scans (visits plus views it skipped)
  * at most TREE_MAX_SCANNED: the stock limits, unchanged, so a screen that fitted before still does. The walk goes from the bottom
  * of the z-order up, so a cut takes the frontmost layer first: a sheet, an alert or the top window. When it was cut, a second
@@ -1520,7 +1529,11 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
         if (![node[@"vis"] boolValue] || ![c isKindOfClass:[NSArray class]] || c.count < 2) continue;
         id o = objects[i];
         UIView *v = [o isKindOfClass:[UIView class]] ? o : [ax_hosts objectForKey:o];
-        if (!v || !v.window) continue;
+        if (!v) continue;
+        if (!v.window) {   /* on the screen when it was read, and off it now: the page it was on has gone */
+            if (only) { node[@"hit"] = @NO; [node removeObjectsForKeys:@[@"rest", @"hit_by", @"hit_by_cls", @"hit_win", @"press"]]; ++covered; }
+            continue;
+        }
         CGPoint p = CGPointMake([c[0] doubleValue], [c[1] doubleValue]);
         UIView *h = nil;
         UIWindow *hw = v.window;
@@ -1556,6 +1569,9 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
             else if (!since || was.unsignedLongLongValue != places) node[@"rest_since"] = since = @(o == v ? tree_last_at : now);
             node[@"rest_places"] = @(places);
             node[@"held_ms"] = @(rest == 1 ? (NSInteger)llround((now - since.doubleValue) * 1000.0) : 0);
+#if !FROSTLINE_HOSTED_TREE
+            node[@"press"] = fl_press_answer(o, h, now - tree_last_at);   /* nil: no ledger, no answer */
+#endif
         }
         if (over) node[@"hit_win"] = @(class_getName([over class])); else [node removeObjectForKey:@"hit_win"];
         if (!hit) ++covered;
@@ -1571,7 +1587,7 @@ static NSInteger tree_hit_nodes(NSArray *nodes, NSArray *objects, NSMapTable *ax
 
 /* lab 2 t115: verb "hitnodes\n<i>,<i>,...": the hit pass for those nodes of the latest tree read, so a selector pays for the
  * nodes it may tap, not the whole tree (MEASURED t115: the full pass took 26-30 ms of Ice Cubes' 105-135 ms read, SwiftUI's
- * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms, off}}; status stale when
+ * -hitTest: about 0.26 ms a node). Answers {i: {hit, hit_by | hit_by_cls, rest, held_ms, off, press}}; status stale when
  * there is no read. */
 static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
     if (!tree_last_nodes || !tree_last_objects) { result[@"status"] = @"stale"; return; }
@@ -1586,7 +1602,7 @@ static void hitnodes_into(NSMutableDictionary *result, NSString *argument) {
         NSDictionary *node = tree_last_nodes[i];
         if (![node isKindOfClass:[NSDictionary class]] || !node[@"hit"]) return;
         NSMutableDictionary *h = [NSMutableDictionary dictionary];
-        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms", @"off"]) if (node[k]) h[k] = node[k];
+        for (NSString *k in @[@"hit", @"hit_by", @"hit_by_cls", @"hit_win", @"rest", @"held_ms", @"off", @"press"]) if (node[k]) h[k] = node[k];
         out[[NSString stringWithFormat:@"%lu", (unsigned long)i]] = h;
     }];
     result[@"status"] = @"ok";
@@ -1803,7 +1819,7 @@ static int tree_ax_answer(void *walk, long index) {
     if (traits & UIAccessibilityTraitLink) n[@"link"] = @YES;
     if (traits & UIAccessibilityTraitHeader) n[@"header"] = @YES;
     if (traits & UIAccessibilityTraitStaticText) n[@"statictext"] = @YES;
-    if (traits & UIAccessibilityTraitSelected) n[@"selected"] = @YES;
+    tree_set_state(n, traits);
     if (traits & UIAccessibilityTraitNotEnabled) n[@"disabled"] = @YES;
     if (!element) n[@"container"] = @YES;
     if (s->ax_hidden > 0) n[@"axhidden"] = @YES;   /* lab 4 L4-0150 */
@@ -2085,6 +2101,7 @@ static void tree_walk(UIView *v, CGRect clip, int depth, NSInteger parent, BOOL 
         if (button) n[@"button"] = @YES;
         /* lab 4 t85: Maestro's `enabled:` selectors; React Native marks a disabled Pressable with this trait */
         if ((traits & UIAccessibilityTraitNotEnabled) || ([v isKindOfClass:[UIControl class]] && !((UIControl *)v).enabled)) n[@"disabled"] = @YES;
+        tree_set_state(n, traits);
         if (hosted) n[@"hosted"] = hosted;
         if (field) n[@"field"] = @YES;
         if (secure) n[@"secure"] = @YES;
@@ -4434,6 +4451,9 @@ static void run_command_now(int n, NSString *verb, NSString *argument, ti_claim_
 /* DJ friction B19 review (#1629): a text command on a focused web input first asks the page whether the field is secure (same rule as
  * the tree), then runs; every other command runs at once. ti_web_secure is set for that one command only. */
 static void run_command(int n, NSString *verb, NSString *argument, ti_claim_t claimed) {
+#if !FROSTLINE_HOSTED_TREE
+    fl_press_question();   /* this turn of the main loop is ours, not the app's */
+#endif
     BOOL text_verb = [verb isEqualToString:@"type"] || [verb isEqualToString:@"query"] || [verb isEqualToString:@"backspace"] ||
                      [verb isEqualToString:@"clear"] || [verb isEqualToString:@"return"];
     UIResponder *responder = text_verb ? current_first_responder() : nil;
@@ -4475,12 +4495,16 @@ static int ti_watch_match(const char *name, void *unused) {   /* <prefix>-cmd-<n
 
 #if !FROSTLINE_HOSTED_TREE
 void fl_net_command(NSString *verb, NSString *argument, NSMutableDictionary *result);
+void fl_profile_command(NSString *verb, NSString *argument, NSMutableDictionary *result);
 static void run_net_command(int n, NSString *verb, NSString *argument, ti_claim_t claimed) {
     @autoreleasepool {
         double queued = ms_since(claimed.at);
         mark_started(n, queued);
         NSMutableDictionary *result = [@{@"n": @(n), @"verb": verb, @"queued_ms": @(queued)} mutableCopy];
-        @try { fl_net_command(verb, argument, result); } @catch (NSException *e) { result[@"status"] = @"exception"; }
+        @try {
+            if ([verb hasPrefix:@"net-"]) fl_net_command(verb, argument, result);
+            else fl_profile_command(verb, argument, result);
+        } @catch (NSException *e) { result[@"status"] = @"exception"; }
         fprintf(stderr, "frostline-text-cmd n=%d verb=%s status=%s\n", n, verb.UTF8String, [result[@"status"] UTF8String]);   /* no address */
         write_claimed_result(n, result);   /* an answer nobody waits for does not stay in /frames */
     }
@@ -4518,7 +4542,7 @@ static void *text_channel(void *unused) {
         NSString *argument = [NSString stringWithUTF8String:arg] ?: @"";
         if ([verb isEqualToString:@"expired"]) { unlink(taken); continue; }   /* a command its caller gave up on before it was claimed */
 #if !FROSTLINE_HOSTED_TREE
-        if ([verb hasPrefix:@"net-"]) {   /* frostline net calls|fake|clear (net_calls.m): off the main thread, which may wait for the very call that is asked about */
+        if ([verb hasPrefix:@"net-"] || [verb hasPrefix:@"profile-"]) {   /* frostline net calls|fake|clear (net_calls.m) and profile (cpu_profile.m): off the main thread, which may wait for the very call that is asked about, or hang */
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ run_net_command(n, verb, argument, claimed); });
             continue;
         }
@@ -5179,6 +5203,7 @@ __attribute__((constructor)) static void frostline_text_input_install(void) {
 #if !FROSTLINE_HOSTED_TREE
     dispatch_async(dispatch_get_main_queue(), ^{ fl_backlight_app_started(); });   /* the main queue runs only after every initializer */
     lg_install();   /* density-budget: the display-link governor (FROSTLINE_LINK_GOVERNOR=1) */
+    fl_press_install();   /* did the last press start anything? (FROSTLINE_PRESS_LEDGER=0 = off) */
 #endif
     const char *config = getenv("LINUX_UI_OBSERVER_HW_KEYBOARD");
     hardware_keyboard_configured = config && config[0] == '1';

@@ -37,6 +37,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `examples/pods/` | with a Podfile and a pod of its own |
 | `examples/stamp/` | in the new format, whose schemes write a source file before the build and a record after it |
 | `examples/checklist/` | with tests of every kind |
+| `examples/basics/` | with one small UI test for each basic call of XCUITest, and `check.py`, which says on phones which of them work |
 | `examples/tiles/` | with shaders, a model, scenes and intents; `python3 make-files.py` writes its models and pictures first |
 | `examples/clippings/` | in UIKit with a share extension; the two meet in the folder of an app group |
 | `examples/faults/` | with nineteen small apps that have one mistake each, and `table.py`, which says on which phone it shows |

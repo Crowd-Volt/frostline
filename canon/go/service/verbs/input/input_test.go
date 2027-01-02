@@ -57,12 +57,17 @@ func (r *records) KeepAction(_ context.Context, record []byte) error {
 type still struct {
 	*fake.Device
 	clock *fake.Clock
-	moves int
+	// baseline, when set, is told that the screen was read as an input was made ready.
+	baseline func()
+	moves    int
 }
 
 func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ model.Budget) (model.Observation, error) {
 	if err := d.clock.WaitUntil(ctx, d.clock.Now()+1e6); err != nil {
 		return nil, err
+	}
+	if scope.After == 0 && d.baseline != nil {
+		d.baseline()
 	}
 	at := d.clock.Now()
 	evidence := model.Evidence(domaintest.Still())
@@ -82,7 +87,7 @@ type box struct { //nolint:govet // read order
 	clock   *fake.Clock
 	keys    heldKeys
 	records records
-	sent    [][]byte
+	sent    [][]byte // the plans made ready; injected: how many of them went to the injector of a labels box
 	awaits  []time.Duration
 	held    *inputverbs.HeldClock
 	// waiting: the frozen device still holds an input it has not played
@@ -103,8 +108,10 @@ type box struct { //nolint:govet // read order
 	labels  *labelScreens
 	gesture *os.File
 	// verbs are the last call's: with keep, the next call is the same core's, and it still knows what the earlier ones left.
-	verbs *inputverbs.Verbs
-	keep  bool
+	verbs    *inputverbs.Verbs
+	keep     bool
+	injected int
+	baseline func()
 	// beforeInject is the target's step before an input, resolve the point a ref resolves to, and screenReads how often the
 	// effect's screen was read.
 	beforeInject func(context.Context) error
@@ -123,6 +130,10 @@ type box struct { //nolint:govet // read order
 	origin wire.Origin
 	// nudgeErr is what the device answers the second input with (back's status-bar nudge).
 	nudgeErr error
+	// stepper is the device's clock, which --frames steps.
+	stepper ports.ClockControl
+	// pictures are what the calls sent to their --out.
+	pictures [][]byte
 }
 
 func newBox(t *testing.T) *box {
@@ -189,7 +200,12 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	var device ports.Device = still
 	if b.labels != nil {
-		device = &anyRequest{still}
+		still.baseline = func() { // with keep, the device is the first call's
+			if b.baseline != nil {
+				b.baseline()
+			}
+		}
+		device = &anyRequest{still, &b.injected}
 	}
 	b.judge.plans = func() int { return len(b.sent) }
 	screens := func(context.Context, model.DeviceID) (ports.Observer, error) {
@@ -242,6 +258,19 @@ func (b *box) run(id string, argv ...string) *answer {
 		verbs = fresh
 	}
 	b.verbs = verbs
+	if b.stepper != nil {
+		verbs.WithClocks(func(context.Context, model.DeviceID, ports.Waiter) (ports.ClockControl, error) { return b.stepper, nil },
+			func(_ string, src io.Reader, size int64) (*os.File, error) {
+				file, err := os.CreateTemp(t.TempDir(), "")
+				if err == nil {
+					_, err = io.CopyN(file, src, size)
+				}
+				if err == nil {
+					_, err = file.Seek(0, io.SeekStart)
+				}
+				return file, err
+			})
+	}
 	verbs.Pace(20 * time.Microsecond) // back's own waits fifty times shorter
 	if b.pace != 0 {
 		verbs.Pace(b.pace)
@@ -289,7 +318,15 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	call := &service.Request{Verb: wire.VerbName(argv[0]), Args: args, InputFile: b.gesture,
 		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: output, RequestID: model.RequestID(id), Stdin: stdin,
-		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker()}
+		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker(),
+		Artifact: func(a wire.Artifact, file *os.File) error {
+			body, err := io.ReadAll(file)
+			if a.Name != "out" || a.Size != int64(len(body)) {
+				t.Errorf("a file of %d bytes is sent as %+v", len(body), a)
+			}
+			b.pictures = append(b.pictures, body)
+			return err
+		}}
 	call.Origin = b.origin
 	reply, _ := served(t.Context(), call)
 	out := &answer{outcome: reply}
@@ -561,6 +598,10 @@ func TestATimelineAndAHeldDragReplyAsPythonDoes(t *testing.T) {
 	b := newBox(t)
 	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
 	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold-ms", "300", "--after", "1s"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
+	want, err := gesture.PlanDrag(gesture.DragPath(105, 165, 186, 110, 300, 500, 1000), 402, 874)
+	if err != nil || !bytes.Equal(b.sent[len(b.sent)-1], gesture.Encode(gesture.Rested(want))) {
+		t.Fatalf("a finger that is kept there before it lifts is not seen to rest: %v", err)
+	}
 }
 
 // tracker is the call's Track: nil unless the test asked for a call the server can follow up.

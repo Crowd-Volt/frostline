@@ -45,10 +45,17 @@ func anError(stack, id string) told {
 // object "wrap". It returns the front of a phone whose app calls itself device.
 func debuggedMetro(t *testing.T, device string, pages []told, calls []told, cause told) *Front {
 	t.Helper()
+	return debuggedMetroOf(t, device, pages, calls, cause, nil, http.NotFound)
+}
+
+// debuggedMetroOf is the same with an app that works out what Runtime.evaluate asks, and a Metro that names lines.
+func debuggedMetroOf(t *testing.T, device string, pages []told, calls []told, cause told, worksOut func(string) string, symbolicate http.HandlerFunc) *Front {
+	t.Helper()
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	mux.HandleFunc("/json/list", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(pages) })
+	mux.HandleFunc("/symbolicate", symbolicate)
 	mux.HandleFunc("/other", func(http.ResponseWriter, *http.Request) { t.Error("asked at a path that is no debugger") })
 	upgraded := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
 	carried := func(w http.ResponseWriter, _ *http.Request) { // the app's own end of its debugger, and Metro's messages
@@ -76,7 +83,15 @@ func debuggedMetro(t *testing.T, device string, pages []told, calls []told, caus
 			if _, err = io.ReadFull(conn, head); err != nil || head[1]&0x80 == 0 { // a client's frame is masked
 				return
 			}
-			rest := make([]byte, 4+int(head[1]&0x7f))
+			size := int(head[1] & 0x7f)
+			if size == 126 {
+				long := make([]byte, 2)
+				if _, err = io.ReadFull(conn, long); err != nil {
+					return
+				}
+				size = int(long[0])<<8 | int(long[1])
+			}
+			rest := make([]byte, 4+size)
 			if _, err = io.ReadFull(conn, rest); err != nil {
 				return
 			}
@@ -94,7 +109,9 @@ func debuggedMetro(t *testing.T, device string, pages []told, calls []told, caus
 				return
 			}
 			answer := told{"id": ask.ID, "result": told{}}
-			if ask.Method == "Runtime.enable" {
+			if expression, _ := ask.Params["expression"].(string); ask.Method == "Runtime.evaluate" && ask.Params["returnByValue"] == true && worksOut != nil {
+				answer["result"] = told{"result": told{"type": "string", "value": worksOut(expression)}}
+			} else if ask.Method == "Runtime.enable" {
 				_, _ = conn.Write([]byte{0x89, 0x00}) // a ping
 				for _, call := range calls {
 					raw, _ := json.Marshal(call)

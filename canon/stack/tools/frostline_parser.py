@@ -267,10 +267,11 @@ def build_parser(
     if wanted("test"):
         tp = sub.add_parser(
             "test",
-            help="run an XCTest bundle (test xctest) or a flow file (test flow)",
+            help="run an XCTest bundle (test xctest) or a flow file (test flow), or save what was just done as one (test save)",
             **ex(
                 "frostline test xctest path/to/test-products --list --json",
                 "frostline test flow flows/login.yaml",
+                "frostline test save login.yaml   (what you just did, as a flow)",
             ),
         )
         tests = tp.add_subparsers(
@@ -281,6 +282,11 @@ def build_parser(
         register(tests, test_specs.TEST, name="xctest")
         # `test flow` runs the flow engine: its handler, guard and policy keys are the engine's own, `flow`
         register(tests, test_specs.FLOW, name="flow").set_defaults(cmd="flow")
+        CU.catalog_parser(
+            tests,
+            "test save",
+            "write down what was just done on the device, as a flow",
+        )
 
     if wanted("artifacts"):
         import frostline_artifacts as ART
@@ -297,7 +303,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -392,6 +398,11 @@ def build_parser(
             group,
             "device face-id",
             "enroll a face, or answer an app that asks for Face ID",
+        )
+        CU.catalog_parser(
+            group,
+            "device profile",
+            "which of the app's functions use the CPU, and what held its main thread up",
         )
         CU.catalog_parser(
             group,

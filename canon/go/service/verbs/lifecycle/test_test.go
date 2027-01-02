@@ -238,6 +238,27 @@ func answerOf(t *testing.T, out *strings.Builder) map[string]any {
 	return obj
 }
 
+func TestTwoRunsOfTheSameSecondHaveNamesOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.handle.Now = func() time.Time { return time.Unix(0, 0) }
+	var names []string
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+		names = append(names, flagValue(in.Argv, "--name"))
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`)}, nil
+	}
+	for range 2 {
+		c, _, _ := s.request(t, `{"target":"/home/a/Products/Demo.xctestrun","evidence_dir":"/home/a/ev"}`, newArtifacts())
+		if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+			t.Fatalf("reply %+v, %v", reply, err)
+		}
+	}
+	if len(names) != 2 || names[0] == names[1] || !testNameRE.MatchString(names[0]) || !strings.HasPrefix(names[0], "test-19700101T000000-") {
+		t.Fatalf("names %q", names)
+	}
+}
+
 func TestAPassingRunAnswersItsCountsAndHandsTheEvidenceOver(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)

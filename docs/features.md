@@ -124,6 +124,10 @@ frostline key back                       # the back button, or the edge swipe
 frostline tap "General" --expect-visible "About"
 ```
 
+A second tap on the same button does not wait for what the first one started. If you know that a page comes, name something on it, as
+above. When the app still has something on its way, the second tap's answer says so in `last_tap_pending`: `page`, `request`, `timer` or
+`work`. When something has come over the button in the meantime, nothing is tapped, and the answer (`occluded`) says what it was.
+
 **Pinch, rotate and drag.**
 
 ```sh
@@ -241,6 +245,16 @@ ffmpeg -framerate 60 -pattern_type glob -i 'film/*.png' -pix_fmt yuv420p film.mp
 
 While the app is frozen, `frostline look --scale native` takes a sharp picture of the frame it is held at.
 
+**See what a tap sets off, in one picture.** `--frames` draws up to 24 frames on one sheet, in order, each with its time in
+milliseconds. The app is stepped frame by frame until the screen stands still, so no frame is missed on a busy machine. It takes
+5 to 20 seconds.
+
+```sh
+frostline tap "Open" --frames 8 --out open.png
+```
+
+In a script, `d.tap("Open", {frames: 8})` attaches the sheet to the answer.
+
 **Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4
 with the app's sound in it (needs `ffmpeg`); `--native` takes the frames at the phone's own resolution,
 and `--touches` draws a dot into the video wherever a finger was, so whoever watches it sees what was tapped.
@@ -266,6 +280,19 @@ frostline frame stats --seconds 5
 
 Limits: a sharp step takes about 0.2 s per frame, a step at 1x about 0.06 s. One command steps at most 600 frames.
 Everything is drawn on the CPU, so frame rates are not those of an iPhone. `frame stats` counts an app's frame rate only while it draws with Metal. `up --time-scale` is deprecated: [what replaces it](../canon/docs/TIME-SCALE.md).
+
+**Find out why it is slow.** Start the profile, do what is slow, and stop it. The answer names your own functions, with what each
+spent itself and with what it called, and says where the main thread stood whenever it answered nothing for 100 ms, and whether it
+worked there or waited. It works on any build as it runs. Shares are what to go by: the milliseconds are this machine's, not an
+iPhone's.
+
+```sh
+frostline device profile start
+frostline tap "Feed" && frostline swipe up
+frostline device profile stop --out feed.folded  # the file opens in speedscope.app
+```
+
+`frostline device profile 5` looks for five seconds. A build without its symbols shows `function at 0x...` in place of most names.
 
 ## Change device conditions
 
@@ -437,7 +464,26 @@ Frostline runs a subset of Maestro:
 | **The phone** | `setOrientation`, `setLocation`, `travel`, `setDarkMode`, `toggleDarkMode`, `assertDarkMode`, `assertLightMode`, `setPermissions`, `hideKeyboard`, `setClipboard`, `addMedia` |
 | **Not supported** | `http` and `faker` in a script, airplane mode, the AI commands |
 
+A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
+what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
+
 `--dry-run` checks a file without running it, and names anything that is not supported.
+
+**Save what you just did as a flow.** Use the app once, by hand, with commands or through an agent, and then write it down. There
+is nothing to start before.
+
+```sh
+frostline relaunch --clear-state
+frostline tap "Log in" && frostline type "ada@example.test" --into Email --submit
+frostline expect --visible "Welcome"
+frostline test save login.yaml
+frostline test flow login.yaml
+```
+
+Every call that worked since the app's last start is a step. A tap is written by the identifier of what it hit, else by its words,
+and by its place only when it hit nothing that has a name. `wait` and `expect` become checks. A flow without a check only walks
+through, and the answer says so. Text typed with `--secret` or into a password field is not in the file, and neither are links: the
+flow asks for them as variables, for `--env-file`. What a flow has no step for, like a pinch, stands in it as a comment.
 
 **Run your XCTest and XCUITest bundles.** Build them with Xcode or with our [build tools](../buildkit/docs/tests.md)
 (`build-for-testing`), then run them on Linux.
@@ -502,6 +548,7 @@ frostline compare --base-app old/MyApp.app --head-app new/MyApp.app --flow home.
 ```sh
 frostline rn up MyApp --forward 3000 --wait-for "Home"
 frostline rn reload --expect "Home"
+frostline rn tree "Sign in"        # the component that draws it, its line, its props and state
 frostline rn down
 ```
 

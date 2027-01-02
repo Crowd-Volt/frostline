@@ -69,7 +69,10 @@ def metadata(o):
     # The code of a static library is in this module, so its intents are described here too. A framework has a description of its own, which this one refers to.
     for option, name in (('--library', 'static-metadata-file-list'), ('--framework', 'metadata-file-list')):
         words += [word for file in listed(o, name) if Path(file).exists() for word in (option, file)]
-    done = subprocess.run([str(word) for word in [*words, *dict.fromkeys(listed(o, 'swift-const-vals-list'))]], capture_output=True, text=True)
+    values = [*dict.fromkeys(listed(o, 'swift-const-vals-list'))]
+    if not any(Path(one).exists() for one in values):
+        values = []                                             # with an empty SWIFT_EMIT_CONST_VALUE_PROTOCOLS the compiler is not asked, and the engine names its files all the same
+    done = subprocess.run([str(word) for word in [*words, *values]], capture_output=True, text=True)
     if done.returncode:
         raise Unsupported(done.stderr.strip().removeprefix('fl-ibtool: ') or 'fl-ibtool ended with status %d' % done.returncode)
     result = json.loads(done.stdout)

@@ -115,7 +115,7 @@ class Converter:
         self.folders = syncgroups.Folders(self.p)
         self.targets = [one for one, _, _, _ in self.p.targets()]
         self.products = {self.o[one]['productReference']: one for one in self.targets if self.o[one].get('productReference')}
-        self.left_out = set()
+        self.left_out, self.twice = set(), set()
         self.ios = None                                         # the newest iOS that anything may be made for, when the person named one
         self._others = None
 
@@ -155,7 +155,9 @@ class Converter:
         if one['isa'] not in GROUPS:
             raise ValueError('a group holds a %s (%s), which these tools do not know' % (one['isa'], name))
         kind = GROUPS[one['isa']]
-        children = [child for child in one.get('children') or [] if child in self.o and child not in self.products and self.o[child]['isa'] != 'PBXReferenceProxy']
+        children = [child for child in dict.fromkeys(one.get('children') or []) if child in self.o and child not in self.products and self.o[child]['isa'] != 'PBXReferenceProxy']
+        self.twice.update(child for child in children if self.p.parent[child] != name)      # the engine takes each name once
+        children = [child for child in children if self.p.parent[child] == name]
         made.update(type=kind, name=one.get('name') or one.get('path') or '', children=[self.reference(child, self.o[child].get('name') if kind == 'variantGroup' else None) for child in children])
         return {**made, 'fileType': filetypes.of(one)} if kind == 'versionGroup' else made
 
@@ -174,6 +176,9 @@ class Converter:
     def tree(self):
         """The main group. Files that a phase uses and no group has are added to it: Xcode takes them from the project's folder."""
         made, known = self.reference(self.p.root['mainGroup']), set()
+        if self.twice:
+            names = sorted({str(self.o[one].get('name') or self.o[one].get('path') or one) for one in self.twice})
+            warn('%s has files that stand in several groups, and each is taken from the first one: %s' % (os.path.basename(self.p.path), ', '.join(names[:5] + ['...'] * (len(names) > 5))))
         waiting = [made]
         while waiting:
             one = waiting.pop()

@@ -796,9 +796,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"))
 		return
 	}
-	checked, flowCall := verb, verb.Name == "test" && callAction(w.Args) == "flow" // the flow and xctest actions of `test` bind their files differently
-	if flowCall {
-		checked.Name = "test flow"
+	checked, flowCall := verb, false
+	if verb.Name == "test" { // its actions bind their files differently: a flow's folder, a test's products, and none for save
+		switch action := callAction(w.Args); action {
+		case "flow", "save":
+			checked.Name, flowCall = "test "+action, action == "flow"
+		}
 	}
 	if err := checkLegacyInput(&checked, w.FDs, files); err != nil {
 		step(CeRefused)

@@ -41,6 +41,7 @@
   "device appearance",
   "device open-url",
   "device clipboard",
+  "device profile",
   "device push",
   "device keyboard",
   "device accessibility",
@@ -127,6 +128,7 @@
   "run list",
   "run show",
   "setup",
+  "test save",
   "test",
   "test xctest --headless",
   "token",
@@ -385,6 +387,7 @@
   "device-pause": "device pause",
   "device-posture": "device posture",
   "device-privacy": "device privacy",
+  "device-profile": "device profile",
   "device-push": "device push",
   "device-resume": "device resume",
   "device-rotate": "device rotate",
@@ -429,6 +432,7 @@
   "swipe": "swipe",
   "tap": "tap",
   "test-flow": "test flow",
+  "test-save": "test save",
   "test-xctest": "test xctest",
   "type": "type",
   "up": "up",
@@ -782,6 +786,22 @@
    "pos": [
     "W",
     "W",
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-profile": {
+   "cli": [
+    "device",
+    "profile"
+   ],
+   "flags": {
+    "--out": "PO",
+    "--rate": "N:250",
+    "--seconds": "N"
+   },
+   "min_pos": 0,
+   "pos": [
     "W"
    ],
    "scope": "drive"
@@ -1450,6 +1470,7 @@
     "--expect-navigated": "F",
     "--expect-timeout": "W",
     "--expect-visible": "T+",
+    "--frames": "N",
     "--hold-ms": "N",
     "--index": "N",
     "--scroll": "N:50",
@@ -1485,6 +1506,20 @@
    ],
    "scope": "drive",
    "writes": true
+  },
+  "test-save": {
+   "cli": [
+    "test",
+    "save"
+   ],
+   "flags": {
+    "--all": "F"
+   },
+   "min_pos": 0,
+   "pos": [
+    "PO"
+   ],
+   "scope": "drive"
   },
   "test-xctest": {
    "cli": [

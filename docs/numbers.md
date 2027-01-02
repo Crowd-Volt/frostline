@@ -41,7 +41,10 @@ memory are the whole VM's, without the page cache.
   6 of them took 10 to 55 s.
 - **A start right after 24 devices stopped tapping** took 45.3, 1.4 and 85.6 s on 0.6.1, and 13.8, 1.6 and 13.0 s with the change that
   came after it: a device that has done nothing for 10 s no longer counts as busy (2027-01-02, the same machine, three starts each).
-- Every tap here goes to the same button, over and over. That is the slow case of this release: taps on two buttons in turn are quicker.
+- Every tap here goes to the same button, over and over. That is the slow case of 0.6.1: before each tap it watches the button for about
+  half a second, because the tap before may be about to open a page. The change that came after it asks the app instead. Measured
+  2027-01-02 on the same machine, two rounds, no tap failed: on one device a tap takes 0.21 s instead of 0.60 s, on 8 devices 0.32 s
+  instead of 0.66 s (24.2 verified taps a second instead of 12.2), on 20 devices 0.84 s instead of 1.07 s (21.3 instead of 18.0).
 - Not comparable line by line with 0.1.0 below: that was another sample app, and its memory column counts the page cache.
 
 ## Density on Frostline 0.1.0

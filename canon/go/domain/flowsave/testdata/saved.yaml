@@ -1,0 +1,38 @@
+# Saved by `frostline test save`: what was done on the device, step by step.
+appId: "dev.example.ask"
+---
+- launchApp
+- tapOn:
+    id: "load"
+- tapOn:
+    id: "name"
+- eraseText: 100
+- inputText: "Grace $5.00 (two)"
+- tapOn:
+    text: "Remove"
+    index: 1
+- assertVisible: "second"
+- extendedWaitUntil:
+    visible: "Your order is here"
+    timeout: 10000
+- tapOn:
+    id: "ask"
+- extendedWaitUntil:
+    visible: "Delete the cart\\?"
+    timeout: 10000
+- tapOn: "Cancel"
+- hideKeyboard
+- tapOn:
+    point: "235,410"
+- swipe:
+    direction: UP
+- longPressOn:
+    id: "ask"
+- tapOn: "Cancel"
+- pressKey: Enter
+- setOrientation: LANDSCAPE_LEFT
+- setOrientation: PORTRAIT
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- setDarkMode: enabled

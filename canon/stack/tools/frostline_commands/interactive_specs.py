@@ -166,6 +166,19 @@ class TapArgs:
         action="store_true",
         help="wait in the call for the screen to settle and answer with the effect; without it the call answers at the first effect and the next look or action on the device waits for the settle",
     )
+    frames: int | None = flag(
+        None,
+        "--frames",
+        metavar="N",
+        help="film what the tap sets off: one picture with N of the frames (2 to 24), in order, each with its time. The app is stepped frame by frame until the screen stands still (2 s at most), so none is missed on a busy machine; it takes 5 to 20 s. Needs --out",
+        convert=int,
+    )
+    out: str | None = flag(
+        None,
+        "--out",
+        metavar="FILE",
+        help="with --frames: save the picture here (PNG)",
+    )
 
 
 TAP = Command[TapArgs, Host, Result](
@@ -178,6 +191,7 @@ TAP = Command[TapArgs, Host, Result](
         'frostline tap "Sign" --contains --wait 5',
         "frostline tap 200 400",
         "frostline tap 200 400 --hold-ms 600   (long press)",
+        'frostline tap "Open" --frames 8 --out open.png   (one picture with 8 frames of what happens next)',
         'frostline tap --text "Continue"   (a ui-tree label first, else OCR of the frame)',
         "frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
     ),
