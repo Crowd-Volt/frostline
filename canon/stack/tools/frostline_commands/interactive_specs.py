@@ -337,7 +337,7 @@ class SceneArgs:
     form: int = flag(
         1,
         "--form",
-        help="2: also what form 2 of the feed says more (docs/scene/FLS1.md 5.2), each message before the images it names",
+        help="2: also the messages that only form 2 of the stream has, each before the images it names",
         choices=(1, 2),
         convert=int,
     )

@@ -266,6 +266,11 @@ func TestHelpAllListsEveryPublicCommand(t *testing.T) {
 			}
 		}
 	}
+	for name := range operations(t) { // a command whose page the front writes has no grammar in the catalog
+		if frontdocs.Front(name) != nil {
+			names = append(names, name)
+		}
+	}
 	if len(names) < 30 {
 		t.Fatalf("only %d public commands: %v", len(names), names)
 	}
@@ -274,6 +279,20 @@ func TestHelpAllListsEveryPublicCommand(t *testing.T) {
 			t.Errorf("help --all does not list %s: give it a line in help_index.json summaries", name)
 		}
 	}
+}
+
+// operations are the paths of verbs.json, the one list of every command.
+func operations(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile("../../../stack/tools/verbs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all struct{ Operations map[string]json.RawMessage }
+	if err = json.Unmarshal(data, &all); err != nil || len(all.Operations) < 30 {
+		t.Fatalf("verbs.json: %d operations, %v", len(all.Operations), err)
+	}
+	return all.Operations
 }
 
 func isSubparsers(action string) bool { return action == "subparsers" || action == "parsers" }
