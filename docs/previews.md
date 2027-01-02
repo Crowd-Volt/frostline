@@ -132,7 +132,7 @@ Release build for the arm64 simulator, the **shell**. Every pull request that ch
          - run: (cd base && npm ci) && (cd head && npm ci)
          - run: gh release download frostline-shell -p shell.tgz -D "$RUNNER_TEMP" && tar -xzf "$RUNNER_TEMP/shell.tgz" -C "$RUNNER_TEMP"
            env: { GH_TOKEN: "${{ github.token }}" }
-         - uses: crowd-volt/frostline/preview@v0.6.0      # pin the commit SHA of the release you reviewed
+         - uses: crowd-volt/frostline/preview@v0.6.1      # pin the commit SHA of the release you reviewed
            with:
              rn-shell: ${{ runner.temp }}/MyApp.app
              base-project: base
@@ -152,7 +152,7 @@ uploads both `.app` folders as artifacts. The preview job downloads them (`actio
 passes them as `base-app` and `head-app`:
 
 ```yaml
-      - uses: crowd-volt/frostline/preview@v0.6.0
+      - uses: crowd-volt/frostline/preview@v0.6.1
         with:
           base-app: apps/base/MyApp.app
           head-app: apps/head/MyApp.app
@@ -166,7 +166,7 @@ A change that is right on an iPhone can break the iPad's layout. Name the device
 of them:
 
 ```yaml
-      - uses: crowd-volt/frostline/preview@v0.6.0
+      - uses: crowd-volt/frostline/preview@v0.6.1
         with:
           device-types: iphone-17, ipad-a16
           # ... the app and the flows, as above
@@ -189,7 +189,7 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 
 ```yaml
       - run: (cd head/mock-server && npm start > "$RUNNER_TEMP/mock.log" 2>&1 &)      # listens on 127.0.0.1:3000
-      - uses: crowd-volt/frostline/preview@v0.6.0
+      - uses: crowd-volt/frostline/preview@v0.6.1
         with:
           forward: 3000                        # the app's own http://localhost:3000 reaches the runner's port 3000
           before-flow: node head/seed.mjs      # the same data before each run of a flow
@@ -208,7 +208,7 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 Each push to a pull request records the same base again. When the app shows the same data every time, that is not needed:
 
 ```yaml
-      - uses: crowd-volt/frostline/preview@v0.6.0
+      - uses: crowd-volt/frostline/preview@v0.6.1
         with:
           keep-base: true
           # ... the app and the flows, as above

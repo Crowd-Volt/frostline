@@ -224,7 +224,6 @@ class Others(unittest.TestCase):
         self.assertIn('the app process was spawned (app-spawn, 30 s ago)', msg)
         self.assertIn('shared cache: building', msg)
         self.assertEqual((x['next'], x['or']), ('frostline wait --for first-ui --timeout 300', ['frostline down', 'frostline autopsy']))
-        self.assertEqual(x['next_options'], ['frostline down', 'frostline autopsy'])   # 0.2.0's field, for the scripts that read it
         msg, x = said(ERR.home_not_ready(240, {'first-ui': now - 5}, {'state': 'ready'}))
         self.assertEqual(x['next'], 'frostline wait --still --timeout 60')
         msg, x = ERR.home_not_ready(60, {}, None)

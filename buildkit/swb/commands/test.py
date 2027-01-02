@@ -366,7 +366,8 @@ def tell(outcomes, seconds, asked):
     if wrong or lacking:
         print()
     for one in results:
-        print('%-8s %s%s%s' % ({'missing': 'no result', 'expected_failure': 'passed'}.get(one.state, one.state), one.name, ' (%.3f s)' % one.seconds if one.seconds is not None else '',
+        again = ', it ran %d times and never passed' % len(one.tries) if failed(one) and len(one.tries) > 1 else ''
+        print('%-8s %s%s%s%s' % ({'missing': 'no result', 'expected_failure': 'passed'}.get(one.state, one.state), one.name, ' (%.3f s)' % one.seconds if one.seconds is not None else '', again,
                                ' (a failure that it expects)' if one.state == 'expected_failure' else ': ' + told(one.failures[0]) if one.state == 'skipped' and one.failures else ''))
     count = {state: sum(one.state == state for one in results) for state in ('failed', 'crashed', 'flaky', 'skipped', 'missing')}
     right = sum(one.right and one.state not in ('skipped', 'flaky') for one in results)

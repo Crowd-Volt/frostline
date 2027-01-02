@@ -30,6 +30,7 @@ class CapabilityTests(unittest.TestCase):
             root = Path(tmp)
             self.assertTrue(setup.ui_test_capability()["supported"])
             self.assertFalse(setup.ui_test_capability()["ready"])
+            self.assertNotIn("experimental", setup.ui_test_capability())
             resources = root / "xct/resources/Developer"
             for rel in (
                 "Library/Xcode/Agents/XCTRunner.app/XCTRunner",

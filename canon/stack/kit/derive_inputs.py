@@ -30,7 +30,7 @@ kit build's inputs file (`derived`, format frostline-kit-inputs-1):
 where <tree> is additions, additions-car, additions-glass, additions-xct, or resource-inputs/{coreglyphs,extra-fonts,font,
 icu,textinputui}. additions-xct has no tree/: its XCTest files come from each user's own Xcode, so frostline setup derives
 that tree on the user's machine. Frostline's own files come from the repository (canon/stack/derive-spec/ours, the
-capabilities record), from two pinned Ubuntu packages (the Vulkan loader and Mesa lavapipe), which `fetch` downloads into
+capabilities record), from one pinned Ubuntu package (the Vulkan loader), which `fetch` downloads into
 the cache, and from a build of our dylibs; `derive` itself downloads nothing.
 
 Our dylibs are pinned in the spec by sha256 only: the tree carries no built binary (they link against the Apple SDK), so
@@ -43,7 +43,7 @@ pin and every sealed receipt and layout that changed). A release never takes tha
 
 It refuses, naming what it wants and what it got: a runtime of another build, a runtime whose fingerprint differs, a
 runtime that lacks a file a layout needs, an SDK of another version, an output folder inside the repository or not empty,
-a spec file that differs from its pin, and a cache without the pinned packages.
+a spec file that differs from its pin, and a cache without the pinned package.
 """
 
 from __future__ import annotations
@@ -910,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser(
         "fetch",
-        help="download the two pinned Ubuntu packages (Vulkan loader, Mesa lavapipe) into the cache",
+        help="download the pinned Ubuntu package (the Vulkan loader) into the cache",
     )
     f.add_argument("--cache", type=Path, required=True)
     d = sub.add_parser("derive", help="derive the inputs from your runtime (and SDK)")

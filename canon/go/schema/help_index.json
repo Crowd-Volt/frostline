@@ -6,7 +6,7 @@
     {"title": "Look and touch", "verbs": ["look", "tap", "type", "key", "swipe", "gesture", "view"]},
     {"title": "Wait and check", "verbs": ["wait", "expect", "record"]},
     {"title": "When things go wrong", "verbs": ["doctor", "logs", "autopsy", "report", "status", "gc"]},
-    {"title": "Tests and agents", "verbs": ["test", "run", "mcp"]},
+    {"title": "Tests and agents", "verbs": ["test", "run", "review", "mcp"]},
     {"title": "Laptops and teams", "verbs": ["connect", "serve", "token", "team"]}
   ],
   "laptop_group": {"title": "On this machine", "verbs": ["connect", "login", "context", "update", "net forward", "rn", "mcp", "compare", "version"]},
@@ -94,6 +94,7 @@
     "record analyze": "what moved in a recording",
     "relaunch": "restart the app",
     "report": "a bug bundle to send us",
+    "review": "show what a change did",
     "rn": "React Native Metro for a device",
     "run": "run a script, or show runs",
     "run list": "list your recent runs",

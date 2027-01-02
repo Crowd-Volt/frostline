@@ -10,6 +10,38 @@ How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 part and that program's start come before it. On a slow disk just after a reboot that is several seconds. Compare only the first
 clock with another tool. A row says its clock where it is known; for the others nobody wrote it down.
 
+## Density on Frostline 0.6.1
+
+Measured 2027-01-02 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, $0.281 an hour at list
+price), Frostline 0.6.1 (build 4.42.0), our small sample app. Each busy device runs 20 verified taps (`frostline tap` with
+`--expect-visible` on a counter), every device at once, two rounds per count. Tap times are over both rounds. Host CPU and
+memory are the whole VM's, without the page cache.
+
+| Busy devices | Taps failed | Tap p50 | Tap p90 | Verified taps a second (VM) | Host CPU | Memory |
+|---|---|---|---|---|---|---|
+| 1 | 0 of 40 | 0.59 s | 0.61 s | 1.7 | 14% | 1.7 GB |
+| 4 | 0 of 160 | 0.60 s | 0.62 s | 6.9 | 53% | 2.7 GB |
+| 8 | 0 of 320 | 0.65 s | 0.69 s | 12.4 | 84% | 3.8 GB |
+| 12 | 0 of 480 | 0.74 s | 0.82 s | 16.1 | 95% | 4.9 GB |
+| 16 | 0 of 640 | 0.87 s | 1.01 s | 18.0 | 98% | 5.6 GB |
+| 20 | 0 of 800 | 1.04 s | 1.23 s | 18.8 | 99% | 6.8 GB |
+| 24 | 0 of 960 | 1.24 s | 1.55 s | 18.5 | 99% | 8.0 GB |
+| 28 | 0 of 1,120 | 1.40 s | 1.86 s | 18.8 | 99% | 9.1 GB |
+| 32 | 0 of 1,280 | 1.64 s | 2.17 s | 18.7 | 99% | 10.1 GB |
+| 40 | 0 of 1,600 | 2.04 s | 2.93 s | 18.3 | 99% | 12.3 GB |
+| 47 | 0 of 1,880 | 2.39 s | 3.67 s | 18.0 | 99% | 14.2 GB |
+
+- **No tap failed up to 47 busy devices**, the most this machine admits (the count follows its memory). The CPU is full from about 12: past
+  that, more devices share the same throughput (about 19 verified taps a second) and each tap waits longer.
+- **Cost per busy device-hour:** $0.0060 at 47, $0.0234 at 12 (list price / devices). Per 1,000 verified taps at the VM's
+  peak rate: about $0.004.
+- **Idle devices:** 20 of them used 0.20 cores in all.
+- **New device to the app's UI** (`up`, the host already warm, on the command's clock): 2.1 s median of 5 (2.1 to 2.2 s),
+  with the started device that a one-person machine keeps ready. While the table filled the machine: 3.2 s median of 46, and
+  6 of them took 10 to 55 s.
+- Every tap here goes to the same button, over and over. That is the slow case of this release: taps on two buttons in turn are quicker.
+- Not comparable line by line with 0.1.0 below: that was another sample app, and its memory column counts the page cache.
+
 ## Density on Frostline 0.1.0
 
 Measured 2026-12-18 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB, $0.281 an hour at list
@@ -42,8 +74,15 @@ runs (the core and every device, page cache included).
 
 ## Agent calls
 
-Measured 2026-12-18 on an Azure `Standard_D8ps_v6` (8 vCPU Cobalt 100 / Neoverse N2, 32 GiB), kit 4.38.46, one small
-sample app, one device, an idle host. N is the number of calls.
+Measured 2027-01-02 on the machine and release of the density table above, one device, an idle host, one call a second, N=20 each:
+
+| What | p50 | p95 |
+|---|---|---|
+| Empty agent call (MCP `execute`, a script the session already ran) | 6.0 ms | 6.0 ms |
+| Agent call with a new script (new text, type-checked) | 8.3 ms | 9.0 ms |
+| Verified tap (`execute` of a tap that answers once its expected label is on screen) | 199 ms | 222 ms |
+
+Older: measured 2026-12-18 on the same kind of machine, kit 4.38.46, another small sample app. N is the number of calls.
 
 | What | Result |
 |---|---|

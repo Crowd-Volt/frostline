@@ -15,14 +15,6 @@ const ReferenceFile = "docs/reference/cli.md"
 // referenceColumns is the width the pages are rendered at: the widest a help page gets in a terminal.
 const referenceColumns = 120
 
-// NotInReference are commands help_index.json lists that the reference leaves out, with the reason.
-var NotInReference = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"live":           "serves a browser page that is not in a release yet",
-	"scene":          "streams the scene for a drawn viewer that is not in a release yet",
-	"device hold":    "a person takes a device over from a viewer that is not in a release yet",
-	"device release": "ends a hold (device hold)",
-}
-
 // referenceNotes are lines the reference adds under a command's page: what its help does not say about using it today.
 var referenceNotes = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"device posture": "Needs a phone that folds: `--device-type iphone-duo`, on the iOS made for it ([how](../compatibility.md#iphone-duo)).",
@@ -36,7 +28,7 @@ func Reference(catalog *schema.Catalog, extensions []argparse.Row) string {
 	index := schema.HelpIndex()
 	var top []string
 	for name := range index.Summaries {
-		if !strings.Contains(name, " ") && NotInReference[name] == "" {
+		if !strings.Contains(name, " ") {
 			top = append(top, name)
 		}
 	}
@@ -76,7 +68,7 @@ func Reference(catalog *schema.Catalog, extensions []argparse.Row) string {
 		for _, name := range g.Verbs {
 			lines = append(lines, commandSection("###", name, page(catalog, name))...)
 			for _, sub := range subcommands(index, name) {
-				if text := catalogPage(catalog, sub); text != "" && NotInReference[sub] == "" {
+				if text := catalogPage(catalog, sub); text != "" {
 					lines = append(lines, commandSection("####", sub, text)...)
 				}
 			}

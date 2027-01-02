@@ -10,9 +10,9 @@ with examples.
 - [Look and touch](#look-and-touch): look, tap, type, key, swipe, gesture, view
 - [Wait and check](#wait-and-check): wait, expect, record
 - [When things go wrong](#when-things-go-wrong): doctor, logs, autopsy, report, status, gc
-- [Tests and agents](#tests-and-agents): test, run, mcp
+- [Tests and agents](#tests-and-agents): test, run, review, mcp
 - [Laptops and teams](#laptops-and-teams): connect, serve, token, team
-- [More commands](#more-commands): agent-device, appium, artifacts, compare, context, fork, frame, help, login, net, rn, simctl, update, version
+- [More commands](#more-commands): agent-device, appium, artifacts, compare, context, fork, frame, help, live, login, net, rn, scene, simctl, update, version
 - [Kit extensions](#kit-extensions)
 
 ## Start
@@ -505,6 +505,26 @@ Examples
   frostline device foreground
 ```
 
+#### `frostline device hold`
+
+```text
+Hold the device for a person
+
+Usage
+  frostline device hold [flags]
+
+Examples
+  # an agent's calls on b fail with person-driving until device release or 60 s
+  frostline --device b device hold --seconds 60 --owner L1
+
+Flags
+  --seconds S  how long the hold lasts unless renewed, at most 600 (default 60)
+  --owner ID   whose hold: a release that names another owner leaves this one alone (the live
+               canvas's lease)
+  --if-free    hold only when nobody else holds the device (free, lapsed, or already this
+               owner's): never take it from another person
+```
+
 #### `frostline device home`
 
 ```text
@@ -714,6 +734,27 @@ Flags
                        box may see: use a file or - for anything private)
   --wait S             for an aps.content-available push, wait up to S s (0.1-30; default 10) for
                        the app's completion handler
+```
+
+#### `frostline device release`
+
+```text
+End a hold, answer the ask
+
+Usage
+  frostline device release [flags]
+
+Examples
+  # the agent's d.device.ask answers with the note
+  echo 'signed in with the code' | frostline --device b device release --note-stdin
+
+Flags
+  --note-stdin            read the note from stdin: one line of what you did (at most 500
+                          characters), the answer to the agent's open d.device.ask; never on the
+                          command line or in a log
+  --owner ID              end the hold only if it is this owner's: a later person's hold stays
+  --via {host,grant,cli}  where the person gave it back: host (the box's canvas), grant (a
+                          take-over link) or cli (default)
 ```
 
 #### `frostline device resume`
@@ -1859,6 +1900,63 @@ See also
   frostline run --help-all (every flag in full)
 ```
 
+### `frostline review`
+
+```text
+What did this change do to the app?
+
+Plays the same steps on the old and the new build, on phones of its own, and sorts what differs:
+what you asked for, what is a surprise, what only moved, what got slower. It reads the elements
+and the pictures of every screen, how the screens move frame by frame, crashes, errors, taps that
+do nothing and pictures that flash by. A difference has to show twice, so what comes and goes by
+itself is left out. It takes one to several minutes and goes on when your call ends: the same call
+finds it again.
+
+Usage
+  frostline review BEFORE AFTER --flow FILE [--meant NAME] [flags]
+  frostline review --check FOLDER [BEFORE AFTER]
+
+Examples
+  frostline review MyAppOld MyApp --flow buy.yaml --meant "Pay button"
+  frostline review old/MyApp.app new/MyApp.app --flow buy.yaml --dark --json
+
+Arguments
+  BEFORE AFTER          the old and the new build: names from `frostline app list`, or paths of a
+                        .app
+
+Flags
+  --flow FILE           the steps: a Maestro flow (.yaml), or a script with d in it (.ts, .js)
+  -e, --env NAME=VALUE  a ${NAME} of the flow (repeatable). Not for a secret: the answer keeps the
+                        steps
+  --meant NAME          what you meant to change, as it is on the screen: a label or an id
+                        (repeatable). Its change is not a surprise
+  --dark                look once more in dark mode
+  --large-text          look once more with large text
+  --slow-network        look once more on a slow connection (3G), where what waits for the server
+                        shows
+  --no-motion           leave out the plays frame by frame, and the second ones when nothing
+                        differs: quicker, and nothing about how the screens move
+  --times N             play each side N times to time the taps (default: only when one seems
+                        slower)
+  --name TEXT           what to call it (default: the flow's name)
+  --out DIR             put the answer into this new or empty folder
+  --check FOLDER        is this answer true? Makes it again from its recordings, without a phone,
+                        and compares the builds' files when you name them
+  --wait SECONDS        stop waiting after this long (exit 5); the review goes on
+
+The answer
+  A short text, or with --json one line for an agent. The folder it names holds review.json with
+  everything, the pictures of both sides, and every recording it was read from with its sum.
+  before.files and after.files say which builds: cd My.app && find . -type f ! -name '._*' ! -name
+  .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+
+Exit codes
+  0                     an answer, whatever it says
+  1                     no answer, or one that does not hold (--check)
+  2                     usage: nothing was played
+  5                     --wait passed; the review goes on
+```
+
 ### `frostline mcp`
 
 ```text
@@ -2358,6 +2456,18 @@ Arguments
   TOPIC  a command (frostline help up), or time: durations on a --time-scale device
 ```
 
+### `frostline live`
+
+```text
+Stream the screen and send touches, for a viewer
+
+Usage
+  frostline live
+
+Examples
+  frostline live < touches.jsonl > frames.bin
+```
+
 ### `frostline login`
 
 ```text
@@ -2552,6 +2662,22 @@ Flags
 See also
   frostline net status
   frostline help team
+```
+
+### `frostline scene`
+
+```text
+Stream the scene, for a drawn viewer
+
+Usage
+  frostline scene [flags]
+
+Examples
+  frostline --device NAME scene > scene.records
+
+Flags
+  --form {1,2}  2: also the messages that only form 2 of the stream has, each before the images it
+                names
 ```
 
 ### `frostline simctl`
