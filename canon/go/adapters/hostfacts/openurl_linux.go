@@ -35,7 +35,7 @@ func OpenURLDevice(state string, uid uint32, owners StateBook) ports.URLOpener {
 		if err != nil {
 			return nil, ClassifyRead(err)
 		}
-		return &urlDevice{observer: observer{session: session}, logs: &LogReads{Book: owners, State: state, UID: uid}}, nil
+		return &urlDevice{observer: observer{session: session, book: owners}, logs: &LogReads{Book: owners, State: state, UID: uid}}, nil
 	}
 }
 

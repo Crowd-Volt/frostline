@@ -28,6 +28,7 @@ import (
 type observer struct {
 	session *ObservationSession
 	app     *AppLife
+	book    StateBook // the record of the session as it is now; nil: as it was when the call began
 }
 
 // OpenObserver returns the opener of the observation verbs that wait: the device's session read from the host's records, pinned, and
@@ -38,7 +39,7 @@ func OpenObserver(state string, uid uint32, owners LiveBook) ports.ObserverOpene
 		if err != nil {
 			return nil, ClassifyRead(err)
 		}
-		return observer{session: session, app: session.life(owners)}, nil
+		return observer{session: session, app: session.life(owners), book: owners}, nil
 	}
 }
 
@@ -320,8 +321,14 @@ func (o observer) KeepEvidence(name string, body []byte) (string, error) {
 func (o observer) App() ports.AppLife { return o.app }
 
 func (o observer) AppExited(ctx context.Context) (exited bool, record []byte) {
-	exit, exited := ReadAppExit(ctx, &o.session.session)
-	return exited, []byte(exit.Record)
+	exit, app := readAppExit(ctx, &o.session.session)
+	if app == appUnknown && o.book != nil { // its process is gone: it may have ended since this call read the record, and how is in there now
+		now, err := ReadControlSession(ctx, o.session.state, o.session.uid, o.session.device, o.book)
+		if err == nil && sameLaunch(&now, &o.session.session) {
+			exit, app = readAppExit(ctx, &now)
+		}
+	}
+	return app == appGone, []byte(exit.Record)
 }
 
 func (o observer) Check(ctx context.Context) error {
