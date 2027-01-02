@@ -411,6 +411,8 @@ func (r *run) human(reply *object) service.Reply {
 		text = clipboardHuman(reply)
 	case r.verb == "device profile":
 		text = profileHuman(reply)
+	case r.verb == "device memory":
+		text = memoryHuman(reply)
 	case r.verb == "device conditions":
 		text = conditionsHuman(reply)
 	case r.verb == "test save":
