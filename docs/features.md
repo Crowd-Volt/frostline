@@ -237,7 +237,8 @@ ffmpeg -framerate 60 -pattern_type glob -i 'film/*.png' -pix_fmt yuv420p film.mp
 
 While the app is frozen, `frostline look --scale native` takes a sharp picture of the frame it is held at.
 
-**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4 (needs `ffmpeg`).
+**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4
+with the app's sound in it (needs `ffmpeg`); `--native` takes the frames at the phone's own resolution.
 
 ```sh
 frostline record take --seconds 5 --video

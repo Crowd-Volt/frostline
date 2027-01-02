@@ -178,7 +178,8 @@ class Stream(unittest.TestCase):
             now += round(seconds * 1e9)
 
         clock = SimpleNamespace(CLOCK_MONOTONIC=time.CLOCK_MONOTONIC,
-                                clock_gettime_ns=lambda _: now, monotonic=lambda: now / 1e9, sleep=sleep)
+                                clock_gettime_ns=lambda _: now, monotonic=lambda: now / 1e9,
+                                monotonic_ns=lambda: now, sleep=sleep)
         self.host.mkdir()
         (self.host / REC.NATIVE_RAW).write_bytes(bytes(20))
         stream = REC.FrameStream(self.host, self.out, 'fast', pace=lambda ns: ns)
