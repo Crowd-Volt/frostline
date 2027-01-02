@@ -66,7 +66,7 @@ Then `grep ^shmem .../app-frostline.slice/memory.stat` shows the store's size.
 ## Changing the numbers
 
 `MemoryMax` must cover the store (about 18 GB for iOS 26.5, about 23 GB with the views and the shared cache on the same tmpfs, see
-"A container") plus the devices you run at once, measured per device with `frostline stats` or the unit's `memory.peak`. If the host
+"A container") plus the devices you run at once, measured per device with `frostline usage` or the unit's `memory.peak`. If the host
 admin raises the container's memory limit, raise `MemoryMax` and `MemoryHigh` by the same amount and run
 `systemctl --user daemon-reload`. A running slice takes the new bound at once, with no restart. Keep `MemoryHigh` about 2 GB under
 `MemoryMax`, so the slice is throttled before anything is killed. Keep `CPUQuota` at least 200% under the box's CPU count.

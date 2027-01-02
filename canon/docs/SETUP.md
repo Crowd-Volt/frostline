@@ -40,14 +40,14 @@ Measurements below are from ARM64 Linux test VMs (iOS 26.5 build 23F77, arm64).
 | 8. seal | `base_layer.py make`: read-only tree (dirs 0555, files 0444/0555), `inventory.jsonl.xz`, `receipt.json` with a stat digest. The receipt's sha256 is the pin the recipe records. | `complete: true`; 196 s |
 | 9. publish | Atomic `rename` of the staging dir into `runtimes/<key>/` (iOS 27.2: `runtimes/<key>.simruntime/Contents/Resources/`, see below) + `runtimes/<key>.setup.json` (provenance, no key) + logs; `work/` removed. | receipt `8c6c2498…` |
 
-Total (MEASURED): 11.6–13.6 min across runs (including an interrupted download resumed mid-stream). Peak cache disk was
-27.4–38.5 GB allocated, and max RSS was 3.66 GB (manifest + inventory in memory during verify/seal).
+Total (MEASURED): 11.6 to 13.6 min across runs (including an interrupted download resumed mid-stream). Peak cache disk was
+27.4 to 38.5 GB allocated, and max RSS was 3.66 GB (manifest + inventory in memory during verify/seal).
 
 ## Requirements
 
 - Linux arm64 or x86_64, Python ≥ 3.12 (stdlib only), GNU `find`, outbound HTTPS to `gdmf.apple.com`,
   `updates.cdn-apple.com`, `github.com` and `www.7-zip.org` (the last two only when the tools are not vendored).
-- Disk: about 40 GB free during setup (peaks MEASURED: 27.4–38.5 GB), then 17 GB for the runtime. Each stage checks
+- Disk: about 40 GB free during setup (peaks MEASURED: 27.4 to 38.5 GB), then 17 GB for the runtime. Each stage checks
   free space first and refuses to leave less than `--min-free-gb` (default 10).
 - Memory: about 4 GB (3.66 GB MEASURED).
 
@@ -168,8 +168,8 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   (`pins.base_layer.inventory_sha256`, `52e92045…`). It is the digest `kit_verify` already checks on every `up`, so the
   sealed import is the runtime every kit is tested with.
 - what it cannot say: which file differs, when one does (the kit has no hash of Apple's files to compare with), and anything about
-  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 298 single file-identity hashes
-  of 53 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
+  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 302 single file-identity hashes
+  of 55 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins its fingerprint too, and both kits can check and lay it down. Its libraries are no files: setup
   looks at the UUID of the library cache it brings instead. `frostline setup --runtime 27.2` sets it up beside iOS 26.5; it is early, and

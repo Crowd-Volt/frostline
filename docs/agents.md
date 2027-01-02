@@ -117,7 +117,7 @@ The same script runs without an agent:
 frostline run first.ts          # the script above, saved as first.ts
 ```
 
-Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it: it is one whole command; `or` lists other commands that are a way on too, and `hint` says the rest in words, sometimes alone). `next_options` is what 0.2.0 called `or`; the few refusals that had it keep it beside `or` in this release, and the next release has it no more. A step whose `hint` says that a person decides, or to ask a person, is for them: do not run it unasked. `frostline help --json` describes every verb, option, exit code and example.
+Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it: it is one whole command; `or` lists other commands that are a way on too, and `hint` says the rest in words, sometimes alone). `next_options` is the old name of `or`, and a few refusals still have both: read `or`. A step whose `hint` says that a person decides, or to ask a person, is for them: do not run it unasked. `frostline help --json` describes every verb, option, exit code and example.
 
 When an agent with a Frostline MCP server types `frostline up`, `rn up`, `status`, `down` or `autopsy` in its shell, a good
 answer is short: the app, the device (or what ended the app) and the commands that go on and print the rest. With `--json` or `--verbose`

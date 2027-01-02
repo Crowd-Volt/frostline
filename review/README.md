@@ -1,4 +1,4 @@
-# review: the browser view, and run bundles
+# review: the browser view, run bundles and pull request previews
 
 `review/` is built on Frostline's public surfaces: the `frostline` CLI (`live`, `scene`, `look`, `tap`, `swipe`, `type`,
 `key`, `device list`, `device hold`, `test flow`, `record`), its JSON output, and the bundle spec ([FORMAT.md](FORMAT.md)).
@@ -21,6 +21,9 @@ It never imports `canon/` code or reads core's files; `tests/test_boundary.py` f
   - `edge/`, a small Go server for a far browser (below).
 - **Run bundles** (`capture.py`, `pack.py`, `bundle_store.py`): the GitHub Action's review step captures a flow and packs
   it as a bundle a person flips through with no device ([docs/review.md](../docs/review.md)).
+- **Pull request previews** ([docs/previews.md](../docs/previews.md)): `pr/` plays the old and the new build and writes the answer
+  ([pr/README.md](pr/README.md)), `preview/` compares two runs by their trees ([preview/README.md](preview/README.md)), and `map/` is the
+  crawler for apps without flows ([map/MAP-FORMAT.md](map/MAP-FORMAT.md)).
 - **Gates:** `review/` changes run `review/tests`, the page's node tests and lint. They never trigger kit, canary or Darling
   checks, except `live/live.py`, `live/appfiles.py` and `canvas/dist/`, which the kit ships.
 - **Where it listens:** loopback by default; a tailnet (100.64.0.0/10) or RFC 1918 address when asked. The canvas server

@@ -17,8 +17,8 @@ uname -m; uname -r; . /etc/os-release; echo "$ID $VERSION_ID"; nproc; free -g | 
 
 You need `aarch64`, a kernel 6.12 or newer (cloud images have one; the stock Ubuntu 24.04 kernel 6.8 is refused: install
 `linux-generic-hwe-24.04` and reboot), `ubuntu 24.04`, at least 4 CPUs (8 is better), about 16 GiB of memory, 45 GB free
-disk, and `sudo ok`. If any is missing, stop and tell the person what is missing. Frostline does not run on a Mac, on x86, or in a
-container. If they have an arm64 Linux box elsewhere, it can be installed there and reached over ssh (step 6).
+disk, and `sudo ok`. If any is missing, stop and tell the person what is missing. Frostline does not run on a Mac or on x86, and in a
+container only in [some kinds](https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system). If they have an arm64 Linux box elsewhere, it can be installed there and reached over ssh (step 6).
 
 **Then look for the app, before you install anything.** If the person wants to run an app of their own, Frostline needs its
 arm64 iOS **simulator** build, a `.app` folder. Xcode makes one, on a Mac or a macOS CI runner. On this machine only `flb` can,
@@ -104,6 +104,6 @@ directly (`execute`, `search`), restart it: a new session loads the server that 
 - A React Native or Expo app: register one simulator development build with `frostline app add`, start Metro as usual,
   then `frostline rn up MyApp --wait-for "Home"` (it carries Metro to the device) and, after a JavaScript edit,
   `frostline rn reload --expect Home`. Guide: https://github.com/crowd-volt/frostline/blob/main/docs/react-native.md
-- The full guide for agents: `frostline mcp skill --print` (installed for Claude Code by step 3).
+- The full guide for agents: `frostline mcp skill --print` (step 3 installed it for Claude Code and Codex).
 - An agent on another machine: `claude mcp add frostline -- ssh USER@BOX frostline mcp`.
 - Help for people: `frostline help`. Docs: https://github.com/crowd-volt/frostline/tree/main/docs

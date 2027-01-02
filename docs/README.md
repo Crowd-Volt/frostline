@@ -16,16 +16,18 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 |---|---|
 | [What you can do](features.md) | what Frostline does, by task, with an example and the limits |
 | [Agents](agents.md) | MCP for Claude Code, Codex and Cursor; Code Mode scripts; the skill |
-| [Watch and drive in a browser](view.md) | `frostline view`: every device live in one page; take one over from the agent and give it back (new in release 0.3.0) |
+| [Watch and drive in a browser](view.md) | `frostline view`: every device live in one page; take one over from the agent and give it back |
 | [Command reference](reference/cli.md) | every command's `--help` page, generated from the CLI |
 | [Agent API reference](reference/agent-api.md) | every `d.*` call a script can make, with its type |
 | [CI](ci.md) | the GitHub Action, building on macOS, caching, a self-hosted runner |
 | [Review a run](review.md) | keep a CI run as named states: pictures, accessibility trees and clips |
+| [Device conditions](../canon/docs/CONDITIONS.md) | a slow or missing network, a slower CPU |
 | [Pull request previews](previews.md) | run the base and the head of a pull request, and see which screens changed |
 | [Testing](../canon/docs/TESTING.md) | XCTest and XCUITest bundles, Maestro flows |
 | [Appium](../canon/docs/APPIUM.md) | drive a device from an Appium or WebdriverIO suite |
 | [Slow motion](../canon/docs/TIME-SCALE.md) | recording and tests under a slowed clock |
-| [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device; release builds with no Mac (0.1.0) |
+| [React Native and Expo](react-native.md) | edit JavaScript and reload: your Metro and backends, carried to the device; release builds with no Mac |
+| [Build on Linux](../buildkit/README.md) | `flb`, the build tools (alpha): build your project without a Mac, run its tests, make an `.ipa` |
 | [The Frostline laptop client](laptop.md) | drive a box from your Mac or Linux laptop: install, routes, agents, login, updates |
 | [One person or a team](team.md) | which one you need; add people, set limits; what is shared and how far people are separated |
 | [The first hour](../canon/docs/ALPHA-QUICKSTART.md) | everyday commands |
@@ -36,7 +38,7 @@ Start with [Getting started](getting-started.md). Everything else is grouped by 
 
 | Page | What is in it |
 |---|---|
-| [What works](compatibility.md) | app kinds, device types, the iOS version, known gaps, how close the screens come to a Mac |
+| [What works](compatibility.md) | app kinds, iPhone, iPad and iPhone Duo, the iOS versions, known gaps, how close the screens come to a Mac |
 | [Where does iOS come from?](install.md#where-does-ios-come-from) | what is downloaded from Apple, how it is checked, and what Frostline ships |
 | [Numbers](numbers.md) | speed, density and install time, each with how it was measured |
 | [Measure your own box](../canon/ci/examples/bench/) | the density bench |

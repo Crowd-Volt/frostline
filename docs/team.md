@@ -114,7 +114,7 @@ It is not a wall between people who do not trust each other:
 - It is not a sandbox for apps. Run only apps you trust, and keep secrets off the box.
 
 Add only people to whom you would give a shell on the box. Give the others a box of their own. The full list, with what was
-measured: [SECURITY.md](../SECURITY.md#team-boxes-what-members-can-see-of-each-other-01).
+measured: [SECURITY.md](../SECURITY.md#team-boxes-what-members-can-see-of-each-other).
 
 ## Updates
 

@@ -104,7 +104,8 @@ takes fewer, and the suite waits for room (its summary says how many devices ran
 on 8 devices against about 510 s on 4, green in 7 of 7 runs, with the whole box using at most 11.3 GiB; 8 devices on a
 16 GB runner are not measured. Flows that share fixture state run one after another (`--pin`) whatever the device
 count. `frostline test flow DIR --dry-run` checks every flow of the suite against the supported subset without a
-device. One runner runs one suite; there is no split over runners.
+device. A suite of flows runs on one runner. An XCTest suite can be split over several
+([how](../../../docs/ci.md#a-long-xctest-suite-several-devices-several-machines)).
 
 ## Runner image
 

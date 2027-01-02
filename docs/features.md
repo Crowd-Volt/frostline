@@ -54,15 +54,13 @@ frostline relaunch --app ./MyApp.app
 names the command that starts the new one.
 
 **Choose the device.** iPhone 17 is the default. `ipad-a16` is an iPad: [what it does and does not do](compatibility.md#ipad).
+The iPhone Duo folds, and runs on an iOS 27.2 of its own: [how to set it up](compatibility.md#iphone-duo).
 
 ```sh
 frostline device types
 frostline up MyApp --device-type iphone-17-pro-max
 frostline up MyApp --device-type ipad-a16
 ```
-
-In release 0.2.0 only the default type could save a picture (`look --out`), and the larger ones refused a tap right of x 402 or
-below y 874. Release 0.3.0 does both.
 
 **Set the language, time zone and status bar at launch.** Useful for screenshots that must look the same every time.
 
@@ -94,7 +92,8 @@ It stays private after `down`, because what the app saved, its logins too, is st
 Its runs, their logs and test results stay shut after that, to everybody. A `fork` of it is private too. `frostline down` needs no key. A private phone keeps out your own other pages, scripts and mistakes, not a program that runs as your
 account: such a program can read the key's file.
 
-Limits: Frostline runs arm64 simulator builds. It does not build apps, and App Store downloads do not run.
+Limits: Frostline runs arm64 simulator builds, and App Store downloads do not run. `frostline` builds no apps: on Linux our
+[build tools](../buildkit/README.md) (alpha) do.
 [What works](compatibility.md) · [App bundles](../canon/docs/INSTALL-CONTRACT.md)
 
 ## Drive it
@@ -408,20 +407,25 @@ Frostline runs a subset of Maestro:
 | **App** | `launchApp`, `stopApp`, `killApp`, `clearState`, `clearKeychain`, `openLink` |
 | **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `copyTextFrom`, `pressKey`, `back` |
 | **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd` |
+| **Fold an iPhone Duo** | `devicePosture`, a step of Frostline's own |
 | **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values |
 | **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
 | **Not supported** | `runScript`, `evalScript`, `setLocation`, `travel`, `addMedia`, airplane mode, the AI commands |
 
 `--dry-run` checks a file without running it, and names anything that is not supported.
 
-**Run your XCTest and XCUITest bundles.** Build them with Xcode (`build-for-testing`), then run them on Linux.
+**Run your XCTest and XCUITest bundles.** Build them with Xcode or with our [build tools](../buildkit/docs/tests.md)
+(`build-for-testing`), then run them on Linux.
 
 ```sh
 frostline test xctest Products/ --junit results.xml
 frostline test xctest Products/ --devices 4      # a long suite on four devices at once, one report
 ```
 
-If the products have several test targets, run one at a time: add `--target MyAppTests`.
+If the products have several test targets, run one at a time: add `--target MyAppTests`. `--retry-tests-on-failure` runs a failed
+test again, and `--enable-code-coverage` writes which lines the tests reached.
+
+Scripts written for a Mac can keep some of their `simctl` lines: `frostline simctl --help` names them.
 
 This needs the XCTest files from your own Xcode, copied once. A suite can also be spread over the jobs of a CI matrix. [Testing](../canon/docs/TESTING.md)
 
@@ -478,7 +482,7 @@ frostline rn down
 
 Limit: Frostline does not start Metro for you.
 
-**Release builds with no Mac in the loop** (from 0.1.0). A Mac builds the release app once; `rn push` puts each JavaScript
+**Release builds with no Mac in the loop.** A Mac builds the release app once; `rn push` puts each JavaScript
 change into it on Linux, and refuses a change to native code. [Release builds without a Mac](react-native.md#release-builds-without-a-mac)
 
 ```sh
@@ -632,5 +636,4 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No two apps side by side on the iPad, no iOS version other than 26.5 and [27.2, early](compatibility.md#ios-272-early), no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
-of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)
+No two apps side by side on the iPad, no iOS version other than 26.5 and [27.2, early](compatibility.md#ios-272-early), no live camera video, no Bluetooth Classic or app-as-peripheral, and no App Store downloads. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)
