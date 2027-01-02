@@ -32,6 +32,15 @@ NODE_SUMS = {
     'linux-arm64': '33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3',
     'linux-x64': 'eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c',
 }
+# The newest Go, for one test alone: apps on a phone carry libraries that it wrote, and the guard that prepares them reads its layout
+# (runtime/ui-runtime-inputs/test_go_tls_guard.py). Raise it with each new Go. The .tar.gz digests of https://go.dev/dl/
+NEWEST_GO = '1.27.5'
+NEWEST_GO_SUMS = {
+    'darwin-arm64': 'fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0',
+    'darwin-amd64': '830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597',
+    'linux-arm64': '6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb',
+    'linux-amd64': '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
+}
 # Chrome for Testing's headless shell, as Playwright's CDN mirrors it (the runners are linux-arm64, where Google ships no
 # Chrome): the review suite's tests load the real CanvasKit under live.py's CSP in it. The .zip digests, taken at the pin.
 CHROME_SHELL = '160.0.8195.19'
@@ -66,6 +75,7 @@ METAL = REPO / 'runtime/indium-metal'
 MSL_SUITE = 'runtime/indium-metal/msl'
 CI_SUITE = 'canon/ci'
 STACK_SUITE = 'canon/stack/tools'
+GUARD_SUITE = 'runtime/ui-runtime-inputs'
 INDIUM_URL = 'https://github.com/darlinghq/indium'
 INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-metal/UPSTREAM.md
 LLVM = '19'
@@ -395,7 +405,9 @@ def asked(tool, suite, suites, files):
     if suite not in suites or names is None:
         return suite in suites
     asks = re.compile(r"""environ(\.get\(|\[)['"]%s['"]""" % tool)
-    return any(path.stem in names and asks.search(path.read_text(errors='replace')) for path in (REPO / suite / 'tests').glob('test_*.py'))
+    folder = REPO / suite / 'tests'
+    return any(path.stem in names and asks.search(path.read_text(errors='replace'))
+               for path in (folder if folder.is_dir() else REPO / suite).glob('test_*.py'))   # a flat suite has its tests beside the code
 
 
 def provide(env, suites=(), files=None):
@@ -415,6 +427,10 @@ def provide(env, suites=(), files=None):
         if STACK_SUITE in suites:   # canon/stack/kit/ours_sources.py's check applies the patch series to upstream Indium
             what = 'upstream Indium'
             out['FROSTLINE_TEST_INDIUM_GIT'] = str(indium_source(cache, env))
+        if asked('FROSTLINE_TEST_NEWEST_GO', GUARD_SUITE, suites, files):   # 64 MB once
+            what, host = 'the newest Go', gate.host_name()
+            out['FROSTLINE_TEST_NEWEST_GO'] = str(gate.install(
+                cache, f'go{NEWEST_GO}-{host}', f'https://go.dev/dl/go{NEWEST_GO}.{host}.tar.gz', NEWEST_GO_SUMS[host], 'go') / 'bin')
         # the Go gate's own binary, for the test that plants a nil dereference in each module it checks: 10 s, so not in every Python part
         if asked('FROSTLINE_TEST_NILAWAY', CI_SUITE, suites, files):
             what = 'nilaway'

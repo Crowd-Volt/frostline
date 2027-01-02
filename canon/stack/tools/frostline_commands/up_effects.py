@@ -1778,6 +1778,7 @@ def finish_launch(
                     ended.get("abort_reason")
                     or ended.get("killed_by")
                     or ended.get("ended_by_ios")
+                    or ended.get("go_refused")
                 )
                 and "launch: services=False " in launch_said
             ):
