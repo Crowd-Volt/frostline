@@ -117,7 +117,7 @@ var startsNoPhone = map[wire.VerbName]bool{
 	"live": true, "scene": true, "autopsy": true, "record": true, "version": true, "app list": true, "state list": true,
 	"device list": true, "device types": true, "device rotate": true, "device posture": true, "device appearance": true,
 	"device clipboard": true, "device push": true, "device keyboard": true, "device accessibility": true,
-	"device media": true, "device location": true, "device privacy": true, "device face-id": true, "device profile": true, "device memory": true, "device shake": true, "device motion": true,
+	"device media": true, "device location": true, "device privacy": true, "device face-id": true, "device profile": true, "device memory": true, "device background-task": true, "device web": true, "device haptics": true, "device shake": true, "device motion": true,
 	"device camera": true, "device bluetooth": true, "device conditions": true, "device home": true, "device foreground": true,
 	"device lock": true, "device unlock": true, "device hold": true, "device release": true, "device ask": true,
 }

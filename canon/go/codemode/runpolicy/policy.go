@@ -98,7 +98,7 @@ func verbScopes() map[string][]string {
 	for _, verb := range []string{"up", "down", "relaunch", "tap", "swipe", "gesture", "type", "key", "device rotate",
 		"device posture", "record", "status", "device list", "device types", "logs", "report", "doctor", "device claim",
 		"state list", "state save", "state restore", "state rm", "look", "wait", "expect", "test flow", "test save", "net", "net status",
-		"autopsy", "run", "device open-url", "device clipboard", "device push", "device privacy", "device face-id", "device profile", "device memory", "device location",
+		"autopsy", "run", "device open-url", "device clipboard", "device push", "device privacy", "device face-id", "device profile", "device memory", "device background-task", "device web", "device haptics", "device location",
 		"device keyboard", "device accessibility", "device media", "device shake", "device pause", "device resume", "device home", "device foreground",
 		"device lock", "device unlock", "device ask", "device appearance"} {
 		table[verb] = drive

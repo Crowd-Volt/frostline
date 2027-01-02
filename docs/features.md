@@ -308,6 +308,39 @@ frostline device profile stop --out feed.folded  # the file opens in speedscope.
 
 `frostline device profile 5` looks for five seconds. A build without its symbols shows `function at 0x...` in place of most names.
 
+**Run its background task.** iOS gives an app a moment in the background when it likes, and a simulator never does.
+`frostline device background-task` lists what the app registered, and with an identifier its own handler runs now:
+
+```sh
+frostline device background-task com.example.app.refresh                      # was done in 512 ms, with success
+frostline device background-task com.example.app.sync --kind processing --expire-after 5   # does it stop when iOS says so?
+```
+
+An app that never says that it is done, or does not listen when its time is over, fails here; iOS would end it. A task that the app
+itself calls failed is no error: the command exits with 0, and `success` in `--json` is false.
+
+**Look into a web page in the app.** `frostline device web` lists the pages in the app's web views, runs a script in one, and tells what it
+writes to its console. Any `WKWebView` will do, also in a release build: the app needs no change.
+
+```sh
+frostline device web                                             # 1  "Checkout"  https://example.com/cart
+frostline device web "document.querySelectorAll('.item').length"  # 3
+frostline device web --console                                   # ask once, do what is wrong, and ask again
+```
+
+The script runs with the page's own variables, and a promise is waited for. What stands in a password field is left out of the answer. The
+page of a `SFSafariViewController` and a frame inside a page are not seen. To press or type as a person does, use `tap` and `type`.
+
+**Know what a person would have felt.** No picture shows a haptic. `frostline device haptics` lists them, from the first time that you ask:
+
+```sh
+frostline device haptics                     # they are kept from now on
+frostline tap "Pay" && frostline device haptics   # notification success, 212 ms ago
+```
+
+It hears UIKit's feedback generators, SwiftUI's `sensoryFeedback` and the vibration of AudioToolbox. Core Haptics has no engine here, as in
+Apple's simulator, and what a switch or a wheel plays by itself is not seen.
+
 **Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
 ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps
 an object.
@@ -321,6 +354,9 @@ A page that a timer or an observer still holds is no leak, but it piles up. Coun
 then open the page, go back and run `frostline device memory`, three times or more, the last time with `stop`. The answer names what
 grew from round to round and the function that made it. The app stands still for about a tenth of a second at each look. Pictures of
 the drawing service and the memory of web views are not seen.
+
+`frostline device memory warn` sends the app the warning that iOS sends when memory is short, and says how much the app gave back: does
+your picture cache empty itself?
 
 ## Change device conditions
 
