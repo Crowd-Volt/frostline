@@ -28,8 +28,9 @@ def meta(d):
     return FRU.read_guest_json(Path(d) / 'device.json', 64 << 10) or {}
 
 
-def copy(d, out):
-    """device.wav -> OUT with its header rewritten for the bytes on disk: at most MAX_FRAMES of the size it had when opened.
+def copy(d, out, first=0, count=MAX_FRAMES):
+    """device.wav, or COUNT of its frames from FIRST on -> OUT with its header rewritten for the bytes on disk: at most MAX_FRAMES of the
+    size it had when opened.
     OSError when it is missing or refused (a link, a FIFO, a hard link): the caller's take then has no audio track"""
     d = Path(d)
     rate = meta(d).get('rate')
@@ -38,11 +39,11 @@ def copy(d, out):
     if src is None:
         raise OSError('device.wav is missing or refused')
     try:
-        n = min(MAX_FRAMES, max(0, (os.fstat(src).st_size - HEADER) // 4))
+        n = min(MAX_FRAMES, count, max(0, (os.fstat(src).st_size - HEADER) // 4 - first))
         with open(out, 'wb') as dst:
             dst.write(b'RIFF' + struct.pack('<I', 36 + n * 4) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 2, rate, rate * 4, 4, 16)
                       + b'data' + struct.pack('<I', n * 4))
-            at, end = HEADER, HEADER + n * 4
+            at, end = HEADER + first * 4, HEADER + (first + n) * 4
             while at < end:
                 b = os.pread(src, min(end - at, 1 << 20), at)
                 if not b:

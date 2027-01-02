@@ -73,7 +73,7 @@ class Finishing(Take):
         want = {"video": str(self.d / "video.mp4"), "encode_status": "ok"}
         self.assertEqual(result, want)
         self.assertEqual(self.names(), ["video.mp4"])
-        self.assertEqual(self.argv[self.argv.index("-c") + 1], "copy")  # no re-encode
+        self.assertEqual(self.argv[self.argv.index("-c:v") + 1], "copy")  # no re-encode
         self.assertIn("+faststart+write_colr", self.argv)
 
     def test_failure_keeps_the_live_file_and_names_it(self) -> None:
@@ -160,6 +160,70 @@ class RealEncoder(Take):
         data = (self.d / "video.mp4").read_bytes()
         self.assertLess(data.index(b"moov"), data.index(b"mdat"))  # faststart
         self.assertNotIn("video.writing.mp4", self.names())
+
+    def heard(self, video: Path) -> list[float]:
+        """the seconds of VIDEO at which its sound begins"""
+        argv = [str(REC.ffmpeg()), "-v", "info", "-i", str(video), "-af"]
+        argv += ["silencedetect=n=-30dB:d=0.1", "-f", "null", "-"]
+        run = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        rows = [r for r in run.stderr.splitlines() if "silence_end" in r]
+        return [float(r.split("silence_end: ")[1].split()[0]) for r in rows]
+
+    def live_take(self, epoch_ns: int) -> tuple[REC.FrameStream, Path]:
+        """two seconds of frames through the live encoder, and a phone whose sound begins 1 s after the first one's present"""
+        host = self.d / "host"
+        host.mkdir()
+        out = self.d / "out"
+        out.mkdir()
+        command = REC.encoder_command("fast", W, H, out)
+        stream = REC.FrameStream(host, out, "fast", cmd=command, pace=lambda ns: ns)
+        raw = (host / REC.NATIVE_RAW).open("wb")
+        idx = (host / REC.NATIVE_IDX).open("w")
+        idx.write(f"native-rec 1 w={W} h={H} scale=1\n")
+        idx.flush()
+        stream.start()
+        first = time.monotonic_ns()
+        for i in range(40):
+            raw.write(bytes((i % 256, 90, 200, 255)) * (W * H))
+            raw.flush()
+            idx.write(f"{i + 1} {time.monotonic_ns()} 0 0 0 1\n")
+            idx.flush()
+            time.sleep(0.05)
+        raw.close()
+        idx.close()
+        self.assertTrue(stream.finish())
+        audio = self.d / "capture"
+        audio.mkdir()
+        meta = {"rate": 48000, "epoch": {"monotonic_ns": first - epoch_ns}}
+        (audio / "device.json").write_text(json.dumps(meta))
+        still = b"\0" * 4 * round((epoch_ns / 1e9 + 1) * 48000)
+        loud = struct.pack("<hh", 8000, -8000) * 24000
+        (audio / "device.wav").write_bytes(b"\0" * 44 + still + loud + b"\0" * 192000)
+        return stream, audio
+
+    def test_a_live_take_has_the_sound_at_its_own_moment(self) -> None:
+        """`record --native --video` had no sound at all; here the capture began 5 s before the take"""
+        stream, audio = self.live_take(5 * 10**9)
+        zero = stream.video_zero_ns()
+        out = self.d / "out"
+        said = REC.finish_video(out, sound=(audio, zero, 2.0))
+        self.assertEqual(said["encode_status"], "ok", said)
+        self.assertEqual(said["audio"]["track"], "aac", said)
+        self.assertEqual(said["audio"]["wav_s"], 2.0)  # not the 7.5 s of the capture
+        codecs = [s["codec_type"] for s in streams(self.probe, out / REC.VIDEO)]
+        self.assertEqual(codecs, ["video", "audio"])
+        self.assertAlmostEqual(self.heard(out / REC.VIDEO)[0], 1.0, delta=0.15)
+        self.assertEqual([p.name for p in out.glob("*.wav")], [])
+
+    def test_a_sound_that_cannot_go_in_does_not_cost_the_video(self) -> None:
+        stream, audio = self.live_take(0)
+        (audio / "device.json").write_text("{}")
+        out = self.d / "out"
+        said = REC.finish_video(out, sound=(audio, stream.video_zero_ns(), 2.0))
+        self.assertEqual(said["encode_status"], "ok", said)
+        self.assertIsNone(said["audio"]["track"])
+        codecs = [s["codec_type"] for s in streams(self.probe, out / REC.VIDEO)]
+        self.assertEqual(codecs, ["video"])
 
 
 if __name__ == "__main__":
