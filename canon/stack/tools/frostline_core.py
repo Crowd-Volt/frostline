@@ -12584,7 +12584,10 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                 raise FlowSpecError('%s: %s key(s) %s not supported by frostline test flow (supported: %s)'
                                     % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(COMMAND_KEYS[cmd]))))
         if cmd in ('launchApp', 'stopApp', 'killApp', 'clearState') and isinstance(arg, dict) and arg.get('appId', header.get('appId')) != header.get('appId'):
-            raise FlowSpecError('%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId')))
+            other = '%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId'))
+            if cmd != 'launchApp':
+                raise FlowSpecError(other)
+            stats.setdefault('other_apps', []).append(other)   # as with Maestro this step fails, or warns when it is optional; a dry run says so before
         if cmd in ('stopApp', 'killApp', 'clearState') and isinstance(arg, str) and arg != header.get('appId'):
             raise FlowSpecError('%s: %s %r: one app per session (%s)' % (where, cmd, arg, header.get('appId')))
         if cmd == 'launchApp' and isinstance(arg, dict):
@@ -14358,6 +14361,8 @@ def _flow_step(s, st, out_dir, state):
     if cmd in ('launchApp', 'stopApp') and 'flow_app_id' in state and st.get('flow_app_id') != state['flow_app_id']:
         raise StepFailed('nested flow appId conflicts with the selected flow')
     a = arg if isinstance(arg, dict) else {}
+    if cmd == 'launchApp' and 'flow_app_id' in state and a.get('appId', state['flow_app_id']) != state['flow_app_id']:
+        raise StepFailed(f"launchApp appId {flow_diagnostic(state, a['appId'])}: one app per session ({state['flow_app_id']})")
     if cmd == 'launchApp':
         was_background = state.pop('background', False)   # a cold launch or a relaunch is in the foreground
         try:
@@ -15475,7 +15480,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             raise Fail('usage', str(error), file=a.file) from None
         return {'ok': True, 'file': a.file, 'name': header.get('name'), 'steps': len(steps), 'dry_run': True,
                 'files': stats['files'], 'commands': dict(stats['commands']), 'app_id_alias': alias,
-                'variables': variables}
+                'variables': variables, **({'warning': '; '.join(others) + '. Such a step fails, or warns when it is optional'} if (others := stats.get('other_apps')) else {})}
     # The executor admits a session only at launchApp and requires it at device
     # actions. Subflows and start hooks may reach that launch before the main body.
     name = re.sub(r'[^0-9A-Za-z._-]', '_', Path(a.file).stem)
