@@ -12734,20 +12734,37 @@ def flow_index(sel: dict[str, Any]) -> int:
 def flow_one_each(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """HITS with each thing on the screen once, for `index`: a button and the text in it are the button (UIKit's tree has no more), and of an
     element and one of the same name inside it Maestro takes the inner one"""
-    hits, parent = _grouping_dropped(hits, nodes), {n.get('i'): n.get('p', -1) for n in nodes}
-    around = set()
-    for hit in hits:
-        up, steps = parent.get(hit.get('i'), -1), 0
-        while up is not None and up >= 0 and steps < 256:
-            around.add(up)
-            up, steps = parent.get(up, -1), steps + 1
+    hits = _grouping_dropped(hits, nodes)
+    around = flow_above(hits, nodes)
     return [hit for hit in hits if hit.get('i') not in around]
+
+
+def flow_above(hits: list[dict[str, Any]], nodes: list[dict[str, Any]]) -> set[int]:
+    """the nodes that one of HITS stands in"""
+    parent = {n.get('i'): n.get('p', -1) for n in nodes}
+    around: set[int] = set()
+    for hit in hits:
+        at = hit['i']
+        for _ in range(256):
+            at = parent.get(at, -1)
+            if at is None or at < 0:
+                break
+            around.add(at)
+    return around
+
+
+def flow_layer(node: dict[str, Any]) -> tuple[bool, int, int]:
+    """how high on the screen NODE's window is: a system question over another process' sheet over the app, and in one process the later window.
+    The tree leaves nameless windows out, so each node of a window above the first says which it is in (wi)"""
+    hosted = node['i'] - node.get('hi', node['i']) if node.get('synthetic') == 'hosted' else -1
+    return node.get('synthetic') == 'system-alert', hosted, int(node.get('wi') or 0)
 
 
 def flow_matches(nodes, sel):
     """visible nodes matching a selector: text = full match (case-insensitive, string or regex) of accessibilityLabel or
     visible text; id = full match of accessibilityIdentifier (a test id). Ordered by preference: exact text first,
-    buttons first, then the topmost (latest in window-level / subview order)."""
+    buttons first, then the highest window (an alert, a sheet of another process), in it the first of the tree as Maestro
+    takes it: of five "Delete" that is the top row's, and with `below: Item 2` that item's own. With an index as flow_order counts."""
     hits = []
     anchors = {}
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: Maestro relative selectors, by frames
@@ -12783,9 +12800,10 @@ def flow_matches(nodes, sel):
     if 'index' in sel:
         return flow_order(flow_one_each(hits, nodes))
     want = _flow_key(sel.get('text', ''))
-    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
+    around = flow_above(hits, nodes)
+    # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false); an element before the one it is in
     return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
-                                        not nd.get('button'), -nd['i']))
+                                        not nd.get('button'), tuple(-int(n) for n in flow_layer(nd)), nd['i'] in around, nd['i']))
 
 
 def _grouped_by_labelled_button(n, by_index):
