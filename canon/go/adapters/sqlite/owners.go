@@ -5,8 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // OwnerKind names what an ownership record is about.
@@ -19,9 +20,9 @@ const (
 )
 
 var (
-	ownerRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`) // frostline_users.OWNER_RE
-	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`)
-	runNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	ownerRE   = lazyre.New(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`) // frostline_users.OWNER_RE
+	deviceRE  = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`)
+	runNameRE = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
 // ErrOwnerRecord is a kind, name or owner the table never holds.

@@ -398,28 +398,22 @@ func receiptFile(path string, limit int) (out map[string]any, modified time.Time
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer func() { _ = f.Close() }()
+	size := 0
 	if info, statErr := f.Stat(); statErr == nil {
-		modified = info.ModTime()
+		modified, size = info.ModTime(), int(min(info.Size(), int64(limit)))
 	}
-	buf := make([]byte, limit+1)
-	n := 0
-	for n < len(buf) {
-		k, err := f.Read(buf[n:]) // os.File retries EINTR
-		n += k
-		if errors.Is(err, io.EOF) || (err == nil && k == 0) {
-			break
-		}
-		if err != nil {
-			return nil, modified, err // a read error is never a short reply
-		}
+	var buf bytes.Buffer // as large as the file: the limit is 4 MB, an answer a few KB, and every tap reads several
+	buf.Grow(size + bytes.MinRead)
+	if _, err := buf.ReadFrom(io.LimitReader(f, int64(limit)+1)); err != nil { // os.File retries EINTR
+		return nil, modified, err // a read error is never a short reply
 	}
-	if n > limit {
+	if buf.Len() > limit {
 		return nil, modified, errMalformedReceipt
 	}
-	if ctrlValidate(buf[:n]) != nil { // strict: one value, no duplicate keys, valid UTF-8, bounded depth (F3)
+	if ctrlValidate(buf.Bytes()) != nil { // strict: one value, no duplicate keys, valid UTF-8, bounded depth (F3)
 		return nil, modified, errMalformedReceipt
 	}
-	if json.Unmarshal(buf[:n], &out) != nil || out == nil {
+	if json.Unmarshal(buf.Bytes(), &out) != nil || out == nil {
 		return nil, modified, errMalformedReceipt
 	}
 	return out, modified, nil

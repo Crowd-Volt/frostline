@@ -155,7 +155,7 @@ func SchemaDecoder(cat *schema.Catalog, verb string) ArgsDecoder {
 	switch {
 	case !ok || !cat.Callable(verb):
 		return nil
-	case v.Grammar == nil: // a verb without arguments (version, client): only {} decodes
+	case v.Grammar() == nil: // a verb without arguments (version, client): only {} decodes
 		return decodeEmpty
 	}
 	return func(raw json.RawMessage) (Args, error) {

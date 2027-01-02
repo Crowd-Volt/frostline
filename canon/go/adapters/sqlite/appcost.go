@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/load"
 )
 
@@ -15,8 +15,8 @@ import (
 const appCostBuilds = 4
 
 var (
-	bundleRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
-	buildRE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	bundleRE = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
+	buildRE  = lazyre.New(`^[0-9a-f]{64}$`)
 )
 
 // ErrAppCostKey is a key the cost table never holds.

@@ -6,19 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
 	"frostline/api/https"
 	"frostline/api/wire"
+	"frostline/domain/lazyre"
 	"frostline/internal/strictjson"
 	"frostline/schema"
 )
 
 // plainValue is what a remote client's environment value may look like: words, numbers, locale names and switches, never a
 // path (no slash), a shell fragment or a control character. A launcher variable carrying a path is the client's own.
-var plainValue = regexp.MustCompile(`^[A-Za-z0-9._:,@+%=#() -]{0,200}$`) //nolint:gochecknoglobals // a compiled constant
+var plainValue = lazyre.New(`^[A-Za-z0-9._:,@+%=#() -]{0,200}$`) //nolint:gochecknoglobals // a compiled constant
 
 // childEnvPrefix names the caller variables the core hands to the app a call launches (FROSTLINE_CHILD_ENV_NAME=value sets
 // NAME in the app). Only an admin token may send them.

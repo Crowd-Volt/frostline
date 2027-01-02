@@ -12,12 +12,13 @@ import (
 	"math"
 	"net"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // kv is one key and value, in the order a Python call site named them.
@@ -622,4 +623,4 @@ func errString(err error) string {
 }
 
 // ansiRE is Metro's colour codes.
-var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+var ansiRE = lazyre.New(`\x1b\[[0-9;]*[A-Za-z]`)

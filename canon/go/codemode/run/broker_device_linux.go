@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,16 +15,17 @@ import (
 	"frostline/codemode/pictures"
 	"frostline/codemode/runjson"
 	"frostline/codemode/runverbs"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
 
 var (
-	logCursorRE  = regexp.MustCompile(`^(?:[0-9]{1,20}:){2}[0-9]{1,20}$`)
-	scalarRE     = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,128}$`)
-	runningAppRE = regexp.MustCompile(`^[\w .()@+&-]{1,128}$`)
-	appNameRE    = regexp.MustCompile(`^[\w .()@+&-]{1,64}(/[\w .()@+&-]{1,64})?$`)
-	schemeNameRE = regexp.MustCompile(`^[a-z][a-z0-9+.-]{0,31}$`)
+	logCursorRE  = lazyre.New(`^(?:[0-9]{1,20}:){2}[0-9]{1,20}$`)
+	scalarRE     = lazyre.New(`^[A-Za-z0-9._/-]{1,128}$`)
+	runningAppRE = lazyre.New(`^[\w .()@+&-]{1,128}$`)
+	appNameRE    = lazyre.New(`^[\w .()@+&-]{1,64}(/[\w .()@+&-]{1,64})?$`)
+	schemeNameRE = lazyre.New(`^[a-z][a-z0-9+.-]{0,31}$`)
 )
 
 // deviceReplyFields are the scalar fields each session op's reply keeps (DEVICE_REPLY_FIELDS).
@@ -381,7 +381,7 @@ var probeHints = map[string]bool{"check the URL, --method and --contains": true}
 const startFailedRunes = 1200
 
 // machinePathRE is the folder part of a path into the kit's own store, as the loader prints it.
-var machinePathRE = regexp.MustCompile(`(?:/Volumes/SystemRoot)?/var/lib/frostline/(?:[^/\s'":,]+/)*`)
+var machinePathRE = lazyre.New(`(?:/Volumes/SystemRoot)?/var/lib/frostline/(?:[^/\s'":,]+/)*`)
 
 // privateFailure rewords a session op's failure in the broker's words (the PRIVATE_FAILURE_OPS branch of Broker._handle).
 // A busy up keeps the verb's own message and next step when they name no path or URL; a net probe keeps only a reason of probeReasons

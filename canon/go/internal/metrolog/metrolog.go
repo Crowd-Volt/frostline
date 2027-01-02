@@ -10,11 +10,11 @@ import (
 	"math"
 	"os"
 	"path"
-	"regexp"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/logs"
 	"frostline/domain/redact"
 )
@@ -63,35 +63,35 @@ type Console struct {
 var (
 	// rowRx is the start of a row: " LOG  text", with the platform before it in newer Expo ("iOS  LOG  text") and the kind of bridge in
 	// React Native 0.74 to 0.76 (" (NOBRIDGE) LOG  text"). "DOM" is a page inside of the app (Expo's DOM components).
-	rowRx = regexp.MustCompile(`^ ?(?:(iOS|Android|Web|DOM|λ) {1,2})?(?:\((?:NO)?BRIDGE\) {1,2})?(LOG|INFO|DEBUG|TRACE|GROUP|WARN|ERROR)(?: {1,2}(.*))?$`)
+	rowRx = lazyre.New(`^ ?(?:(iOS|Android|Web|DOM|λ) {1,2})?(?:\((?:NO)?BRIDGE\) {1,2})?(LOG|INFO|DEBUG|TRACE|GROUP|WARN|ERROR)(?: {1,2}(.*))?$`)
 	// statusRx is a line that the packager writes for itself.
-	statusRx = regexp.MustCompile(`^ ?(?:(?:iOS|Android|Web|DOM|λ) .*\bBundl(?:ed|ing)\b|› |Logs for your project|Starting |Waiting on |Reloading apps|BUNDLE )`)
+	statusRx = lazyre.New(`^ ?(?:(?:iOS|Android|Web|DOM|λ) .*\bBundl(?:ed|ing)\b|› |Logs for your project|Starting |Waiting on |Reloading apps|BUNDLE )`)
 	// loadedRx is the packager's word that it sent a file with all that the file needs: the app's first one at each start and reload
 	// (index.ts, node_modules/expo-router/entry.js, node_modules/expo/AppEntry.js, any name in package.json), and a page or a package that
 	// the app loads later, which may be called index too.
-	loadedRx = regexp.MustCompile(`^ ?iOS Bundled [0-9.]+m?s (.+) \([0-9]+ modules?\)$`)
-	goesOn   = regexp.MustCompile(`^(?:  |[}\])])`) // the rest of an object that was printed over several lines
-	ansiCode = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
+	loadedRx = lazyre.New(`^ ?iOS Bundled [0-9.]+m?s (.+) \([0-9]+ modules?\)$`)
+	goesOn   = lazyre.New(`^(?:  |[}\])])`) // the rest of an object that was printed over several lines
+	ansiCode = lazyre.New("\x1b\\[[0-9;]*[A-Za-z]")
 
-	frameRx  = regexp.MustCompile(`^\s+(?:at )?(\S.*?) \((.+):([0-9]{1,9}):([0-9]{1,9})\)$`)
-	placeRx  = regexp.MustCompile(`^\s+at (\S+):([0-9]{1,9}):([0-9]{1,9})$`)
-	markedRx = regexp.MustCompile(`^\s*>\s*([0-9]+) \| ?(.*)$`)
-	titleRx  = regexp.MustCompile(`^Code: (\S.*)$`)
+	frameRx  = lazyre.New(`^\s+(?:at )?(\S.*?) \((.+):([0-9]{1,9}):([0-9]{1,9})\)$`)
+	placeRx  = lazyre.New(`^\s+at (\S+):([0-9]{1,9}):([0-9]{1,9})$`)
+	markedRx = lazyre.New(`^\s*>\s*([0-9]+) \| ?(.*)$`)
+	titleRx  = lazyre.New(`^Code: (\S.*)$`)
 	// restRx is where the message of an error ends and what stands under it begins.
-	restRx = regexp.MustCompile(`^(?:Code: |Call Stack$|Component Stack|This error is located at|\s*>?\s*[0-9]+ \| )`)
+	restRx = lazyre.New(`^(?:Code: |Call Stack$|Component Stack|This error is located at|\s*>?\s*[0-9]+ \| )`)
 	// brokenRx is a file that Metro could not read: "SyntaxError in app/sent.tsx: /work/fern/app/sent.tsx: Unexpected token (5:10)".
-	brokenRx = regexp.MustCompile(`^\w*Error in (\S+): .*\(([0-9]{1,9}):[0-9]{1,9}\)$`)
-	engineRx = regexp.MustCompile(`, js engine: \w+$`)
-	saidRx   = regexp.MustCompile(`^(?:The above error occurred in |React will try to recreate )`) // React's words about an error that it told before
-	wrapRx   = regexp.MustCompile(`^(?:Unhandled JS Exception: |Uncaught |\[runtime not ready\]: )+`)
+	brokenRx = lazyre.New(`^\w*Error in (\S+): .*\(([0-9]{1,9}):[0-9]{1,9}\)$`)
+	engineRx = lazyre.New(`, js engine: \w+$`)
+	saidRx   = lazyre.New(`^(?:The above error occurred in |React will try to recreate )`) // React's words about an error that it told before
+	wrapRx   = lazyre.New(`^(?:Unhandled JS Exception: |Uncaught |\[runtime not ready\]: )+`)
 	// thrownRx is how an error is written: "[TypeError: no name]" by Expo, "TypeError: no name" by Metro, "Could not load [Error: no]"
 	// for an error that console.error printed behind words. A list is no error ("[1, 2]", "[\"a\"]"), nor is a text behind the name of
 	// what wrote it ("[auth] going on without a login"), nor one that says of what it is an error ("Login Error: wrong password").
-	thrownRx = regexp.MustCompile(`^(?:Unhandled JS Exception: |Uncaught |\[runtime not ready\]: |(?:Invariant )?\w*(?:Error|Exception|Violation)(?:: | in \S+: )|\[[^\]\s"'{\[0-9][^\]]*(?:: |\]?\s*$))` +
+	thrownRx = lazyre.New(`^(?:Unhandled JS Exception: |Uncaught |\[runtime not ready\]: |(?:Invariant )?\w*(?:Error|Exception|Violation)(?:: | in \S+: )|\[[^\]\s"'{\[0-9][^\]]*(?:: |\]?\s*$))` +
 		`|\[(?:\w+ )?\w*(?:Error|Exception|Violation): `)
-	namedRx = regexp.MustCompile(`^\[[^\]:]*\][:\s]\s*\S`) // a text behind the name of what wrote it
+	namedRx = lazyre.New(`^\[[^\]:]*\][:\s]\s*\S`) // a text behind the name of what wrote it
 	// promiseRx is an error of a promise that nothing waited for: an error since React Native 0.81, a warning over two lines before it.
-	promiseRx = regexp.MustCompile(`(?i)^(?:Error: )?(?:Uncaught|Possible unhandled promise rejection) \((?:in promise, )?id: [0-9]+\):\s*"?(.*?)"?$`)
+	promiseRx = lazyre.New(`(?i)^(?:Error: )?(?:Uncaught|Possible unhandled promise rejection) \((?:in promise, )?id: [0-9]+\):\s*"?(.*?)"?$`)
 )
 
 // Read reads the rows of the log at name from a place on (at most the last 256 KiB), those whose message holds grep. A log that is shorter

@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +26,7 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/codemode"
+	"frostline/domain/lazyre"
 	"frostline/session"
 )
 
@@ -55,8 +55,8 @@ var (
 )
 
 var (
-	pipeReportDevice  = regexp.MustCompile(`^(?:[0-9A-Za-z][0-9A-Za-z-]{0,15})?$`)           //nolint:gochecknoglobals // a compiled constant
-	pipeReportOutcome = regexp.MustCompile(`^(?:start|ok|error:[a-z][a-z-]{0,31}|invalid)$`) //nolint:gochecknoglobals // a compiled constant
+	pipeReportDevice  = lazyre.New(`^(?:[0-9A-Za-z][0-9A-Za-z-]{0,15})?$`)           //nolint:gochecknoglobals // a compiled constant
+	pipeReportOutcome = lazyre.New(`^(?:start|ok|error:[a-z][a-z-]{0,31}|invalid)$`) //nolint:gochecknoglobals // a compiled constant
 )
 
 // errNoAuditor: the audit of each tool call is a security control, so a pipe wired without it opens nothing.

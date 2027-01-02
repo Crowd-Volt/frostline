@@ -11,13 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
@@ -395,7 +395,7 @@ func (e *Env) trouble(ctx context.Context, o *Options, project, metroLog string,
 }
 
 // troubleRx is a line of Metro's output that says why it ended.
-var troubleRx = regexp.MustCompile(`(?i)error\b|outdated|unsupported|cannot |unable to|not found|being used`)
+var troubleRx = lazyre.New(`(?i)error\b|outdated|unsupported|cannot |unable to|not found|being used`)
 
 // firstTrouble is the first such line (later ones are often its consequence), or the output's end when there is none.
 func firstTrouble(log string) string {

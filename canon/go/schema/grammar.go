@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Suppress marks a value hidden by argparse.
@@ -142,11 +143,50 @@ type Grammar struct {
 
 // Verb holds a catalog route and its parser metadata.
 type Verb struct {
+	grammar  func() *Grammar
 	Name     string
 	Impl     string
-	Grammar  *Grammar
 	Inherits string
 	Manifest json.RawMessage
+}
+
+// Grammar is the verb's parser, nil for a verb without one. It is decoded when it is first asked for: a call reads one or two of them.
+func (v Verb) Grammar() *Grammar { //nolint:gocritic // a Verb is a value of the catalog map
+	if v.grammar == nil {
+		return nil
+	}
+	return v.grammar()
+}
+
+// WithGrammar is the verb with the parser g.
+func (v Verb) WithGrammar(g *Grammar) Verb { //nolint:gocritic // a Verb is a value of the catalog map
+	v.grammar = func() *Grammar { return g }
+	return v
+}
+
+// verbRow is a verb as schemagen writes it; an empty grammar is none.
+type verbRow struct{ key, name, impl, inherits, manifest, grammar string }
+
+func (r *verbRow) decode() (*Grammar, error) {
+	g := new(Grammar)
+	if err := json.Unmarshal([]byte(r.grammar), g); err != nil {
+		return nil, fmt.Errorf("decode the generated grammar of %s: %w", r.key, err)
+	}
+	return g, nil
+}
+
+func (r *verbRow) verb() Verb {
+	v := Verb{Name: r.name, Impl: r.impl, Inherits: r.inherits, Manifest: json.RawMessage(r.manifest)}
+	if r.grammar != "" {
+		v.grammar = sync.OnceValue(func() *Grammar {
+			g, err := r.decode()
+			if err != nil { // TestEveryGrammarDecodes: not in a program that was built from a tested tree
+				return &Grammar{}
+			}
+			return g
+		})
+	}
+	return v
 }
 
 // PathVerb reports a row that is a verb of its own on the wire: `state clear` is called as "state clear", with its own guard,
@@ -156,7 +196,7 @@ func (v Verb) PathVerb() bool { //nolint:gocritic // a Verb is a value of the ca
 	var man struct {
 		PathVerb bool `json:"path_verb"`
 	}
-	return json.Unmarshal(v.Manifest, &man) == nil && man.PathVerb
+	return bytes.Contains(v.Manifest, []byte(`"path_verb"`)) && json.Unmarshal(v.Manifest, &man) == nil && man.PathVerb
 }
 
 // PathParents is the words that only introduce path verbs.
@@ -212,7 +252,7 @@ func (c *Catalog) Parser(name string) *Grammar {
 		return &c.Root
 	}
 	if verb, found := c.Verbs[name]; found {
-		return verb.Grammar
+		return verb.Grammar()
 	}
 	if parser, found := c.Uncatalogued[name]; found {
 		return &parser
@@ -279,6 +319,10 @@ func Commands() (Catalog, error) {
 	var catalog Catalog
 	if err := json.Unmarshal([]byte(catalogJSON), &catalog); err != nil {
 		return Catalog{}, fmt.Errorf("decode generated grammar: %w", err)
+	}
+	catalog.Verbs = make(map[string]Verb, len(verbRows))
+	for i := range verbRows {
+		catalog.Verbs[verbRows[i].key] = verbRows[i].verb()
 	}
 	catalog.parents, catalog.paths = catalog.pathIndex()
 	return catalog, nil

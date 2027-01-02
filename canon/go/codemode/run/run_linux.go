@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/typecheck"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/internal/metrolog"
 )
@@ -84,7 +84,7 @@ type Env struct {
 	Journal    bool
 }
 
-var unsafeKind = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+var unsafeKind = lazyre.New(`[^A-Za-z0-9_-]`)
 
 // Run runs one script and returns frostline run's JSON result (frostline_run.run_script).
 func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
@@ -229,7 +229,7 @@ func refusalMessage(err error) string {
 	return err.Error()
 }
 
-var namesDevices = regexp.MustCompile(`\bon\s*\(|\bd\s*\??\.\s*all\s*\(`)
+var namesDevices = lazyre.New(`\bon\s*\(|\bd\s*\??\.\s*all\s*\(`)
 
 // check is the type check of the whole script before its first call (frostline_run.type_check): the refused run's fields, or
 // what the run's reply gains, and for a check this run made (not a cached answer) how long each stage of it took, for the journal.

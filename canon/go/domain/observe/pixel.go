@@ -2,9 +2,10 @@ package observe
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // A pixel condition of expect: "X,Y=RRGGBB" (the point is that colour) or "X,Y,W,H=RRGGBB@P" (at least P % of the region is), in
@@ -15,7 +16,7 @@ const (
 	pixelShare     = 50.0
 )
 
-var pixelCondition = regexp.MustCompile(`^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?),(\d+(?:\.\d+)?))?\s*(!?=)\s*#?([0-9a-fA-F]{6})` +
+var pixelCondition = lazyre.New(`^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?),(\d+(?:\.\d+)?))?\s*(!?=)\s*#?([0-9a-fA-F]{6})` +
 	`(?:~(\d+))?(?:@(\d+(?:\.\d+)?)%?)?\s*$`)
 
 // PixelSpec is one parsed pixel condition.

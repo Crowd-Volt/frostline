@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"frostline/cli/lforward"
 	"frostline/cli/remote"
 	"frostline/codemode"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	agentsession "frostline/session"
 )
@@ -37,9 +37,9 @@ const (
 )
 
 var (
-	appRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()@+&-]{0,127}$`)
-	labelRE  = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,200}$`)
-	deviceRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
+	appRE    = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9 ._()@+&-]{0,127}$`)
+	labelRE  = lazyre.New(`^[^\x00-\x1f\x7f]{1,200}$`)
+	deviceRE = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
 )
 
 // Runner runs the machine tools for one MCP session in one context. The tools act on the session's own device: the one the

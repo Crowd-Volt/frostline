@@ -8,9 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
+
+	"frostline/domain/lazyre"
 )
 
 // Request limits.
@@ -64,7 +65,7 @@ func refuse(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]any{"ok": false, "error": message})
 }
 
-var helperStream = regexp.MustCompile(`^/vendor/serve-sim/helper/([^/]{1,128})/stream\.(avcc|mjpeg)$`)
+var helperStream = lazyre.New(`^/vendor/serve-sim/helper/([^/]{1,128})/stream\.(avcc|mjpeg)$`)
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, _ := r.Context().Value(connKey{}).(net.Conn)

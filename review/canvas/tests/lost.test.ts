@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { comeBack, needed } from '../src/lib/lost.ts'
+import { another, comeBack, needed } from '../src/lib/lost.ts'
 
 const script = { tagName: 'SCRIPT', src: '/canvas/assets/index.js' }
 const styles = { tagName: 'LINK', rel: 'stylesheet', href: '/canvas/assets/index.css' }
@@ -29,4 +29,11 @@ test('it opens again once, when the network answers', async () => {
   await new Promise((r) => setTimeout(r, 20))
   assert.deepEqual(asked, [styles.href, styles.href, styles.href])
   assert.equal(opened, 1)
+})
+
+test('a file that is gone for good does not open the page for ever', () => {
+  let kept: string | null = null
+  const row = [0, 2000, 4000, 6000].map((t) => { const k = another(kept, 1e12 + t); if (k) kept = k; return !!k })
+  assert.deepEqual(row, [true, true, true, false])
+  assert.equal(another(kept, 1e12 + 60_000), `1 ${1e12 + 60_000}`, 'a minute later it is another loss')
 })

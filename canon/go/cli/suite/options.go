@@ -22,17 +22,19 @@ const MaxDevices = 8
 
 // Options is one suite call.
 type Options struct {
-	Dir     string   // the suite folder, absolute
-	App     string   // the added app each device runs
-	Config  string   // the Maestro workspace config (FOLDER/config.yaml when it exists)
-	Output  string   // where junit.xml, summary.json, summary.txt and each flow's folder go
-	Timings string   // a previous run's summary.json
-	Pins    []string // flows that run one after another, on the first healthy device
-	Notes   []string // what the config asks for and a suite does not do; Select writes them, the run says them
-	Pass    []string // flags every flow call gets as given (--strict, -e, --env-file, ...)
-	Up      []string // --device-type and --runtime, as given: what each device is started as
-	Devices int
-	DryRun  bool
+	Dir     string // the suite folder, absolute
+	App     string // the added app each device runs
+	Config  string // the Maestro workspace config (FOLDER/config.yaml when it exists)
+	Output  string // where junit.xml, summary.json, summary.txt and each flow's folder go
+	Timings string // a previous run's summary.json
+	// IncludeTags and ExcludeTags are added to the config's.
+	IncludeTags, ExcludeTags []string
+	Pins                     []string // flows that run one after another, on the first healthy device
+	Notes                    []string // what the config asks for and a suite does not do; Select writes them, the run says them
+	Pass                     []string // flags every flow call gets as given (--strict, -e, --env-file, ...)
+	Up                       []string // --device-type and --runtime, as given: what each device is started as
+	Devices                  int
+	DryRun                   bool
 	// AdoptUp: a device that is already up and ready is moved to the app's new build (relaunch --app, else down and up) instead of
 	// being refused as busy. Off unless asked: nothing tells a device this job started apart from one another job of the same
 	// account is using.
@@ -54,12 +56,12 @@ func usage(format string, a ...any) *Error {
 var (
 	valued = map[string]bool{"--output": true, "--failure-as": true, "--flow-root": true, "--app": true, "--status-bar-time": true,
 		"--secrets": true, "--variant": true, "--env": true, "--env-file": true, "--app-id": true, "--deadline": true, "--devices": true,
-		"--config": true, "--pin": true, "--timings": true, "--device-type": true, "--runtime": true}
+		"--config": true, "--include-tags": true, "--exclude-tags": true, "--pin": true, "--timings": true, "--device-type": true, "--runtime": true}
 	switches = map[string]bool{"--dry-run": true, "--observe": true, "--strict": true, "--live": true, "--no-fixtures": true, "--help": true,
 		"--adopt-up": true}
 	passed = map[string]bool{"--status-bar-time": true, "--variant": true, "--env": true, "--env-file": true, "--app-id": true,
 		"--deadline": true, "--strict": true}
-	suiteOnly = []string{"--devices", "--config", "--pin", "--timings", "--adopt-up", "--device-type", "--runtime"}
+	suiteOnly = []string{"--devices", "--config", "--include-tags", "--exclude-tags", "--pin", "--timings", "--adopt-up", "--device-type", "--runtime"}
 	// inFull are the flags that no shorter word means: --dev was --devices before --device-type came.
 	inFull     = map[string]bool{"--device-type": true, "--runtime": true}
 	notInSuite = map[string]string{"--failure-as": "each flow's picture is in its folder under --output", "--flow-root": "the suite folder is every flow's root",
@@ -154,7 +156,7 @@ func Parse(words []string, cwd string) (Options, bool, *Error) {
 	}
 	o := Options{Dir: absolute(positionals[0], cwd), Devices: 1}
 	if info, err := os.Stat(o.Dir); err != nil || !info.IsDir() {
-		return Options{}, true, usage("--devices, --config, --pin, --timings, --adopt-up, --device-type and --runtime run a folder of flows; %s is not a folder. "+
+		return Options{}, true, usage("--devices, --config, --include-tags, --exclude-tags, --pin, --timings, --adopt-up, --device-type and --runtime run a folder of flows; %s is not a folder. "+
 			"One flow runs on the device that is up: frostline up takes --device-type and --runtime", positionals[0])
 	}
 	for _, f := range flags {
@@ -179,6 +181,20 @@ func Parse(words []string, cwd string) (Options, bool, *Error) {
 			o.Output = absolute(f.value, cwd)
 		case f.name == "--timings":
 			o.Timings = absolute(f.value, cwd)
+		case f.name == "--include-tags" || f.name == "--exclude-tags":
+			list := &o.IncludeTags
+			if f.name == "--exclude-tags" {
+				list = &o.ExcludeTags
+			}
+			before := len(*list)
+			for _, tag := range strings.Split(f.value, ",") {
+				if tag = strings.TrimSpace(tag); tag != "" {
+					*list = append(*list, tag)
+				}
+			}
+			if len(*list) == before {
+				return Options{}, true, usage("%s takes one or more tags: %s smoke,login", f.name, f.name)
+			}
 		case f.name == "--pin":
 			o.Pins = append(o.Pins, f.value)
 		case f.name == "--device-type" || f.name == "--runtime":

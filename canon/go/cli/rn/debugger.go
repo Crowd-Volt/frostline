@@ -12,12 +12,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/internal/metrolog"
 )
 
@@ -201,7 +201,7 @@ func errorText(stack string) string {
 }
 
 // hermesFrameRx is a frame of a stack in Hermes' words: "    at waterPlant (http://HOST:PORT/index.bundle//&platform=ios:94852:23)".
-var hermesFrameRx = regexp.MustCompile(`^\s+at (.*?) ?\((.*):([0-9]{1,9}):([0-9]{1,9})\)$`)
+var hermesFrameRx = lazyre.New(`^\s+at (.*?) ?\((.*):([0-9]{1,9}):([0-9]{1,9})\)$`)
 
 // stackFrames are the frames of an error's stack. ours is false when one is of a bundle that came through another phone's front: each phone
 // dials an address of its own.
