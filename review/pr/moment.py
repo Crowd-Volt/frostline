@@ -239,7 +239,7 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
     marks = None if deaf else marks
     for f in flows:
         f.ran = [[n for n in names if n != sign] for names in f.ran]
-    words, sometimes = ask.sentences(str(pull.get('title') or ''), str(pull.get('body') or '')), []
+    words, sometimes = ask.sentences(str(pull.get('title') or ''), ''), []   # the title says what it is about, a long text names everything
     found = merged([m for f in flows for m in moments(f, aside, marks or {}, known, words, sometimes)])
     there = reached(flows, marks)
     through = sum(not (a['stopped'] and a['stopped']['side'] == 'before') for a in answers)
@@ -247,7 +247,8 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
         aside += [{'what': m['says'], 'why': 'the changed code never ran', 'flow': m['flow']['key'], 'step': m['step']} for m in found]
         state, found = 'not_reached', []
     else:
-        state = 'broke' if any(m['harm'] < HARM['place'] for m in found) else 'changed' if found else 'part' if there['never'] or there['uses'] else 'same'
+        looked = [f for f in flows if not there['known'] or f.ran_before(len(f.a['screens']))]   # the steps in which the change ran
+        state = 'broke' if any(m['harm'] < HARM['place'] for m in found) else 'changed' if found else 'part' if there['never'] or there['uses'] or looked and all(f.both_stop() for f in looked) else 'same'
     for m in found:
         m.pop('screens')
     left = [answer.text(x, 300) for x in came.get('not_looked') or [] if isinstance(x, str)]

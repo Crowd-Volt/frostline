@@ -126,7 +126,7 @@ change reached, the one step where the two versions part, what else differs in o
 
 - `state` is the first that holds: `broke` (the new version ends, shows an error, or cannot finish steps that the old one finishes), `changed` (the two part somewhere), `not_reached`
   (the changed code ran in no play, or nothing got far enough to tell), `part` (nothing a person sees differs, and only some of
-  the changed places ran, or only places that use what changed: nobody looked at the others, and the change may show there), `same` (all of it ran, or nobody can tell, and nothing a person sees differs), `none` (there is no evidence to read).
+  the changed places ran, or only places that use what changed, or neither version got to the end of any steps in which they ran: nobody looked at the others, and the change may show there), `same` (all of it ran, or nobody can tell, and nothing a person sees differs), `none` (there is no evidence to read).
   A change that was not reached is `not_reached` also when something else differs: then `changes` is empty and the rest is in `set_aside`.
 - `reached.known` is false when nobody can tell: the app was not marked. `marks` are the places the change wrote and `ran` those that ran in the new version in any play; `never` names up to
   twenty of the others. `stopped` is `{"flow", "step", "label", "says", "side"}` of the nearest flow that did not get to its end; `side` is
@@ -138,7 +138,7 @@ change reached, the one step where the two versions part, what else differs in o
 - `before` and `after` are the two ends of that step; one is null when that version never came there. `picture` is a file of the evidence. `place` is the name that the app gives its page
   (`--place PREFIX`, the beginning of a label that holds it), null when it has none.
 - `part` is the box of what differs on each side, null when it is the whole screen. `with` are other differences of the same cause, `also` the other flows that show the same.
-- `sometimes` are things that the pull request names and that differ now and then, on the way after the changed code ran, where the old version also differs from itself: a change to something that came and
+- `sometimes` are things that the pull request's title names and that differ now and then, on the way after the changed code ran, where the old version also differs from itself: a change to something that came and
   went looks like this. No finding, and worth a look.
 - `set_aside` is what was seen and is not the change's doing, each with the reason. Nobody has to read it, and it is never dropped without a word.
 

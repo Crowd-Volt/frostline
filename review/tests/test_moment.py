@@ -69,8 +69,11 @@ class Moment(Folder):
 
     def test_both_stopped_is_not_the_old_version_alone(self) -> None:
         a = shop(stopped={'side': 'before', 'step': 'tap Pay', 'why': 'step', 'says': 'no “Pay”', 'screen': 2, 'on_screen': []})
-        got = self.one(a)
-        self.assertEqual((got['changes'], got['reached']['stopped']['side']), ([], 'both'))
+        ran = {'ran': [[], ['p0', 'p1'], []]}
+        got = self.one({**a, **ran}, marks=MARKS)
+        self.assertEqual((got['changes'], got['reached']['stopped']['side'], got['state']), ([], 'both', 'part'))
+        self.assertEqual(self.one({**a, **ran}, {**shop(name='Other'), **ran}, marks=MARKS)['state'], 'same')   # other steps got to their end
+        self.assertEqual(self.one({**a, **ran}, {**shop(name='Other'), 'ran': [[], [], []]}, marks=MARKS)['state'], 'part')   # and never ran it
 
     def test_a_place_that_uses_the_change_is_not_the_change(self) -> None:
         marks = {'whole': True, 'marks': [{**MARKS['marks'][0], 'why': 'uses PRICES'}]}
