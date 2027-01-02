@@ -210,7 +210,7 @@ type receipt struct {
 // runs says that the process the receipt names still runs, by its inode, which needs no /proc; without one by what /proc says of it.
 func (r *receipt) runs() bool {
 	if r.Ino != 0 {
-		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		boot, err := readBounded("/proc/sys/kernel/random/boot_id", 4096)
 		return err == nil && strings.TrimSpace(string(boot)) == r.Boot && events.Runs(r.PID, r.Ino)
 	}
 	actual, state, err := processIdentity(r.PID)
