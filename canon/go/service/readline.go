@@ -52,7 +52,7 @@ func (r *readLines) enter(ctx context.Context, stopped <-chan struct{}, uid uint
 		refused = Fail(ClassServiceRestarting, "the Frostline service is restarting; nothing was sent")
 	case <-over.C:
 		refused = limitRefusal("queue-full", fmt.Sprintf("this account already runs %d reads like this one; waited %s for one to end; nothing was sent", ReadsAtOnce, wait.Round(100*time.Millisecond)),
-			Limit{Name: "reads", Scope: "account", Value: ReadsAtOnce, Used: ReadsAtOnce, WaitedMS: int(wait.Milliseconds())}, whenOneEnds(), "")
+			Limit{Name: "reads", Scope: "account", Value: ReadsAtOnce, Used: ReadsAtOnce, WaitedMS: int(wait.Milliseconds())}, askAgain(), "")
 	}
 	gone()
 	return nil, refused

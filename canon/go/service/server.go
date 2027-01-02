@@ -463,9 +463,12 @@ func (w frameWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// whyText is a refusal that says why, as a person reads it: what, why, and the way on when it has one.
+// whyText is a refusal as a person reads it: what, why when it says so, and the way on when it has one.
 func whyText(message string, f *Failure) string {
-	text := "frostline: " + message + "\n  " + f.Why + "\n"
+	text := "frostline: " + message + "\n"
+	if f.Why != "" {
+		text += "  " + f.Why + "\n"
+	}
 	for _, line := range f.Said().Lines() {
 		text += line + "\n"
 	}
@@ -484,10 +487,8 @@ func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure
 		// a script's caller parses stdout (see deny): the object has the public class, as the pipeline's answer does
 		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code).Said(string(c.device)))
 		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
-	case f.Why != "": // a refusal that says why says the way on too
+	default: // a person reads the way on too, as a script does in the object
 		_ = c.send(wire.Err{B64: []byte(whyText(e.Message, f))})
-	default:
-		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n")})
 	}
 	_ = c.send(wire.Exit{Code: ExitFor(f.Class), Error: e})
 }
@@ -509,12 +510,12 @@ func (s *Server) handle(raw *net.UnixConn) {
 	}
 	if !s.takeSlot(kuid) {
 		s.refuse(c, "", wire.OutputHuman, limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline connections open; retry when one ends", MaxConnsPerUID),
-			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, whenOneEnds(), ""))
+			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, askAgain(), ""))
 		return
 	}
 	defer s.dropSlot(kuid)
 	if !s.admitting.TryAcquire() {
-		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections; try again"))
+		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections").WithStep(askAgain()))
 		return
 	}
 	admitted := false
