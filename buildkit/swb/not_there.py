@@ -243,6 +243,12 @@ def listed(text, key):
             yield from ('\n'.join(map(str.strip, below[at:end])) for at, end in zip(starts, [*starts[1:], None]))
 
 
+def makes_project(folder, name):
+    """The project's own script that sets NAME in the environment and runs XcodeGen after that, as its developers do"""
+    runs = re.compile(r'^\s*(?:export\s+)?%s=.*^\s*(?:exec\s+)?xcodegen\b' % re.escape(name), re.M | re.S)
+    return next((one for one in files(folder, 2, lambda one: one.suffix == '.sh') if runs.search(one.read_text(errors='replace'))), None)
+
+
 def included(folder):
     """What XcodeGen will stop at in the project.yml of FOLDER: files and folders that it names and that are not there, and names from the environment that nobody has set"""
     text = (folder / 'project.yml').read_text(errors='replace')
@@ -258,5 +264,10 @@ def included(folder):
     # Of the sources a whole folder that is missing is one thing, and not each file in it.
     gone = files_named + [next((up for up in reversed(one.parents) if up.is_relative_to(folder) and not up.exists()), one) for one in paths]
     top = top_of(folder)
+    # In an identifier the name can be a setting of the Xcode project as well, so there a script has to say that it is none.
+    names = [one for one in dict.fromkeys(re.findall(r'\$\{([A-Z][A-Z\d_]*)\}', ' '.join(re.findall(r'\b(?:PRODUCT_BUNDLE_IDENTIFIER|bundleIdPrefix):(.*)', text)))) if one not in os.environ]
+    script = next(((name, made) for name in unset[:1] + names for made in [makes_project(folder, name)] if made), None)
     said = ['project.yml takes %s from the environment, and nobody has set it. %s' % (unset[0], do_as_they_say(top, unset[:1]))] if unset else []
+    if script:
+        said = ['project.yml takes %s from the environment, and nobody has set it. %s sets it and runs XcodeGen: run that one instead' % (script[0], script[1].relative_to(top))]
     return ''.join('. Before that: ' + one for one in said + [missing(folder, gone)] if one)
