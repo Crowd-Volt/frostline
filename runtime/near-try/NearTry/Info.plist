@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.frostline.NearTry</string>
+	<key>CFBundleName</key>
+	<string>NearTry</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>To find itself</string>
+	<key>NSBonjourServices</key>
+	<array><string>_preflight_check._tcp</string><string>_frostnear._tcp</string><string>_frostnobody._tcp</string></array>
+</dict>
+</plist>

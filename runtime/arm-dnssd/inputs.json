@@ -132,6 +132,14 @@
       "before_sha256": "8faf4364b65b8a85fb122c44946f4054d3c4ea72e930a1aedd42f4a8df2ab306",
       "after_sha256": "21e3cb51b8872993879ceb21d97814a5f2bb7675658c0960ed7761f0b4a2635b",
       "reason": "Upstream's SIGHUP only adds the servers of the resolver file behind the ones it has: the daemon goes on asking the old one first, and a name that only the new one knows is not found. uDNS_SetupDNSConfig replaces them (it asks mDNSPlatformSetDNSConfig, patch 0006)."
+    },
+    {
+      "file": "patches/0008-leave-out-an-interface-that-programs-cannot-name.patch",
+      "sha256": "ea92b00b2d4bba4238109f213d91162ccaa5b59d8672450eabc0761fb06f95c7",
+      "source": "mDNSPosix/mDNSPosix.c",
+      "before_sha256": "9720a8cea7947951b6a2de7b2e1f30f97facab38a9ab9295ce9b0e3bf0eb9956",
+      "after_sha256": "4c61ce414a7476e55aeda5cf486c311d8c2d4dc8e24a9c05a0598cc6a05ad728",
+      "reason": "A program on the device is told of the machine's interfaces with an IPv4 address and of no others. The daemon also answered over those with an IPv6 address alone (the host's end of each container's veth), and Apple's NWBrowser, which cannot name such an interface, then tells the app of no service at all. Leave them out."
     }
   ]
 }
