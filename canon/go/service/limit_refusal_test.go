@@ -2,8 +2,11 @@ package service
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
+
+	"frostline/domain/device"
 )
 
 // TestCallShareRefusalNamesTheLimit: a call over the account's share answers busy with the limit it hit, the next step and how the
@@ -63,5 +66,28 @@ func TestBoxAndDeviceRefusalsNameTheLimit(t *testing.T) {
 	f := busyAnswer("queue-full", "d1")
 	if !strings.Contains(string(f.Printed("tap")), `"limit":{"name":"device-queue","scope":"device","value":16}`) {
 		t.Fatalf("device refusal = %s", f.Printed("tap"))
+	}
+}
+
+// TestABusyThatEndsByItselfSaysToAskAgain: an inbox that is full is empty a moment later, and `device list`, the way on of any busy, does
+// not help there. A wedged device stays wedged until the call that holds it ends, so it does not say to ask at once.
+func TestABusyThatEndsByItselfSaysToAskAgain(t *testing.T) {
+	for reason, want := range map[device.Busy]bool{device.QueueFull: true, device.InboxFull: true, device.Wedged: false, device.Occupied: false} {
+		said := busyAnswer(reason, "d1").For("d1").Said()
+		if got := said.Hint == againHint && said.Next == ""; got != want {
+			t.Errorf("%s says %+v: to ask again %v, want %v", reason, said, got, want)
+		}
+	}
+}
+
+// TestTheSkillNamesTheHintToAskAgain: an agent repeats a call for these words and for no other busy, so the two stay the same.
+func TestTheSkillNamesTheHintToAskAgain(t *testing.T) {
+	skill, err := os.ReadFile("../../docs/agent/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	words, _, _ := strings.Cut(againHint, " in a moment")
+	if !strings.Contains(string(skill), "`hint` says \""+words+"\"") {
+		t.Errorf("the skill does not name the hint %q", words)
 	}
 }

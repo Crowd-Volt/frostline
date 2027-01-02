@@ -55,8 +55,12 @@ type Limit struct {
 	WaitedMS int `json:"waited_ms,omitempty"`
 }
 
-// whenOneEnds is the way on past a cap: the calls that hold it end by themselves, and no command makes room for one more.
-func whenOneEnds() nextstep.Step { return nextstep.Words("repeat the call when one of them ends") }
+// againHint is the way on of a refusal that goes away by itself: the same call is right, only later. The skill names these words: a
+// busy without them (a locked phone, an app in the background, a phone that runs another app) stays busy however often it is asked.
+const againHint = "ask the same again in a moment; nothing was sent"
+
+// askAgain is the way on past a cap: the calls that hold it end by themselves, and no command makes room for one more.
+func askAgain() nextstep.Step { return nextstep.Words(againHint) }
 
 // limitRefusal is busy for a call one of the core's caps refused: besides the reason it names the limit, the next step and, when
 // there is one, how the limit is raised (raise ""). The object carries reason too, so a JSON caller reads it beside the limit.
@@ -81,14 +85,14 @@ func (b *box) take(uid uint32, store bool) (release func(), refused *Failure) {
 	if store {
 		if b.stores >= StoreBound || b.storeBy[uid] >= MaxStorePerUID {
 			return nil, limitRefusal("queue-full", fmt.Sprintf("the store already has its limit of calls queued (%d on the box, %d for an account); nothing was sent", StoreBound, MaxStorePerUID),
-				Limit{Name: "store-calls", Scope: "box", Value: StoreBound, Used: b.stores}, whenOneEnds(), "")
+				Limit{Name: "store-calls", Scope: "box", Value: StoreBound, Used: b.stores}, askAgain(), "")
 		}
 		b.stores++
 		b.storeBy[uid]++
 	} else {
 		if b.total >= MaxAdmitted {
 			return nil, limitRefusal("box-full", fmt.Sprintf("the box already runs its limit of %d calls; nothing was sent", MaxAdmitted),
-				Limit{Name: "box-calls", Scope: "box", Value: MaxAdmitted, Used: b.total}, whenOneEnds(), "")
+				Limit{Name: "box-calls", Scope: "box", Value: MaxAdmitted, Used: b.total}, askAgain(), "")
 		}
 		b.total++
 	}
