@@ -1489,6 +1489,12 @@
     "digest": "05d36af983870a9ee59e55cc2a2131d0184de88e4c17f1ce43fcb531b6681e12"
    }
   },
+  "runtime/linux-ui-observer/line_look.m": {
+   "offset": {
+    "count": 8,
+    "digest": "8427e7121f7e121eea17b32ec0a7541eb0e2b732041a73ea8886b96915b16c68"
+   }
+  },
   "runtime/linux-ui-observer/passthrough_gate.m": {
    "version": {
     "count": 2,

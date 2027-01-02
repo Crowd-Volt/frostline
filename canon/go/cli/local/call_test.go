@@ -472,7 +472,7 @@ func (w *endsAtFirstWord) Write(said []byte) (int, error) {
 // test until it is put on one side: only one that cannot start a phone, by no argument and no detour, may go on.
 var besideAnUpdate = map[bool][]string{
 	true: {
-		"app list", "autopsy", "device accessibility", "device appearance", "device ask", "device background-task", "device bluetooth", "device camera",
+		"app list", "autopsy", "device accessibility", "device appearance", "device ask", "device at", "device background-task", "device bluetooth", "device camera",
 		"device clipboard", "device conditions", "device face-id", "device foreground", "device haptics", "device hold", "device home", "device keyboard", "device list",
 		"device location", "device lock", "device media", "device memory", "device motion", "device posture", "device privacy", "device profile", "device push", "device release",
 		"device rotate", "device shake", "device types", "device unlock", "device web", "expect", "gesture", "key", "live", "logs", "look", "record",

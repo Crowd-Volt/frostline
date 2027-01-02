@@ -137,7 +137,7 @@ class Wiring(unittest.TestCase):
         off_the_main_thread = next(line for line in TEXT_INPUT.splitlines() if 'hasPrefix:@"net-"] ||' in line)
         for name, command, prefix in (('cpu_profile.m', 'fl_profile_command', 'profile-'), ('app_memory.m', 'fl_memory_command', 'memory-'),
                                       ('background_tasks.m', 'fl_background_command', 'task-'), ('web_page.m', 'fl_web_command', 'web-'),
-                                      ('haptics.m', 'fl_haptics_command', 'haptics-')):
+                                      ('haptics.m', 'fl_haptics_command', 'haptics-'), ('line_look.m', 'fl_line_command', 'line-')):
             self.assertEqual(RUN.count(f"'{name}')"), 1)
             self.assertIn(f'{command}(verb, argument, result)', TEXT_INPUT)
             self.assertIn(f'[verb hasPrefix:@"{prefix}"]', off_the_main_thread)

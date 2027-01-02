@@ -303,7 +303,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, web, haptics, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, web, haptics, at, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -423,6 +423,11 @@ def build_parser(
             group,
             "device haptics",
             "what a person would have felt: the app's taps, ticks and vibrations",
+        )
+        CU.catalog_parser(
+            group,
+            "device at",
+            "what the variables hold when the app comes by a line of its source",
         )
         CU.catalog_parser(
             group,

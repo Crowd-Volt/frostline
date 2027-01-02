@@ -158,6 +158,14 @@ REACHES = {
         "timeout": "none",
     },
     "device haptics": {},
+    "device at": {
+        "place": "none",
+        "tap": "none",
+        "times": "none",
+        "timeout": "none",
+        "step": "none",
+        "places": "none",
+    },
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",

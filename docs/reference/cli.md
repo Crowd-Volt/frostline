@@ -377,6 +377,7 @@ Commands
   background-task  run a background task of the app now, or list those it registered
   web              the page in the app's web view: run a script in it, or read its console
   haptics          what a person would have felt: the app's taps, ticks and vibrations
+  at               what the variables hold when the app comes by a line of its source
   location         set a location or a route
   keyboard         use another app's keyboard
   accessibility    text size, contrast, less motion

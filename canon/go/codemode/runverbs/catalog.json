@@ -54,6 +54,7 @@
   "device background-task",
   "device web",
   "device haptics",
+  "device at",
   "device motion",
   "device camera",
   "device bluetooth",

@@ -243,6 +243,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			defer func() { shown.Flush(); app.stdout = shown.Out }()
 		}
 		app.contextName = contextName
+		if code, handled := app.routeAt(ctx, tokens, jsonMode, contextName, string(device)); handled {
+			return code
+		}
 		if code, handled := app.routeCompare(ctx, tokens, jsonMode, contextName, string(device)); handled {
 			return code
 		}

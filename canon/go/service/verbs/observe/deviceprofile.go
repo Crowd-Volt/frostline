@@ -268,9 +268,9 @@ func profileHuman(reply *object) string {
 	return strings.Join(lines, "\n")
 }
 
-// profileNatives are `device profile`, `device memory`, `device background-task`, `device web` and `device haptics`.
+// profileNatives are `device profile`, `device memory`, `device background-task`, `device web`, `device haptics` and `device at`.
 func (v *Verbs) profileNatives() []service.Native {
 	return []service.Native{{Name: "device profile", Handle: v.cpuProfile, Repeat: service.Converges}, {Name: "device memory", Handle: v.memory, Repeat: service.Converges},
 		{Name: "device background-task", Handle: v.backgroundTask, Repeat: service.Converges}, {Name: "device web", Handle: v.webPage, Repeat: service.Converges},
-		{Name: "device haptics", Handle: v.haptics, Repeat: service.Converges}}
+		{Name: "device haptics", Handle: v.haptics, Repeat: service.Converges}, {Name: "device at", Handle: v.atLine, Repeat: service.Converges}}
 }

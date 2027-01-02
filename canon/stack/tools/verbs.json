@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, web, haptics, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, background-task, web, haptics, at, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -10273,6 +10273,163 @@
     }
    ]
   },
+  "device at": {
+   "exposure": "cli-only",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device at", "free"],
+   "skill": false,
+   "path_verb": true,
+   "cli_only": "it reads the debug information in the build folder on your machine, which the script's sandbox does not see: run frostline device at FILE:LINE in a shell",
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "place",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "the source line, as App.swift:42 or Cart/Cart.swift:42. A line without code stands for the next one that has some",
+     "metavar": "FILE:LINE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "tap",
+     "flags": ["--tap"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "tap this control when the breakpoint is set, and then wait for the line",
+     "metavar": "LABEL",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "times",
+     "flags": ["--times"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "how many times the app may come by before you get the answer: 1 to 20, default 1",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "timeout",
+     "flags": ["--timeout"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "how long to wait for the app to come by, in seconds: up to 240, default 30",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "step",
+     "flags": ["--step"],
+     "action": "store",
+     "type": "str",
+     "choices": ["files", "set", "take"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "one of the three steps that this command does by itself",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "places",
+     "flags": ["--places"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "for --step set: where the line is, as the command worked it out",
+     "metavar": "JSON",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device at",
+    "description": null,
+    "epilog": "examples:\n  frostline device at Cart.swift:42 --tap \"Add\"   (what the variables hold there, and who called it)\n  frostline device at Cart.swift:42 --times 5   (waits for five passes of a loop)\nThe app runs on: it stops for the few milliseconds that the reading takes, and no debugger is attached. It works for Swift, in functions, closures and async functions of your own app. The build needs its debug information, and the folder where it was built: a Debug build of Xcode or flb has both, on the machine that made it. What the compiler keeps nowhere at that line is not listed; a Release build keeps little.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7]}
+    ],
+    "mutex": []
+   },
+   "guesses": [
+    {
+     "words": ["breakpoint", "lldb", "debugger", "variables", "locals"],
+     "cli": "frostline device at FILE:LINE   (what the variables hold there)"
+    }
+   ]
+  },
   "device motion": {
    "exposure": "namespace",
    "site": "box",
@@ -14320,7 +14477,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "background-task", "web", "haptics", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "background-task", "web", "haptics", "at", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -14369,6 +14526,7 @@
       {"name": "background-task", "help": "run a background task of the app now, or list those it registered", "metavar": "background-task"},
       {"name": "web", "help": "the page in the app's web view: run a script in it, or read its console", "metavar": "web"},
       {"name": "haptics", "help": "what a person would have felt: the app's taps, ticks and vibrations", "metavar": "haptics"},
+      {"name": "at", "help": "what the variables hold when the app comes by a line of its source", "metavar": "at"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},

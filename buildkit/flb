@@ -360,7 +360,7 @@ class Project:
         linked = [info, *self.entitlements(info)]
         if read_json(self.work / 'linked.json') != linked:
             made.unlink(missing_ok=True)
-        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, '-Onone' if self.config == 'Debug' else '-O', *self.swift_words, '-incremental',
+        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, *(['-Onone', '-g'] if self.config == 'Debug' else ['-O']), *self.swift_words, '-incremental',
              '-output-file-map', self.work / 'outputs.json', '-j%s' % self.jobs, *sources, *linked[1:],
              *self.versions(info), '-o', made], self.work / self.own_log, env=self.environment(info))
         for path, value in (('sources.json', now), ('linked.json', linked)):

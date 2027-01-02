@@ -413,6 +413,8 @@ func (r *run) human(reply *object) service.Reply {
 		text = profileHuman(reply)
 	case r.verb == "device background-task":
 		text = taskHuman(reply)
+	case r.verb == "device at":
+		text = string(encode(reply)) // the command writes the words (cli/atline)
 	case r.verb == "device haptics":
 		text = hapticsHuman(reply)
 	case r.verb == "device web":
