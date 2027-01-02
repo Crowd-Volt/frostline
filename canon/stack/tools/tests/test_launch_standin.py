@@ -640,14 +640,15 @@ class WithoutAPython(StandIns):
                     self.assertEqual(said[0], said[1])
 
 
+# it writes past Python's buffer: the stop can come before the write of 'up' has returned, and a print inside a print is an error
 WORKER = """
-import signal, sys, time
+import os, signal, sys, time
 def stop(*_):
-    print('told', flush=True)
+    os.write(1, b'told\\n')
     if sys.argv[1] == 'ends':
         sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
-print('up', flush=True)
+os.write(1, b'up\\n')
 while True:
     time.sleep(60)
 """

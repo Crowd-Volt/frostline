@@ -822,6 +822,8 @@ def units_process(names, *, base, env, result, legacy=False, stopped=None, on_st
 # leaves behind is still named with the test that made it.
 
 DURATIONS_FILE = REPO / 'canon/ci/test_durations.json'   # {"suites": {suite: {file: seconds}}}, written by --record-durations
+# The times must come from one machine, or from parts whose machines' speeds are taken out: GitHub's arm64 machines are not equally fast. MEASURED
+# 2027-01-02: the same files took 1.2 times the CPU seconds of our own machine in two parts of a run and 0.8 times in the other two.
 MAX_WORKERS = int(os.environ.get('FROSTLINE_PR_CHECK_MAX_WORKERS') or 8)   # test processes at once, one check, an empty box
 WORKERS_PER_CPU = float(os.environ.get('FROSTLINE_PR_CHECK_WORKERS_PER_CPU') or 1.0)   # test processes per CPU, shared out among the checks
 EXTRA_FACTOR = float(os.environ.get('FROSTLINE_PR_CHECK_EXTRA_FACTOR') or 2.0)   # beyond its share a check may run up to this many times it...
