@@ -1,6 +1,6 @@
 # flmslc: MSL source → AIR for `newLibraryWithSource:`
 
-**Opt-in, lab proof.** MapLibre (and any app that calls `-[MTLDevice newLibraryWithSource:options:error:]`) builds its
+MapLibre (and any app that calls `-[MTLDevice newLibraryWithSource:options:error:]`) builds its
 shaders from Metal Shading Language source at run time. Before flmslc the layer refused that call, and MapProbe43 showed
 only the clear colour. `flmslc` compiles MSL with **upstream clang 19** (Apache-2.0 WITH LLVM-exception) and **our own**
 `metal_stdlib` prelude into AIR-shaped LLVM 19 bitcode in a metallib, which the layer loads like any other library.
@@ -75,8 +75,8 @@ flmslc.py serve <cache>                          (host process, outside the app)
   two flag sets a served compile uses (with and without `-fms-extensions`), named by the flags and the clang and prelude
   files, from kit files only, by clang in a child confined as a worker is; workers may read `pch/` and never write it.
   clang then loads it instead of parsing the 260 KB prelude in every compile: 140 ms less of a ~190 ms clang step on
-  a test box, the same IR. A cold cache (every new receipt) matters because the app waits for each library: CV's event page
-  asks for 17 in a row as its checkout sheet first appears. A PCH that fails to build, or that clang refuses, leaves the
+  a test box, the same IR. A cold cache (every new receipt) matters because the app waits for each library: one app's
+  page asks for 17 in a row as a sheet first appears. A PCH that fails to build, or that clang refuses, leaves the
   compile on `-include`.
 - **A new receipt's cache is prewarmed** (`prewarm_list`, 12-16). An ok key keeps its request beside its library
   (`<key>.json`, counted in the cache's caps). A service whose `req/` is idle compiles the newest other cache's kept
@@ -172,10 +172,9 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
 
 | # | item | days |
 |---|---|---|
-| 1 | ship form: done (`flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/flmsl/<receipt>` for the session and run.py passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin comes from the kit; `frostline doctor` reports `indium_metal.msl_source_compilation` | done |
 | 2 | a real-style test: MapProbe43 covers background/fill/line/circle; symbols (text, icons), raster, hillshade, fill-extrusion, heatmap need a style with glyphs/sprites/raster tiles served locally, then fix what draws wrong | 2–3 |
 | 3 | the two coverage failures (byte-sliced locals in Iridium; nothing for the `half(float4)` variant unless seen) | 0.5 |
-| 4 | `half` in buffers (a storage type distinct from the compute type), `packed_*` types, bool vectors, `texture2d_array`/cube/depth methods, `read`/`write` access textures, threadgroup memory and kernel builtins beyond `thread_position_in_grid` | 2–3 |
+| 4 | math functions that are not there yet: `acosh`, `asinh`, `atanh`, `cospi`, `sinpi`, `tanpi`, `divide`, `exp10`, `fdim`, `ilogb`, `log10`, `nextafter`, and `min3`, `max3`, `median3` with their `f` forms | not estimated |
 | 5 | compile in parallel (MapLibre asks for 6 libraries at once on first frame: ~0.9 s serial now); optionally ship a pre-warmed cache for MapLibre's known sources | 0.5 |
 | 6 | an upstream-ready form for Indium (`indium/tools/mslc`?) after the maintainers' sign-off | — |
 
@@ -185,11 +184,11 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
   hex of SHA-256 over flmslc.py, the prelude, the stubs, the plugin source and make-metallib.py), `cache_dir`
   (`$FROSTLINE_STATE/flmsl/<receipt>`), `ensure_cache` (the cache, `req/` and `tmp/`: 0700 directories of the launch user,
   never followed links), `kit_plugin` (see above), `start`/`stop` (own process group; SIGTERM, then SIGKILL after 5 s).
-- `canon/stack/runner/launch.py`, installed kits, variant `indiummetal`: when `check` passes, launch.py makes the cache
+- `canon/stack/runner/launch.py`, installed kits, an app with the Metal layer: when `check` passes, launch.py makes the cache
   (`ensure_cache`), the plan carries `flmsl` and run.py `--msl-cache` grants `req/` and gives the app child
   `FROSTLINE_INDIUM_MSL_CACHE` (a host path); the launch worker starts the service before the runner and stops it
   when the runner ends, whatever happened. Missing tools: one line on stderr, and the layer refuses `newLibraryWithSource:`.
-- `frostline doctor`: `indium_metal.msl_source_compilation` = the `check` result. Opt-in only; nothing changes without the variant.
+- `frostline doctor`: `indium_metal.msl_source_compilation` = the `check` result. It runs for every app that gets the Metal layer.
 - MEASURED on a test box (M): `flmsl_service.py serve-once` built the plugin and compiled a probe library (16.7 s cold, 552 ms for the library);
   the worker template from launch.py started the service, a runner's request compiled in 0.15 s, and no service process was left.
 
@@ -220,7 +219,7 @@ MEASURED: reflection retains air.texture, air.location_index (index and count 1)
 
 MEASURED: positive scalar/vector reverse-bit, 3D read/write/sample, depth-array read/sample and depth-cube sample fixtures translate and validate with the unchanged 4.34 checker. Additional AIR value probes cover cube reads, cube/array gathers and dimension/array queries, whose new call forms still require runtime translation coverage. Those probes establish argument forwarding and return/lane handling; they do not establish GPU sampling or gather texel order.
 
-MEASURED inherited 16-bit limits (unchanged by this batch): `ushort v=65535; v+=1;` stores 65536, and `ushort v=1; v<<=16;` also stores 65536. Both operate on the widened 32-bit representation instead of truncating the assignment to 16 bits. On this compiler's unmodified base, the Metal names popcount, clz and ctz are not provided and fail as undeclared identifiers; they do not currently return a measured 32-bit answer. This batch does not add or repair them, shifts or wrap-around. Half computation remains float.
+MEASURED inherited 16-bit limits (unchanged by this batch): `ushort v=65535; v+=1;` stores 65536, and `ushort v=1; v<<=16;` also stores 65536. Both operate on the widened 32-bit representation instead of truncating the assignment to 16 bits. This batch does not repair shifts or wrap-around. Half computation remains float.
 
 ## Measured depth comparison ABI
 

@@ -15,7 +15,7 @@ projects (each pinned by version and sha256), and which you supply yourself.
 | | |
 |---|---|
 | Build machine | ARM64 (`aarch64`) Linux, Ubuntu 24.04 arm64. The machine requirements in [docs/install.md](docs/install.md) section 1 apply, as the build installs and runs its own launches |
-| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), `golang-go` (any Go from 1.21 on: it fetches the pinned one itself), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it |
+| Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), `golang-go` (any Go from 1.21 on: it fetches the pinned one itself), `pkgconf`, `libllvm19` and `libdrm2` (the Vulkan driver is built and run once), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it |
 | Disk | About 70 GB free: your runtime copy (17 GB), the core build (about 25 GB: its work folder 16 GB, then compose copies the sources twice and builds), our dylibs' toolchain (about 6 GB), the derived inputs (about 340 MB), the kit stage and the archive |
 | Network | Outbound HTTPS to the open source hosts in section 3. Nothing in this build contacts Apple |
 | From you | An iOS 26.5 (build 23F77) arm64 simulator runtime, and the iOS 27.3 simulator SDK of Xcode 27.3 (section 2) |
@@ -39,7 +39,7 @@ changed a file, is refused.
 **The iOS 27.3 simulator SDK, from Xcode 27.3 (its build 24C60).** Our helper dylibs, the XCTest helper and the small
 programs that a start of a device links are our code, but they are compiled and linked against Apple's simulator SDK.
 The SDK comes with Xcode, which Apple offers to anyone with an Apple account. Its version has nothing to do with the iOS
-that a device runs: the runtime above stays iOS 26.5, and everything built with the SDK asks for iOS 15.1 or later.
+that a device runs: the build reads the iOS 26.5 runtime alone, and everything built with the SDK asks for iOS 15.1 or later.
 `canon/stack/kit/ours.lock.json` (`sdk.version`) names the version, and the build refuses another one, as the dylibs
 would not be the pinned bytes. Copy
 `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk` to the build
@@ -58,7 +58,7 @@ Every download is checked against its sha256 before use; a mismatch stops the bu
 | Component | Version | Licence | From | sha256 | Used for |
 |---|---|---|---|---|---|
 | Darling (fork) | commit `b91f0948c47a` | GPL-3.0 and component licences | github.com/kkHAIKE/darling (`runtime/arm-bootstrap/inputs.lock.json`) | git commit + tree pins | the core, with our patch series (`canon/darling/series`) |
-| Swift toolchain | 6.3.3 | Apache-2.0 | download.swift.org | `47126395429653fa…` | clang for the core and our helper dylibs |
+| Swift toolchain | 6.3.3 | Apache-2.0 | download.swift.org | `47126395429653fa…` | clang for the core, our helper dylibs and the Vulkan driver |
 | Boost (Ubuntu) | 1.83.0-2.1ubuntu3.2 | BSL-1.0 | launchpad.net | per package in `runtime/arm-bootstrap/inputs.lock.json` | the core's build tools |
 | Go toolchain | go1.25.14 | BSD-3-Clause | go.dev (the Go command's own toolchain download, checked by Go's checksum database) | Go's own | `frostline` and the core service |
 | LZFSE | commit `e634ca58b482` | BSD-3-Clause | github.com/lzfse/lzfse | `ca98aa6644d44500…` | the runtime image decoder |
@@ -68,15 +68,17 @@ Every download is checked against its sha256 before use; a mismatch stops the bu
 | CanvasKit (built from Skia) | Skia `66108990f8f6` (canvaskit-wasm 0.42.0), emsdk 4.0.7 | BSD-3-Clause (its linked libraries: `stack/canvaskit/NOTICES.txt`) | skia.googlesource.com `skia` (`fetch_canvaskit.py --build`) | wasm `160f316c8d87…` | the live canvas draws device scenes in the browser |
 | CanvasKit build toolchain (build only, never shipped) | gn `b2afae12…`, ninja 1.12.1.chromium.4, emscripten 4.0.7 (`ef4e9ced…`), node 20.18.0, Temurin JRE 21.0.13.1 (arm64) | BSD-3-Clause, Apache-2.0, MIT/NCSA, MIT, GPL-2.0 with Classpath exception | chrome-infra-packages.appspot.com, storage.googleapis.com/webassembly, github.com/adoptium | per machine in `canon/stack/kit/fetch_canvaskit.py` `TOOLCHAIN` and `JRE_SHA256`; emscripten's npm packages by its package-lock.json integrity | builds canvaskit.js and canvaskit.wasm; Skia's own fetch scripts never download them |
 | Vulkan loader (Ubuntu `libvulkan1`) | 1.3.275.0-1build1 | Apache-2.0 | launchpad.net | `9459488a53ead304…` | the software Metal layer |
-| Mesa lavapipe (Ubuntu `mesa-vulkan-drivers`) | 25.2.8-0ubuntu0.24.04.4 | MIT | launchpad.net | `f79fedc658ca9c39…` | the software Metal layer |
+| Mesa lavapipe (Ubuntu's source package `mesa`, with our patches in `runtime/lavapipe/patches`) | 25.2.8-0ubuntu0.24.04.4 | MIT | launchpad.net | `097842f3e49d9968…` | the software Metal layer: its Vulkan driver, which `build_ours.py` builds |
+| Indium | commit `15e3a7ba071f` | 0BSD | github.com/darlinghq/indium | git commit + tree | the software Metal layer, with our patches in `runtime/indium-metal/indium-patches` |
+| cctools-port and apple-libtapi (build only) | commits `904de2a71d4d` and `fa9443738c1a` | APSL-2.0; Apache-2.0 with LLVM exception | github.com/tpoechtrager | git commit + tree | `ld`, which links our helper dylibs |
 | ipsw | 3.1.742 | MIT | github.com/blacktop/ipsw releases | `18be07f5ffb3496a…` | the download kit's runtime setup only |
 | 7-Zip | 23.01 | LGPL-2.1 (+ unRAR restriction; RAR code unused) | 7-zip.org | `34e938fc4ba8ca6a…` | the download kit's runtime setup only |
 
 The full sha256 of each is in the file the component's fetch step reads: `canon/stack/setup/tools.json` (ipsw, 7-Zip),
 `canon/stack/tools/frostline_stream.py` (LZFSE), `runtime/arm-dnssd/inputs.json` (mDNSResponder),
 `canon/go/tools/typescript.py` (TypeScript), `canon/stack/kit/fetch_rnskia.py` (Skia headers), `canon/stack/kit/fetch_canvaskit.py` (CanvasKit),
-`canon/stack/derive-spec/spec.json` (Vulkan loader, Mesa) and `runtime/arm-bootstrap/inputs.lock.json` (Darling, Swift,
-Boost). Their notices are in `THIRD-PARTY-NOTICES`, which every kit carries.
+`canon/stack/derive-spec/spec.json` (Vulkan loader), `canon/stack/kit/lavapipe.lock.json` (Mesa, and the packages and tools it is built with),
+`canon/stack/kit/ours.lock.json` (Indium, cctools, Swift) and `runtime/arm-bootstrap/inputs.lock.json` (Darling, Swift, Boost). Their notices are in `THIRD-PARTY-NOTICES`, which every kit carries.
 
 ## 4. What is ours, in this tree
 
@@ -85,14 +87,14 @@ Boost). Their notices are in `THIRD-PARTY-NOTICES`, which every kit carries.
 - The Darling patch series and its build scripts (`canon/darling`).
 - The derive spec (`canon/stack/derive-spec`): for each input tree a launch needs, the path, mode, time and source of
   every entry, and Frostline's own files in those trees (our helper dylibs, the `libnetwork` re-export stub, the Vulkan
-  driver manifest and our iPhone 17 capabilities record, `canon/stack/capabilities`). The spec names Apple's runtime
+  driver and its manifest, and our iPhone 17 capabilities record, `canon/stack/capabilities`). The spec names Apple's runtime
   files by path and size. Their hashes are not in it: each one is a token that stands for a row of the runtime's
   canonical list, and the build fills it in from your own runtime.
 - The XCTest helper's source (`canon/stack/xct`).
 
 ## 5. The commands, in order
 
-Run them as an ordinary account (not root) in a clone of this repository, checked out at a release tag (`alpha-X.Y.Z`): the
+Run them as an ordinary account (not root) in a clone of this repository, checked out at a release tag (`vX.Y.Z`): the
 core's patch series must be that release's (see "Which series" below). Clone with git: a downloaded ZIP has no
 commit, and the core build needs one. Folders outside the clone hold everything the build makes; no step
 has a default folder, and each refuses without the one it needs. Replace `RUNTIME` with your `RuntimeRoot` folder and `SDK`
@@ -102,14 +104,13 @@ with your `iPhoneSimulator.sdk` folder.
 B=~/frostline-build                      # outside the clone
 mkdir -p "$B"/cache "$B"/work "$B"/ours
 
-# 1. The pinned upstream archives: the Ubuntu packages the input trees take two files from (Vulkan loader, Mesa lavapipe),
-#    the React Native Skia headers; and the live canvas's CanvasKit, built from Skia at its pinned commit (about 6 min and
+# 1. The pinned upstream archives: the Ubuntu package with the Vulkan loader, the React Native Skia headers; and the live canvas's CanvasKit, built from Skia at its pinned commit (about 6 min and
 #    4.3 GB of build tree on x86_64 Linux, once per pin; the result is byte-for-byte the pinned files)
 python3 canon/stack/kit/derive_inputs.py fetch --cache "$B"/cache
 python3 canon/stack/kit/fetch_rnskia.py "$B"/cache
 python3 canon/stack/kit/fetch_canvaskit.py "$B"/cache --build "$B"/skia
 
-# 2. Our helper dylibs, built from this tree against your SDK; each must equal its pin
+# 2. Our helper dylibs, built from this tree against your SDK, and the Vulkan driver; each must equal its pin
 python3 canon/stack/kit/build_ours.py toolchain --work "$B"/ours
 python3 canon/stack/kit/build_ours.py fetch     --work "$B"/ours
 python3 canon/stack/kit/build_ours.py build     --work "$B"/ours --sdk SDK
@@ -148,14 +149,14 @@ FROSTLINE_KIT_RELEASE=my-bootstrap bash canon/stack/kit/build.sh --inputs "$B"/i
 ```
 
 **Which series the core is built from.** `compose` with no `--series-at` uses the series `canon/darling/series-at.json`
-pins. The public tree's export of a release writes that record, so a clone of a release tag builds that release's series.
+pins. The commit that claims a release's number writes that record, so a clone of a release tag builds that release's series.
 It refuses, and names the file, when a pinned file differs from the record or from the commit you have checked out. To
 build a series of your own (a patch added or changed), commit it and pass `--series-at HEAD`. The core's records then say
 `"release_series": false`, and the kit is marked as not a release: `frostline version` and `frostline doctor` both say
 `NOT A RELEASE`.
 
-**Which seal the kit gets.** `build.sh` seals a tree build's core first. With `--release X.Y.Z` the seal is a release seal,
-which is refused unless the core's series is release X.Y.Z's. Without it the seal is a contributor seal, and the kit says
+**Which seal the kit gets.** `build.sh` seals a tree build's core first. With `--release X.Y.Z` (the kit's number, as 4.42.0) the seal is a release seal,
+which is refused unless the core's series is that release's. Without it the seal is a contributor seal, and the kit says
 it is not a release. Only official releases pass `--release`.
 
 **`--bootstrap`.** A kit built with no `record` input (the recorded prebuilt store: every clang/ld step a launch runs,
@@ -182,7 +183,7 @@ refuses, and says why, when:
 your home folder to fixed names (`/frostline/core`, `/frostline/toolchain`, `/frostline/deps`, `/frostline/work`,
 `/frostline/user`), so debug info, `__FILE__` and lambda names carry none of your paths. `record` reads each of the seven
 artifacts and refuses, naming the artifact, one that still holds any `/home/` or one of those folders. The official release build
-builds each release's core with these same commands, from the release's public export.
+builds each release's core with these same commands, from a commit of this repository ([RELEASE.md](canon/ci/RELEASE.md)).
 
 `core_public.py record` takes the same folder as `--native-build`: its guest probes compile with the clang, ld and SDK that
 `runtime/arm-hello/hello.lock.json`'s `compiler` names under it (`tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang`,
@@ -195,8 +196,8 @@ and an account that may make a user namespace, which Ubuntu 24.04 forbids until
 
 | Step | Time |
 |---|---|
-| 1. fetch | under a minute (19 MB) |
-| 2. our dylibs | about 6 minutes for the toolchain with 6 jobs, then under a minute each for fetch and build |
+| 1. fetch | under a minute; CanvasKit's build takes about 6 minutes more, once |
+| 2. our dylibs | about 6 minutes for the toolchain with 6 jobs, then under a minute each for fetch and the dylibs, and about a minute for the Vulkan driver |
 | 3. derive | about as long as reading your runtime once (17 GB): about 20 minutes on a 16 GiB, 8-vCPU machine with a network disk; the trees themselves are about 340 MB |
 | 4. core | about 21 minutes on a 16-vCPU machine: about 4 minutes each for the fork fetch and the sources, about 10 minutes for compose, under 2 minutes for the CMake build with 16 jobs; then the relink and record against your runtime |
 | 5. kit | a few minutes, plus one recorded launch per documented launch variant for a release kit |

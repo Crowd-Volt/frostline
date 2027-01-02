@@ -25,17 +25,17 @@ The signature is ES256 over the SHA-256 of `SHA256SUMS`, written in DER. Users c
 
 A release has two numbers, and they are not the same:
 
-- **The tag**, `vX.Y.Z`, is the version people read: v0.2.0, then v0.3.0.
-- **The kit's number** is in the names of the files: `frostline-kit-canon4.38.48.tar`, `install-canon4.38.48.sh`,
-  `frostline-sample-paritylab-canon4.38.48.tar.gz`. The next kit is 4.38.49, whatever the tag says.
+- **The tag**, `vX.Y.Z`, is the version people read: v0.6.0, then v0.6.1.
+- **The kit's number** is in the names of the files: `frostline-kit-canon4.42.0.tar`, `install-canon4.42.0.sh`,
+  `frostline-sample-paritylab-canon4.42.0.tar.gz` are those of v0.6.1.
 
 The installer reads its number out of its own file name. An installed Frostline compares it with its own number, and
 refuses a lower one as an older release. The kits before v0.1.0 already had numbers from 4 on. So a kit named after the
-tag, `canon0.3.0`, would be older than the 4.38.48 that everybody has: no one could update to it, and the release could
+tag, `canon0.6.1`, would be older than the one that everybody has: no one could update to it, and the release could
 not be repaired afterwards.
 
-That is why the kit's number only ever goes up, and only by one step: after 4.38.48 comes 4.38.49, 4.39.0 or 5.0.0, and
-nothing else. A slip such as 45.38.49 could never be taken back, because everybody who installs it is ahead of every later
+That is why the kit's number only ever goes up, and only by one step: after 4.42.0 comes 4.42.1, 4.43.0 or 5.0.0, and
+nothing else. A slip such as 45.42.0 could never be taken back, because everybody who installs it is ahead of every later
 release. The number is the `release` in `canon/darling/series-at.json` (step 1). Both tools read it from the commit, demand
 it in every file name and every identity file of the kit, and refuse a number that is not the next one after the highest
 published so far.
@@ -276,16 +276,10 @@ sudo nft list table inet imds_guard     # the table and its rules, not "No such 
 
 Two locks guard a release, and both must be open:
 
-- **The code lock.** `release_checks.LOCKED` names what is missing, or is `None` when it is open. While it names something,
-  `release_cut.py --go` and the workflow both refuse. Opening it is a reviewed pull request that sets it to `None`. A release is
-  cut from a checkout of its own commit, so the lock has to be open in that commit.
+- **The code lock.** `release_checks.LOCKED` is `None`: open since the setup above was done and reviewed. A text there closes it
+  again and says why, and `release_cut.py --go` and the workflow both refuse then. A release is cut from a checkout of its own
+  commit, so that commit decides.
 - **The box lock.** `release_cut.py --go` also refuses unless `FROSTLINE_RELEASE_GO_UNLOCKED=1` is set in the release shell.
-
-Before the first release, both of these must be done:
-
-1. **The review of these tools.** The code lock stays until the person who owns the release has read them.
-2. **The setup above**, in its order. The first signing run checks it end to end. If the vault key is not `release-key.pub`,
-   openssl refuses the signature and nothing is uploaded.
 
 ## What a release has to pass
 
@@ -319,7 +313,7 @@ the checks again, and the signature does not cover it. The file says so in its f
    release (`canon/darling/core-changes.json`: `core_check.py` says what is missing in it), and nothing else. Then merge it:
 
    ```sh
-   python3 canon/darling/core_public.py series-at --release 4.38.49 --private-commit "$(git rev-parse origin/main)"
+   python3 canon/darling/core_public.py series-at --release 4.42.1 --private-commit "$(git rev-parse origin/main)"
    ```
 
    This is the kit's number, not the tag's version ("Two numbers"). `private_commit` keeps its old name: for a public
@@ -334,9 +328,9 @@ the checks again, and the signature does not cover it. The file says so in its f
    of the release and nothing else. The commands run in this order, in one shell, from the checkout:
 
    ```sh
-   X=4.38.49                                 # the kit's number
+   X=4.42.1                                  # the kit's number
    B=~/frostline-build                       # BUILDING.md's folder
-   LAST=~/release-last; LAST_TAG=v0.2.0      # the last release's files
+   LAST=~/release-last; LAST_TAG=v0.6.1      # the last release's files
    ASSETS=~/release-assets
    RUNTIME=<RuntimeRoot folder>; SDK=<iPhoneSimulator.sdk folder>
    XCODE=<Xcode.app, or its iPhoneSimulator.platform folder>
@@ -531,8 +525,8 @@ have fetched it. The person who owns the release decides:
   the release has the same bytes.
 - **The files are wrong**, or you are not sure: leave the tag and delete the draft. Both numbers are used up, so that no
   number ever means two different files. Start again at step 1 with the next version for the tag. The kit's number goes up in
-  its second part: a 4.38.49 that was public for a moment is followed by 4.39.0, because the tools take 4.38.50 only after a
-  published 4.38.49.
+  its second part: a 4.42.1 that was public for a moment is followed by 4.43.0, because the tools take 4.42.2 only after a
+  published 4.42.1.
 
 ## The sample app
 

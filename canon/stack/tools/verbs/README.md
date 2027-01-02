@@ -3,7 +3,7 @@
 `../verbs.json` is the one catalog, written by hand. It has one `operations` map keyed by path (`tap`, `state push`,
 `device open-url`, `_runtime`). Nothing else names an operation: the Go grammar, `fl.d.ts`, the `execute` description,
 `search`, the Code Mode methods, the three hint tables, `core-dispatch.json` and the skill's example line are generated from it
-(`regen`: see below). `tests/test_one_name.py` fails on a second name or a hand-kept mapping.
+(see "Changing the surface").
 
 ## An operation
 
@@ -12,7 +12,7 @@
 | `exposure` | `core` (inline in `execute`, `d.<name>`), `namespace` (`d.<ns>.<leaf>`, found by `search`) or `cli-only` (never in Code Mode) |
 | `site` | `box` runs on the box; `caller` runs on the machine the agent runs on (`net forward`, `rn`, `login`, ...) |
 | `impl` | `go` (a `service.Native` handler), `python` (the Python CLI answers it) or `front` (the Go front: it has no grammar here) |
-| `parser`, `json`, `human`, `kit`, `skill`, `policy`, `core_role`, `path_verb`, `errors`, `cli_only`, `not_in_skill` | the binding and manifest of the handler; `test_verb_manifest.py` re-derives them from the code and requires them to match |
+| `parser`, `json`, `human`, `kit`, `skill`, `policy`, `core_role`, `path_verb`, `errors`, `cli_only`, `not_in_skill` | the binding and manifest of the handler |
 | `guard` | `serve_scope`, `device_gate`, `shared_box`, `screen`, `stdin`, `default_deadline_s`, pinned flags and values, `admin_flags`, `writes` |
 | `core_route` | `public` for an operation the front routes to the core (`core-dispatch.json`) |
 | `args`, `cli` | the argparse grammar (`args` is its argument list, `cli` its prog, epilog, groups, mutex): the Python parser of every operation that has one must equal it (`tests/test_verb_grammar.py`) |
@@ -32,7 +32,7 @@ schemas of the MCP tools `net` and `rn` that run the `site: caller` operations o
 1. Edit `verbs.json`: add or change the operation. Write the guard in the same entry.
 2. Keep the Python parser (if the operation has one) equal to `args`/`cli`.
 3. Run `canon/stack/tools/generate_cli_reference.py`, then from `canon/go` `go run ./cmd/schemagen` and `go test ./codemode ./cli/frontdocs -run 'TypesFile|CheckTypes|ReferenceFile' -update` (they write `fl.d.ts`, `fl.check.d.ts` and `docs/reference/`). A Code Mode method needs at least one example in its `agent` block (`examples`, script lines); `TestEveryCatalogExamplePasses` type-checks them.
-4. Run `test_verb_grammar`, `test_one_name`, `test_cli_command_registry` and `canon/valtools/common/tests/test_verb_manifest.py`.
+4. Run `test_verb_grammar.py` and `test_cli_command_registry.py` in `canon/stack/tools/tests`, and `go test ./...` in `canon/go`.
 
 ## Core roles
 
@@ -48,6 +48,6 @@ Everything else the authorization rules need is declared: `guard.device_gate` (`
 
 ## Verbs the Go front handles
 
-A verb the Go front (`canon/go/cmd/frostline`) handles is a `FRONT` row of `test_verb_manifest.py` (handler `go:cmd/frostline/<file>.go:<func>`,
-kit `["frostline-front"]`). A front command with no grammar in the catalog is an operation with `impl: front`. Shipped extensions are
+A verb the Go front (`canon/go/cmd/frostline`) handles has the handler `go:cmd/frostline/<file>.go:<func>` and the kit
+`["frostline-front"]`. A front command with no grammar in the catalog is an operation with `impl: front`. Shipped extensions are
 not catalog rows: the front runs `libexec/frostline/frostline-NAME` with a public `NAME.ext.json` itself.

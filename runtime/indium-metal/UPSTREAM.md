@@ -4,7 +4,8 @@
 - **Base commit:** `15e3a7b` ("Merge pull request #8 from darlinghq/lol/dmabuf-import")
 - **Licence:** 0BSD (https://github.com/darlinghq/indium/blob/15e3a7b/LICENSE). Not vendored here: build from a checkout of
   that commit with `indium-patches/` applied by `git am`.
-- **Series** (upstream form, each with its own message; tests under `test/`):
+- **Series:** [indium-patches/README.md](indium-patches/README.md) has every patch. The first nine, in upstream form, each with
+  its own message and tests under `test/`:
 
   | # | patch | what |
   |---|---|---|
@@ -18,7 +19,7 @@
   | 0008 | `0008-feat-indium-host-mapping-for-linear-shared-textures.patch` | `Texture::hostMapping` for linear shared textures; test `host-mapping`. The layer presents from it |
   | 0009 | `0009-fix-indium-pollEvents-waits-on-one-semaphore-not-wai.patch` | the event loop waits on one semaphore (the oldest pending one, else the wakeup one), because Mesa's common wait-any over timeline semaphores is a zero-timeout poll loop: the poller spun at about half a core on lavapipe |
 
-- **PR-ready form:** the same patches are kept, outside this tree, as four independent series for `darlinghq/indium` (Impeller
+- **PR-ready form:** these nine are kept, outside this tree, as four independent series for `darlinghq/indium` (Impeller
   translation, primitive restart, host mapping, event loop) with PR texts and native test results. Not opened: that is public and
   waits for the maintainers' sign-off.
 
