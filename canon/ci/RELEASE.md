@@ -296,7 +296,7 @@ run by its own script on the machine it needs, on **the files of the release** a
 | `settings` | `frostline up settings`, a tap, `frostline down` |
 | `react-native` | a React Native app starts and answers taps |
 | `https-page` | a web page over HTTPS, in many starts |
-| `xctest` | a logic, a hosted and a UI test through `frostline test xctest` |
+| `xctest` | a logic, a hosted and a UI test through `frostline test xctest`; each basic call of XCUITest (`buildkit/examples/basics/check.py`) |
 | `prebuilt-fit` | every prebuilt part of the kit fits the sources beside it |
 
 `release_proof.py` puts the results into `PROOF-RECEIPT.json` (step 3). It refuses a row that is missing, failed, or ran on
