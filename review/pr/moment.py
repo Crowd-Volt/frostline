@@ -207,6 +207,11 @@ def merged(found: list[dict]) -> list[dict]:
 def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = None, prefix: str = '', known: memory.Known | None = None) -> dict:
     ask.sort(answers, str(pull.get('title') or ''), str(pull.get('body') or ''))
     flows, aside = [Flow(a, prefix) for a in answers], []
+    sign = (marks or {}).get('sign')   # what the app says all the time: where that was not heard, "it never ran" is not known
+    deaf = bool(sign) and not any(sign in names for f in flows for names in f.ran)
+    marks = None if deaf else marks
+    for f in flows:
+        f.ran = [[n for n in names if n != sign] for names in f.ran]
     found = merged([m for f in flows for m in moments(f, aside, marks or {}, known)])
     there = reached(flows, marks)
     through = sum(not (a['stopped'] and a['stopped']['side'] == 'before') for a in answers)
@@ -218,6 +223,7 @@ def moment(answers: list[dict], came: dict, pull: dict, marks: dict | None = Non
     for m in found:
         m.pop('screens')
     left = [answer.text(x, 300) for x in came.get('not_looked') or [] if isinstance(x, str)]
+    left += ['which changed places ran: nothing was heard from the app'] if deaf else []
     left += list(dict.fromkeys(x for a in answers for x in a['not_looked'] if all(x in b['not_looked'] for b in answers)))
     left += list(dict.fromkeys(x for a in answers for x in a['unsure']))
     return {'format': FORMAT, 'state': state, 'reached': there, 'changes': found, 'set_aside': aside, 'not_checked': left, 'flows': {'played': len(answers), 'through': through}}

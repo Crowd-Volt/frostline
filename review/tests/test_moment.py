@@ -51,6 +51,14 @@ class Moment(Folder):
         self.assertEqual([x['in'] for x in got['reached']['never']], ['Pay', 'Empty'])
         self.assertEqual(got['set_aside'][0]['why'], 'nothing that the change wrote had run before it')
 
+    def test_an_app_that_nobody_hears_has_not_said_that_nothing_ran(self) -> None:
+        deaf, heard = {**shop(difference()), 'ran': [[], [], []]}, {**shop(difference()), 'ran': [['on'], ['on'], ['on']]}
+        got = self.one(deaf, marks={**MARKS, 'sign': 'on'})
+        self.assertEqual((got['state'], got['reached']['known'], len(got['changes'])), ('changed', False, 1))
+        self.assertIn('which changed places ran: nothing was heard from the app', got['not_checked'])
+        got = self.one(heard, marks={**MARKS, 'sign': 'on'})
+        self.assertEqual((got['state'], got['reached']['known'], got['reached']['ran']), ('not_reached', True, 0))
+
     def test_what_shows_before_the_change_ran_is_not_its_doing(self) -> None:
         first, then = difference(id='d1', screen=0, screens=[0], what='A toast', kind='new'), difference(id='d2')
         got = self.one({**shop(first, then), 'ran': RAN}, marks=MARKS)
