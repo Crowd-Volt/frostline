@@ -316,7 +316,8 @@ frostline device background-task com.example.app.refresh                      # 
 frostline device background-task com.example.app.sync --kind processing --expire-after 5   # does it stop when iOS says so?
 ```
 
-An app that never says that it is done, or does not listen when its time is over, fails here; iOS would end it.
+An app that never says that it is done, or does not listen when its time is over, fails here; iOS would end it. A task that the app
+itself calls failed is no error: the command exits with 0, and `success` in `--json` is false.
 
 **Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
 ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps

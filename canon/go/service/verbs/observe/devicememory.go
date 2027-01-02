@@ -74,6 +74,9 @@ func (v *Verbs) memory(ctx context.Context, c *service.Request) (service.Reply, 
 	if len(args.Who) != 0 {
 		asks["who"] = args.Who
 	}
+	if word == "warn" { // no round: it may come right after a look, and a type that grows with each round would stand still for one
+		asks["aside"] = true
+	}
 	if word == "stop" { // without rounds the app says so and does not stand still for a look
 		asks["rounds"] = true
 	}

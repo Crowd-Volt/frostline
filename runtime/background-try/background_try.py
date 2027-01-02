@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """background_try.py BackgroundTry.app [--device NAME]: does `device background-task` run an app's background tasks? On a machine with Frostline.
 
-The app (BackgroundTry/, built with `flb build`) registers four tasks and writes on its screen what each handler got and did. Checked, each with a line:
+The app (BackgroundTry/, built with `flb build`) registers five tasks and writes on its screen what each handler got and did. Checked, each with a line:
   as Apple's   submitting a request is refused with code 1, as in Apple's simulator
-  the list     the four identifiers, and not one of them ran by itself
+  the list     the five identifiers, and not one of them ran by itself
   refresh      an app refresh that takes half a second: done with success, and the handler got a BGAppRefreshTask
-  clean        a processing task that is done without success
+  clean        a processing task that is done without success: no error, and the command exits with 0
   the kind     the app has both background modes, so a call without --kind is asked for it
   slow         it works until it hears that its time is over, and stops then
   stuck        the two mistakes: a handler that never says that it is done, and one that does not listen when its time is over
+  ends         a task in which the app ends: an error that says so, and after a relaunch the next task runs
   at home      the same refresh with the app in the background
-  after it     the app is the same process and answers a tap
+  after it     the app is ready and its last task is on its screen
 Exit 0 when all hold. It starts and ends the device NAME (background-try), and touches no other."""
 
 import argparse
@@ -55,11 +56,12 @@ def main() -> int:
         check("as Apple's", first.get("submit") == "refused with 1", said=first)
         listed = phone("device", "background-task")
         names = [x["task"].removeprefix(APP) for x in listed.get("tasks") or []]
-        check("the list", names == ["clean", "refresh", "slow", "stuck"] and not any("running" in x for x in listed["tasks"]), names=names, message=listed.get("message"))
+        check("the list", names == ["clean", "ends", "refresh", "slow", "stuck"] and not any("running" in x for x in listed["tasks"]), names=names, message=listed.get("message"))
         got, now = task("refresh", "--kind", "refresh"), said()
         check("refresh", got.get("success") and 400 < got["took_ms"] < 5000 and now.get("refresh") == "ran as BGAppRefreshTask", got=got, said=now.get("refresh"))
         got, now = task("clean", "--kind", "processing"), said()
-        check("clean", got.get("ok") and got.get("success") is False and now.get("clean") == "ran as BGProcessingTask", got=got, said=now.get("clean"))
+        code = subprocess.run(["frostline", "--device", args.device, "device", "background-task", APP + "clean", "--kind", "processing"], stdin=subprocess.DEVNULL, capture_output=True, timeout=200).returncode
+        check("clean", got.get("ok") and got.get("success") is False and now.get("clean") == "ran as BGProcessingTask" and code == 0, got=got, said=now.get("clean"), code=code)
         got = task("slow")
         check("the kind", got.get("error") == "usage" and said().get("slow") == "-", got=got)
         got, now = task("slow", "--kind", "processing", "--expire-after", "1"), said()
@@ -69,6 +71,12 @@ def main() -> int:
         phone("relaunch")
         got = task("stuck", "--kind", "refresh", "--expire-after", "1")
         check("stuck: does not listen", got.get("error") == "no-expiration-handler", got=got)
+        phone("relaunch")
+        got = task("ends", "--kind", "refresh")
+        check("ends", got.get("ok") is False and got.get("error") not in (None, "timeout"), got=got)
+        again = phone("relaunch")
+        got = task("refresh", "--kind", "refresh")
+        check("ends, and the next one", got.get("success"), got=got, relaunch=again.get("message"))
         phone("device", "home")
         got = task("refresh", "--kind", "refresh")
         check("at home", got.get("success"), got=got)

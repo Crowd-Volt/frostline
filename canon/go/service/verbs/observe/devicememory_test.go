@@ -28,7 +28,7 @@ func TestMemoryAsksTheAppAndKeepsNothingOfIt(t *testing.T) {
 		`{}`:                          {"memory-look "},
 		`{"change":"start"}`:          {"memory-note ", "memory-look "},
 		`{"change":"stop"}`:           {`memory-look {"rounds":true}`, "memory-end "},
-		`{"change":"warn"}`:           {"memory-warn ", "memory-look "},
+		`{"change":"warn"}`:           {"memory-warn ", `memory-look {"aside":true}`},
 		`{"who":["Page","Demo.Row"]}`: {`memory-look {"who":["Page","Demo.Row"]}`},
 	} {
 		device := looksAtMemory("")

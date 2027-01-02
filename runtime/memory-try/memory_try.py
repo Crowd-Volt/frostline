@@ -8,6 +8,7 @@ one odd place each (a packed cache, a closure that waits, a thread's own memory,
   odd            none of the 20 kinds is called lost, and all are there
   who            an object in a dictionary: the way leads up to the global that holds it
   rounds         a page that a timer still holds: one more after each round, not called lost, and the function that made it
+  a warning is no round     between the second and the third of them
   hurry          ten looks while some hundred threads a second begin and end: the app goes on, and nothing of it is called lost that was not before
   stop alone     `stop` without a `start` is refused, and the app did not stand still for it
   held clock     while `frame freeze` holds the app's clock a look answers, and `frame step` and `frame resume` still work
@@ -102,8 +103,11 @@ def main() -> int:
         for n in range(4):
             phone("tap", "Page")
             last = memory(*(("stop",) if n == 3 else ()))
+            if n == 1:
+                between = memory("warn")
         stayed = {x["type"]: x for x in last.get("stayed") or []}
         page = stayed.get("ClosedPage") or {}
+        check("a warning is no round", between.get("ok") and "rounds" not in between and last.get("rounds") == 4, between=between.get("rounds"), rounds=last.get("rounds"))
         check("rounds", page.get("counts") == [0, 1, 2, 3, 4] and any("ClosedPage" in f or "body" in f for f in page.get("made") or []) and not named(last, "ClosedPage"),
               stayed=stayed, rounds=last.get("rounds"))
 

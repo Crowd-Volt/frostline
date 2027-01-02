@@ -1,10 +1,10 @@
 import BackgroundTasks
 import SwiftUI
 
-// Four background tasks, as an app registers them. Each line on the screen says what its handler got and did; background_try.py reads them.
+// Five background tasks, as an app registers them. Each line on the screen says what its handler got and did; background_try.py reads them.
 @MainActor final class Work: ObservableObject {
   static let it = Work()
-  @Published var said = ["clean": "-", "refresh": "-", "slow": "-", "stuck": "-", "submit": "-"]
+  @Published var said = ["clean": "-", "ends": "-", "refresh": "-", "slow": "-", "stuck": "-", "submit": "-"]
   private var held: BGTask?
 
   func register() {
@@ -22,6 +22,10 @@ import SwiftUI
         DispatchQueue.main.async { self.said["slow"] = "stopped in time" }
         task.setTaskCompleted(success: false)
       }
+    }
+    add("ends") { _ in      // another mistake: its work brings the app down
+      self.said["ends"] = "ran"
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { exit(3) }
     }
     add("stuck") { task in      // the mistake: nobody says that it is done, and nobody listens when its time is over
       self.said["stuck"] = "ran"

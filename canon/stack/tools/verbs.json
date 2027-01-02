@@ -9758,7 +9758,7 @@
      "nargs": "?",
      "default": null,
      "required": false,
-     "help": "start (count rounds from here, and note where things are made) or stop (the last round); warn: a memory warning first; nothing: look now",
+     "help": "start (count rounds from here, and note where things are made) or stop (the last round); warn: a memory warning first, and a look that is no round; nothing: look now",
      "metavar": "start|stop|warn",
      "const": null,
      "reach": "none"
@@ -9795,7 +9795,7 @@
    "cli": {
     "prog": "frostline device memory",
     "description": null,
-    "epilog": "examples:\n  frostline device memory   (what is lost, and what the app has most of)\n  frostline device memory --who DetailViewModel   (why is it still there?)\n  frostline device memory start, then a few times: open the page, go back, frostline device memory; the last time frostline device memory stop\n  frostline device memory warn   (what does the app give back at a memory warning?)\nLOST: nothing in the app leads there any more, in two looks half a second apart; with the ring in which the objects hold each other, property by property.\nSTAYS BEHIND: still held by a timer, an observer or a cache, and one more after each round; where it was made. Any build as it runs, with no switch at its\nstart. The app stands still for about a tenth of a second at a look. Not seen: pictures of the drawing service, and what a web view has in its own process.",
+    "epilog": "examples:\n  frostline device memory   (what is lost, and what the app has most of)\n  frostline device memory --who DetailViewModel   (why is it still there?)\n  frostline device memory start, then a few times: open the page, go back, frostline device memory; the last time frostline device memory stop\n  frostline device memory warn   (what does the app give back at a memory warning? while rounds are counted it is not one of them)\nLOST: nothing in the app leads there any more, in two looks half a second apart; with the ring in which the objects hold each other, property by property.\nSTAYS BEHIND: still held by a timer, an observer or a cache, and one more after each round; where it was made. Any build as it runs, with no switch at its\nstart. The app stands still for about a tenth of a second at a look. Not seen: pictures of the drawing service, and what a web view has in its own process.",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -9814,7 +9814,7 @@
      "d.device.memory(\"start\"); for (let i = 0; i < 4; i++) { d.tap(\"Detail\"); d.key(\"back\"); d.device.memory(); } d.device.memory(\"stop\").stayed"
     ],
     "fanout": true,
-    "doc": "Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: \"DetailViewModel\" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory(\"start\"), then a few times open it, go back, d.device.memory(); d.device.memory(\"stop\") gives stayed: the types that grew from round to round, with counts and made. d.device.memory(\"warn\").given_back sends the app a memory warning first and has the bytes of heap it let go of. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.",
+    "doc": "Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: \"DetailViewModel\" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory(\"start\"), then a few times open it, go back, d.device.memory(); d.device.memory(\"stop\") gives stayed: the types that grew from round to round, with counts and made. d.device.memory(\"warn\").given_back sends the app a memory warning first and has the bytes of heap it let go of; the look after it is no round. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.",
     "keywords": "memory warning didReceiveMemoryWarning pressure leak leaks retain cycle retained reference cycle heap allocations instruments growth grows footprint deinit never called zombie object graph memgraph who holds",
     "args": {
      "change?": "MemoryAction",
@@ -9955,7 +9955,7 @@
    "cli": {
     "prog": "frostline device background-task",
     "description": null,
-    "epilog": "examples:\n  frostline device background-task   (the tasks that the app registered)\n  frostline device background-task com.example.app.refresh   (runs its handler now, and waits until it is done)\n  frostline device background-task com.example.app.sync --kind processing --expire-after 5   (does it stop when iOS says so?)\niOS runs a background task when it likes, and a simulator never does. Here the app's own handler gets a task of Apple's class. The app needs no change; it\nregisters its tasks at its start as always (BGTaskScheduler.shared.register). Submitting one is refused as in Apple's simulator, and needs not work for this.\nThe app stays where it is, in front or not: press home first to have it in the background.",
+    "epilog": "examples:\n  frostline device background-task   (the tasks that the app registered)\n  frostline device background-task com.example.app.refresh   (runs its handler now, and waits until it is done)\n  frostline device background-task com.example.app.sync --kind processing --expire-after 5   (does it stop when iOS says so?)\niOS runs a background task when it likes, and a simulator never does. Here the app's own handler gets a task of Apple's class. The app needs no change; it\nregisters its tasks at its start as always (BGTaskScheduler.shared.register). Submitting one is refused as in Apple's simulator, and needs not work for this.\nThe app stays where it is, in front or not: press home first to have it in the background.\nExit 0 says that the task ran and the app said that it is done, also when the app calls it failed: read success in --json. An error (timeout,\nno-expiration-handler, an app that ended) exits with another code.",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -9974,7 +9974,7 @@
      "d.device.backgroundTask(\"com.example.app.sync\", {kind: \"processing\", expireAfter: 5}).expired"
     ],
     "fanout": true,
-    "doc": "Run a background task of the app now (BGTaskScheduler; iOS runs one when it likes, a simulator never). Without an argument: the tasks that the app registered. With an identifier its handler gets a task of Apple's class, and the call waits until the app says that it is done: success is what the app gave setTaskCompleted, took_ms how long it took. kind: \"refresh\" (BGAppRefreshTask) or \"processing\" (BGProcessingTask), needed when the app has both background modes. expireAfter: seconds after which it is told that its time is over; expired says that this happened. An app that never says that it is done fails with timeout: iOS would end it. The app stays where it is: d.key(\"home\") first to have it in the background.",
+    "doc": "Run a background task of the app now (BGTaskScheduler; iOS runs one when it likes, a simulator never). Without an argument: the tasks that the app registered. With an identifier its handler gets a task of Apple's class, and the call waits until the app says that it is done: success is what the app gave setTaskCompleted (a task that the app calls failed is no error: ok stays true), took_ms how long it took. kind: \"refresh\" (BGAppRefreshTask) or \"processing\" (BGProcessingTask), needed when the app has both background modes. expireAfter: seconds after which it is told that its time is over; expired says that this happened. An app that never says that it is done fails with timeout: iOS would end it. The app stays where it is: d.key(\"home\") first to have it in the background.",
     "keywords": "background task BGTaskScheduler BGAppRefreshTask BGProcessingTask app refresh processing fetch sync schedule expirationHandler setTaskCompleted _simulateLaunchForTaskWithIdentifier",
     "args": {
      "task?": "string",
