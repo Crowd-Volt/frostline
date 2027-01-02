@@ -59,7 +59,7 @@ func TestPolicyScopePerVerb(t *testing.T) {
 		{"state", ScopeDrive, false}, {"devices", ScopeAdmin, false}, {"snapshot", ScopeAdmin, false},
 		{"_forward-agent", ScopeForward, true}, {"_forward-agent", ScopeDrive, false}, {"_forward-agent", ScopeAdmin, true},
 		{"net status", ScopeForward, true}, {"net status", ScopeDrive, false}, {"net status", ScopeAdmin, true}, {"net probe", ScopeDrive, true}, {"net probe", ScopeForward, false},
-		{"test flow", ScopeDrive, true}, {"test flow", ScopeInstall, false}, {"test flow", ScopeAdmin, true}, {"test xctest", ScopeDrive, false}, {"test xctest", ScopeAdmin, true},
+		{"test flow", ScopeDrive, true}, {"test save", ScopeDrive, true}, {"test flow", ScopeInstall, false}, {"test flow", ScopeAdmin, true}, {"test xctest", ScopeDrive, false}, {"test xctest", ScopeAdmin, true},
 		{"autopsy", ScopeDrive, true}, {"net", ScopeDrive, true}, {"net", ScopeInstall, false}, {"gc", ScopeDrive, false}, {"gc", ScopeAdmin, true},
 		{"_blob", ScopeAdmin, true}, {"_blob", ScopeDrive, true}, {"_blob", ScopeInstall, true}, {"_blob", ScopeForward, false}, {"_supervise", ScopeAdmin, false},
 		{"no-such-verb", ScopeAdmin, false}, {"", ScopeAdmin, false},

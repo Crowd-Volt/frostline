@@ -229,7 +229,9 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-lock":       {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
 	"device-unlock":     {"locked": "bool", "already": "bool", "foreground": "bool", "frame_returned": "bool"},
 	"test-flow":         {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
-	"test-xctest":       {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
+	"test-save": {"steps": "number", "checks": "number", "needs": "names of variables, made by the core", "notes": "sentences of the core with numbers", "app_id": "the app's bundle id",
+		"flow": "the script's own calls as a flow, with labels of the screen it read", "out": "the script's own output path", "hint": "a fixed sentence"},
+	"test-xctest": {"flow_run": "{id, steps, states: [{id, step, labels}]} from the caller's own flow"},
 }
 
 // ProjectVerb is Project for one verb's reply: RESULT_FIELDS and the verb's own reviewed fields (verbReplyFields).

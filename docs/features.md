@@ -439,6 +439,22 @@ Frostline runs a subset of Maestro:
 
 `--dry-run` checks a file without running it, and names anything that is not supported.
 
+**Save what you just did as a flow.** Use the app once, by hand, with commands or through an agent, and then write it down. There
+is nothing to start before.
+
+```sh
+frostline relaunch --clear-state
+frostline tap "Log in" && frostline type "ada@example.test" --into Email --submit
+frostline expect --visible "Welcome"
+frostline test save login.yaml
+frostline test flow login.yaml
+```
+
+Every call that worked since the app's last start is a step. A tap is written by the identifier of what it hit, else by its words,
+and by its place only when it hit nothing that has a name. `wait` and `expect` become checks. A flow without a check only walks
+through, and the answer says so. Text typed with `--secret` or into a password field is not in the file, and neither are links: the
+flow asks for them as variables, for `--env-file`. What a flow has no step for, like a pinch, stands in it as a comment.
+
 **Run your XCTest and XCUITest bundles.** Build them with Xcode or with our [build tools](../buildkit/docs/tests.md)
 (`build-for-testing`), then run them on Linux.
 

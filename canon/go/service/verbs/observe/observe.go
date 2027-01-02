@@ -411,6 +411,8 @@ func (r *run) human(reply *object) service.Reply {
 		text = clipboardHuman(reply)
 	case r.verb == "device conditions":
 		text = conditionsHuman(reply)
+	case r.verb == "test save":
+		text = testSaveHuman(reply)
 	case r.verb == "report":
 		text = reportHuman(reply)
 	case r.verb == "autopsy":

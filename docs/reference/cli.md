@@ -1681,10 +1681,13 @@ Usage
 Examples
   frostline test xctest path/to/test-products --list --json
   frostline test flow flows/login.yaml
+  # what you just did, as a flow
+  frostline test save login.yaml
 
 Commands
   xctest  run an XCTest bundle
   flow    run a flow file
+  save    write down what was just done on the device, as a flow
 ```
 
 #### `frostline test flow`

@@ -46,6 +46,8 @@ type Test struct {
 	Extract  ports.TreeExtractor
 	// Work makes the folders a call stages in: the core's private one, and the one the guarded worker and the device read.
 	Work ports.Workspace
+	// Save answers `test save` (observeverbs.TestSave); nil: this core cannot.
+	Save service.Handler
 	// Flow answers `test flow`: the same verb, the same gate.
 	Flow *Flow
 	// Store is the app registry: a flow's --app names one of its apps, which the flow launches (unused.go); nil: none is stamped.
@@ -71,6 +73,10 @@ func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	case *schema.TestXctestHeadlessArgs:
 		if args != nil {
 			return h.headless(ctx, c, started, args)
+		}
+	case *schema.TestSaveArgs:
+		if args != nil && h.Save != nil {
+			return h.Save(ctx, c)
 		}
 	case *schema.TestFlowArgs:
 		if args != nil && h.Flow != nil {

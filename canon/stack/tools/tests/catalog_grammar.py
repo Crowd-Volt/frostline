@@ -41,6 +41,7 @@ IO_KINDS = {
     "device push": {"payload": "in-file"},
     "device media": {"files": "in-file"},
     "device camera": {"image": "in-file"},
+    "test save": {"out": "out-file"},
     "net fake": {"file": "in-file"},
     "net record": {"out": "out-file"},
     "net replay": {"file": "in-file"},
@@ -134,6 +135,7 @@ REACHES = {
     },
     "device privacy": {"change": "none", "bundle": "none", "service": "none"},
     "device face-id": {"change": "none", "wait": "none"},
+    "test save": {"out": "none"},
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",
