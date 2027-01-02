@@ -35,13 +35,14 @@ var (
 // Short is a demangled Swift name as one writes it, Type.function(label:): without the types, and without the names of module and of the
 // system's largest modules. Any other name stays.
 func Short(name, module string) string {
+	name = Clip(name)
 	if strings.HasPrefix(name, "-[") || strings.HasPrefix(name, "+[") || strings.Contains(name, "::") {
 		return name
 	}
 	for _, n := range noise {
 		name = n.find.ReplaceAllString(name, n.with)
 	}
-	for {
+	for range 50 { // one pass takes the innermost of them
 		next := generic.ReplaceAllString(name, "$1")
 		if next == name {
 			break
@@ -57,6 +58,18 @@ func Short(name, module string) string {
 		}
 	}
 	return name
+}
+
+// nameMost is as much as is read of a name. The names come from the device, where an app may have written them as long as it likes, and one
+// name stands in many lines of an answer.
+const nameMost = 4 << 10
+
+// Clip is a name of the device's, cut when it is longer than any that says something to a reader.
+func Clip(name string) string {
+	if len(name) <= nameMost {
+		return name
+	}
+	return strings.ToValidUTF8(name[:nameMost], "") + "…"
 }
 
 // dropModule takes "M." from the front of every dotted name.

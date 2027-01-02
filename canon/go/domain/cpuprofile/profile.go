@@ -132,6 +132,9 @@ func Read(raw []byte) (*Report, error) {
 	if err := decoder.Decode(&s); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNoLooks, err)
 	}
+	if !s.sane() {
+		return nil, ErrNoLooks
+	}
 	for i := range s.Stacks {
 		for _, f := range s.Stacks[i].frames {
 			if f < 0 || f >= len(s.Functions) {
@@ -142,15 +145,53 @@ func Read(raw []byte) (*Report, error) {
 	return newJudge(&s).report(), nil
 }
 
+// What the sampler sends at most (runtime/linux-ui-observer/cpu_profile.m: STACKS, DEEP, STALLS, KNOWN), and of its functions and of the
+// lines made of them more than any app has.
+const (
+	stacksMost    = 6000
+	deepMost      = 256
+	stallsMost    = 256
+	threadsMost   = 1024
+	functionsMost = 1 << 16
+	foldedMost    = 32 << 20
+)
+
+// sane says that the answer is one that the sampler can have written. It comes from the app's process, and an app can write another: lists
+// that are long enough to keep the service busy for minutes, or times that are none.
+func (s *seen) sane() bool {
+	time := func(ms float64) bool { return ms >= 0 && ms < 1e12 }
+	if len(s.Stacks) > stacksMost || len(s.Stalls) > stallsMost || len(s.Threads) > threadsMost || len(s.Functions) > functionsMost ||
+		!time(s.MS) || !time(s.SpentMS) {
+		return false
+	}
+	for _, t := range s.Threads {
+		if !time(t.B) {
+			return false
+		}
+	}
+	for i := range s.Stacks {
+		if k := &s.Stacks[i]; len(k.frames) > deepMost || !(k.count > 0 && k.count < 1e12) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(s.Stalls, func(at pair[float64, float64]) bool { return !time(at.A) || !time(at.B) })
+}
+
 type judge struct {
 	*seen
 	names []string // short
+	// What each function is, asked once of each: one stands in thousands of looks.
+	authors, waiting, hands []bool
+	folded                  int // bytes of the lines so far
 }
 
 func newJudge(s *seen) *judge {
-	j := &judge{seen: s, names: make([]string, len(s.Functions))}
+	n := len(s.Functions)
+	j := &judge{seen: s, names: make([]string, n), authors: make([]bool, n), waiting: make([]bool, n), hands: make([]bool, n)}
 	for i, f := range s.Functions {
 		j.names[i] = Short(f.A, strings.TrimSuffix(j.library(i), ".debug.dylib"))
+		j.authors[i] = f.B >= 0 && f.B < len(s.Libraries) && s.Libraries[f.B].B && j.names[i] != glue && !entry.MatchString(j.names[i])
+		j.waiting[i], j.hands[i] = wait.MatchString(j.names[i]), handsOn.MatchString(j.names[i])
 	}
 	return j
 }
@@ -163,10 +204,7 @@ func (j *judge) library(f int) string {
 }
 
 // apps says that f is a function that the app's author wrote: neither the program's beginning nor the compiler's glue.
-func (j *judge) apps(f int) bool {
-	k := j.Functions[f].B
-	return k >= 0 && k < len(j.Libraries) && j.Libraries[k].B && j.names[f] != glue && !entry.MatchString(j.names[f])
-}
+func (j *judge) apps(f int) bool { return j.authors[f] }
 
 func (j *judge) frostlines(f int) bool {
 	lib := j.library(f)
@@ -179,7 +217,7 @@ func (j *judge) waits(frames []int) bool {
 		if i > 0 && j.library(f) != kernel {
 			return false
 		}
-		if wait.MatchString(j.names[f]) {
+		if j.waiting[f] {
 			return true
 		}
 	}
@@ -189,7 +227,7 @@ func (j *judge) waits(frames []int) bool {
 // ours says that Frostline read the screen there, for a look or a tap by name: the innermost of its functions decides.
 func (j *judge) ours(frames []int) bool {
 	k := slices.IndexFunc(frames, j.frostlines)
-	return k >= 0 && (k == 0 || !handsOn.MatchString(j.names[frames[k-1]])) && j.names[frames[k]] != "ax_host_view_will_appear"
+	return k >= 0 && (k == 0 || !j.hands[frames[k-1]]) && j.names[frames[k]] != "ax_host_view_will_appear"
 }
 
 func tenth(x float64) float64 { return math.Round(10*x) / 10 }
@@ -225,7 +263,13 @@ func (j *judge) report() *Report {
 		out.Looks += int64(s.count)
 		threads[s.thread] += w
 		inside[s.frames[0]] += w
-		out.folded[j.line(s)] += w
+		if j.folded < foldedMost {
+			line := j.line(s)
+			j.folded += len(line)
+			out.folded[line] += w
+		} else {
+			j.Full = true
+		}
 		first, counted := true, map[int]bool{}
 		for _, f := range s.frames {
 			if !j.apps(f) {
@@ -320,6 +364,16 @@ func (r *Report) Folded() []byte {
 
 func (j *judge) stalls() []Stall {
 	out := []Stall{}
+	type look struct {
+		waits, ours bool
+		app         int // the innermost frame of the app's
+	}
+	looks := make([]look, len(j.Stacks))
+	for i := range j.Stacks {
+		if s := &j.Stacks[i]; s.thread == j.Main && len(s.times) != 0 {
+			looks[i] = look{j.waits(s.frames), j.ours(s.frames), slices.IndexFunc(s.frames, j.apps)}
+		}
+	}
 	for _, at := range j.Stalls {
 		in, stacks := map[int]float64{}, map[int]float64{}
 		var n, waits, ours float64
@@ -334,13 +388,13 @@ func (j *judge) stalls() []Stall {
 				}
 				n++
 				stacks[i]++
-				if j.waits(s.frames) {
+				if looks[i].waits {
 					waits++
 				}
-				if j.ours(s.frames) {
+				if looks[i].ours {
 					ours++
 				}
-				if k := slices.IndexFunc(s.frames, j.apps); k >= 0 {
+				if k := looks[i].app; k >= 0 {
 					in[s.frames[k]]++
 				}
 			}

@@ -2,6 +2,7 @@ package cpuprofile
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -94,5 +95,50 @@ func TestSwiftNamesAreWrittenAsTheirAuthorWrites(t *testing.T) {
 		if got := Short(name, "Demo"); got != want {
 			t.Errorf("%s\n got %s\nwant %s", name, got, want)
 		}
+	}
+}
+
+// The answer comes from the app's process, which can write what it likes up to the 4 MB that are read of it. Without the limits
+// the first of these goes on for minutes.
+func TestAnAnswerThatNoSamplerWroteCostsLittle(t *testing.T) {
+	frames := strings.TrimSuffix(strings.Repeat("0,", deepMost), ",")
+	answer := func(name string, functions, stacks, stalls, times int, count string) string {
+		one := `[11,false,[` + frames + `],` + count + `,[` + strings.TrimSuffix(strings.Repeat("5,", times), ",") + `]],`
+		return `{"ms":2000,"functions":[` + strings.TrimSuffix(strings.Repeat(`["`+name+`",0],`, functions), ",") + `],"libraries":[["Demo",true]],"stacks":[` +
+			strings.TrimSuffix(strings.Repeat(one, stacks), ",") + `],"threads":{"11":["main",800]},"main":"11","stalls":[` +
+			strings.TrimSuffix(strings.Repeat("[0,100],", stalls), ",") + `]}`
+	}
+	for name, tc := range map[string]struct {
+		raw string
+		bad bool
+	}{
+		"a name of 1 MB in every line": {raw: answer(strings.Repeat("a", 1<<20), 1, 5000, 0, 0, "1")},
+		"brackets in brackets":         {raw: answer("f"+strings.Repeat("<a", 1<<18)+strings.Repeat(">(", 1<<18), 1, 1, 0, 0, "1")},
+		"every look in every stall":    {raw: answer(strings.Repeat("f", 400), 1, 1000, stallsMost, 50, "1")},
+		"more stalls than are kept":    {raw: answer("f", 1, 1, stallsMost+1, 1, "1"), bad: true},
+		"more stacks than are kept":    {raw: answer("f", 1, stacksMost+1, 0, 0, "1"), bad: true},
+		"more functions than any app":  {raw: answer("f", functionsMost+1, 1, 0, 0, "1"), bad: true},
+		"looks that never were":        {raw: answer("f", 1, 1, 0, 0, "0"), bad: true},
+		"a look less than none":        {raw: answer("f", 1, 1, 0, 0, "-1"), bad: true},
+		"time without end":             {raw: strings.Replace(answer("f", 1, 1, 0, 0, "1"), "800", "1e308", 1), bad: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(tc.raw) > 4<<20 {
+				t.Fatalf("%d bytes are more than are read", len(tc.raw))
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			r, err := Read([]byte(tc.raw))
+			runtime.ReadMemStats(&after)
+			if tc.bad != errors.Is(err, ErrNoLooks) || !tc.bad && err != nil {
+				t.Fatalf("error %v", err)
+			}
+			if r != nil && len(r.Folded()) > 2*foldedMost {
+				t.Errorf("%d bytes of lines", len(r.Folded()))
+			}
+			if room := after.TotalAlloc - before.TotalAlloc; room > 400<<20 {
+				t.Errorf("it took %d MB", room>>20)
+			}
+		})
 	}
 }
