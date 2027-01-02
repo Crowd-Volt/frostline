@@ -12449,8 +12449,17 @@ def flow_load(path, app_id=None, selected=None):
         raise FlowSpecError('%s: nesting too deep or cyclic (a YAML alias that contains itself?)' % _flow_display_path(path).name) from None
 
 
+def flow_web_page(header: dict[str, Any], name: str) -> None:
+    """refuses a flow that Maestro runs in a desktop browser: its header has the address of a page, as `url` or as the appId"""
+    page = header.get('url') or header.get('appId')
+    if 'url' in header or isinstance(page, str) and re.match(r'https?://', page, re.IGNORECASE):
+        raise FlowSpecError(f'{name} tests a web page ({page}) in a desktop browser. frostline test flow tests an iPhone app, so this flow stays with Maestro. '
+                            'To look at the page in Safari on a device that is up: frostline device open-url URL')
+
+
 def _flow_load(path, app_id=None, selected=None):
     header, raw = _flow_docs(path)
+    flow_web_page(header, _flow_display_path(path).name)
     bad = set(header) - FLOW_HEADER_KEYS
     if bad:
         raise FlowSpecError('flow config key(s) %s not supported by frostline test flow (supported: %s)'
@@ -12501,6 +12510,7 @@ def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
     key = (p, inherited_app_id)
     if key not in cache:
         sub_header, raw = _flow_docs(p)
+        flow_web_page(sub_header, p.name)
         bad = set(sub_header) - FLOW_HEADER_KEYS
         if bad:
             raise FlowSpecError('%s: config key(s) %s not supported' % (p.name, ', '.join(sorted(map(str, bad)))))
