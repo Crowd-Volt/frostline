@@ -193,9 +193,11 @@ def piped_flow_refusal(text: str) -> str | None:
         if not isinstance(node, dict):
             pending.extend(node)
             continue
-        if "addMedia" in node:
+        for command in ("addMedia", "runScript"):
+            if command not in node:
+                continue
             return (
-                "addMedia cannot open a file through a remote `frostline mcp`: only this check's text is on the box. "
+                f"{command} cannot open a file through a remote `frostline mcp`: only this check's text is on the box. "
                 "Run the flow with `frostline test flow` beside its files"
             )
         for command in ("runFlow", "retry"):

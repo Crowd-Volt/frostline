@@ -12201,11 +12201,11 @@ COMMAND_KEYS = {
     'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
     'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
     'addMedia': {'files', 'label', 'optional'},
+    'runScript': {'file', 'env', 'when', 'label', 'optional'}, 'evalScript': {'script', 'label', 'optional'},
     **FD.KEYS,
 }
 NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText', 'eraseText'} | FD.NO_ARGUMENT
-FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
-    dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
+FLOW_UNSUPPORTED = dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
 # options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
 FLOW_SWITCHES = {'optional', 'enabled', 'stopApp', 'clearState', 'clearKeychain', 'retryTapIfNoChange', 'allowOccluded', 'allowUnread', 'centerElement', 'motion'}
@@ -12216,7 +12216,7 @@ FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before t
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
 FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long after the flow's last action, as Maestro does, and once at least
 FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
-                        'stopRecording', 'runFlow', 'retry', 'repeat', *FD.LOOKS))   # no actions of their own: what stands in the last three counts for itself
+                        'stopRecording', 'runFlow', 'retry', 'repeat', 'runScript', 'evalScript', *FD.LOOKS))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
 FLOW_MEDIA_MAX = 12       # the files of one addMedia: one `frostline device media add`
 FLOW_TAPS = ('tapOn', 'longPressOn', 'doubleTapOn')
@@ -12466,14 +12466,42 @@ def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
     return p, cache[key][0], cache[key][1]
 
 
-def flow_media(base: Path, name: str, where: str) -> Path:
-    """the picture, film or card NAME beside the flow BASE"""
+def flow_media(base: Path, name: str, where: str, cmd: str = 'addMedia') -> Path:
+    """the picture, film, card or script NAME beside the flow BASE"""
     p = (base.parent / name).resolve()
     if FLOW_CORE_TREE is not None and not p.is_relative_to(FLOW_CORE_TREE):
-        raise FlowSpecError(f"{where}: addMedia file {name} is outside the flow's folder")
+        raise FlowSpecError(f"{where}: {cmd} file {name} is outside the flow's folder")
     if not p.is_file():
-        raise FlowSpecError(f'{where}: addMedia file {name} is not there, or only its owner may read it')
+        raise FlowSpecError(f'{where}: {cmd} file {name} is not there, or only its owner may read it')
     return p
+
+
+def flow_when_spec(cmd: str, when: object, where: str) -> dict[str, Any]:
+    if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
+        raise FlowSpecError(f'{where}: {cmd} when takes visible, notVisible (with allowUnread), platform and true')
+    return {k: _selector(cmd, v, where + ' when') if k in ('visible', 'notVisible') else v for k, v in when.items()}
+
+
+def flow_script_spec(cmd: str, arg: object, path: Path, where: str) -> dict[str, Any]:
+    """runScript and evalScript as maps, checked; a file that is named without ${...} is looked up before the flow runs"""
+    key = 'file' if cmd == 'runScript' else 'script'
+    a = dict(arg) if isinstance(arg, dict) else {key: arg}
+    if key == 'script' and isinstance(a.get(key), (bool, int, float)):
+        a[key] = MAE.to_text(a[key])
+    if not isinstance(a.get(key), str) or not a[key].strip():
+        raise FlowSpecError(f"{where}: {cmd} takes {'a file beside the flow' if key == 'file' else 'JavaScript in ${...}'}")
+    try:
+        if key == 'script':
+            MAE.expressions(a['script'])
+    except MAE.ExprError as e:
+        raise FlowSpecError(f'{where}: evalScript: {e}') from None
+    if a.get('env') is not None and not isinstance(a['env'], dict):
+        raise FlowSpecError(f'{where}: {cmd} env is a map of NAME: value')
+    if a.get('when') is not None:
+        a['when'] = flow_when_spec(cmd, a['when'], where)
+    if key == 'file' and '${' not in a['file']:
+        flow_media(path, a['file'], where, cmd)
+    return a
 
 
 def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
@@ -12530,6 +12558,9 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             for name in files:
                 if '${' not in name:
                     flow_media(path, name, where)
+        if cmd in ('runScript', 'evalScript'):
+            arg = flow_script_spec(cmd, arg, path, where)
+            st['base'] = path
         if cmd in FD.KEYS:
             try:
                 FD.check(cmd, arg, header.get('appId'), MAE.permission_changes)
@@ -12601,15 +12632,8 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                         raise ValueError
                 except (TypeError, ValueError):
                     raise FlowSpecError('%s: retry maxRetries is 0..3 (Maestro\'s bound)' % where)
-            when = a.get('when')
-            if when is not None:
-                if not isinstance(when, dict) or not set(when) - {'allowUnread'} or set(when) - {'visible', 'notVisible', 'platform', 'true', 'allowUnread'}:
-                    raise FlowSpecError('%s: runFlow when takes visible, notVisible (with allowUnread), platform and true' % where)
-                when = dict(when)
-                for k in ('visible', 'notVisible'):
-                    if k in when:
-                        when[k] = _selector(cmd, when[k], where + ' when')
-                a['when'] = when
+            if a.get('when') is not None:
+                a['when'] = flow_when_spec(cmd, a['when'], where)
             if 'commands' in a:
                 if not isinstance(a['commands'], list):
                     raise FlowSpecError('%s: %s commands is a list' % (where, cmd))
@@ -14940,11 +14964,48 @@ class _FlowRun:
         # lab 4 L4-0253 (4.36 review, #426): one execution stack for every runFlow / retry, static or ${...}-named, and one step
         # budget. Each ${FILE} include used to start a fresh [base] stack, so two files naming each other recursed to RecursionError.
         self.files, self.executed = [], 0
+        self.scripts: Any = None   # the flow's JavaScript, once it has a runScript or an evalScript
         self.state['_redact'] = self.red
         self.state['_secrets'] = self.secrets
 
     def scope(self):
-        return {'maestro': {'copiedText': self.state.get('copied', ''), 'platform': 'ios'}, 'output': {}}
+        js = {'__js__': lambda code, env: self.script(code, env)[0]} if self.scripts else {}   # from the first script on, every ${...} is JavaScript
+        return {'maestro': {'copiedText': self.state.get('copied', ''), 'platform': 'ios'}, 'output': {}, **js}
+
+    def script(self, code: str, env: MAE.Env) -> tuple[object, list[str]]:
+        """what the flow's JavaScript says to CODE, and what it logged (frostline_flow_script)"""
+        import frostline_flow_script as FS  # only a flow with a script pays for it
+
+        self.scripts = self.scripts or FS.Scripts()
+        try:
+            value, said = self.scripts.evaluate(code, env.visible(), str(self.state.get('copied', '')))
+        except FS.ScriptFailed as e:
+            raise StepFailed(str(e)) from None
+        return MAE.UNDEFINED if value is FS.UNDEFINED else value, said
+
+    def run_script(self, st: dict[str, Any], env: MAE.Env) -> dict[str, Any]:
+        """runScript and evalScript"""
+        a, said = st['arg'], []
+        if a.get('when'):
+            ok, why = _flow_when(self.state.get('session'), a['when'], env, self.scope(), self.state)
+            if not ok:
+                return {'skipped': True, 'when': why}
+        if st['cmd'] == 'evalScript':
+            codes = MAE.expressions(a['script'])
+            for code in codes:
+                said += self.script(code, env)[1]
+            return {**({'said': said} if said else {}), **({} if codes else {'warning': 'nothing ran: evalScript runs what stands in ${...}, and there is none'})}
+        file = flow_media(st['base'], str(MAE.substitute(a['file'], env, self.scope())), 'runScript', 'runScript')
+        try:
+            text = file.read_text('utf-8')
+        except (OSError, UnicodeDecodeError) as e:
+            raise StepFailed(f'runScript: {file.name} cannot be read as text') from e
+        child = env.child(MAE.substitute(a.get('env') or {}, env, self.scope()))
+        try:
+            said = self.script(text, child)[1]
+        except StepFailed as e:
+            raise StepFailed(f'{file.name}: {e}') from None
+        return {'file': file.name, **({'said': said} if said else {})}
 
     def red(self, x):
         if not self.secrets:
@@ -15077,6 +15138,8 @@ class _FlowRun:
             finally:
                 self.files.pop()
                 self.state.pop('_settle_floor', None)
+        if cmd in ('runScript', 'evalScript'):
+            return self.run_script(st, env)
         arg = flow_switches(MAE.substitute(st['arg'], env, self.scope())) if st['arg'] is not None else None
         if cmd == 'assertTrue':
             v = arg.get('condition') if isinstance(arg, dict) else arg
@@ -15272,7 +15335,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
     alias = header.pop('_alias')
     if a.dry_run:
         try:
-            variables = sorted(MAE.names_used([st['arg'] for st in steps]))
+            scripts = {'runScript', 'evalScript'} & set(stats['commands'])
+            variables = sorted(MAE.names_used([st['arg'] for st in steps if st['cmd'] != 'evalScript'], lenient=bool(scripts)))
         except MAE.ExprError as error:
             raise Fail('usage', str(error), file=a.file) from None
         return {'ok': True, 'file': a.file, 'name': header.get('name'), 'steps': len(steps), 'dry_run': True,
@@ -15324,6 +15388,8 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                            'error': flow_diagnostic(runner.state, str(exc))}
                     runner.rows.append(row)
                     failed = failed or row
+            if runner.scripts:
+                runner.scripts.close()
             shot = shot_join(runner.state, runner.rows)   # always joined, also after a failed step
             failed = failed or shot
     rows = runner.rows

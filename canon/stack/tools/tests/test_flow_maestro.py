@@ -261,7 +261,7 @@ class Parse(unittest.TestCase):
         for body, msg in (('- retry:\n    maxRetries: 9\n    commands: [back]\n', 'maxRetries'),
                           ('- runFlow:\n    when: { color: red }\n    commands: [back]\n', 'when'),
                           ('- runFlow: {}\n', 'file or commands'),
-                          ('- evalScript: x\n', 'not supported'),
+                          ('- evalScript: [x]\n', 'takes JavaScript'),
                           ('- stopApp: other.app\n', 'one app per session')):
             p = write(self.d, 'x.yaml', 'appId: dev.example.app\n---\n' + body)
             with self.assertRaisesRegex(F.FlowSpecError, msg):
@@ -446,8 +446,8 @@ class Run(unittest.TestCase):
         r, failed = self.run_flow('appId: dev.example.app\n---\n- clearState\n- openLink: myapp://x\n')
         self.assertIn('run launchApp first', failed['error'])
         with self.assertRaises(F.FlowSpecError) as e:
-            F.flow_load(write(self.d, 'js.yaml', 'appId: dev.example.app\n---\n- evalScript: ${output.x = 1}\n'))
-        self.assertIn('evalScript is not supported by frostline test flow: it runs JavaScript', str(e.exception))
+            F.flow_load(write(self.d, 'js.yaml', 'appId: dev.example.app\n---\n- toggleAirplaneMode\n'))
+        self.assertIn("toggleAirplaneMode is not supported by frostline test flow: a device has the host's network", str(e.exception))
         with self.assertRaises(F.FlowSpecError):
             F.flow_load(write(self.d, 'k.yaml', 'appId: dev.example.app\n---\n- killApp: com.other.app\n'))
 
