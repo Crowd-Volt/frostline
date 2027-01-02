@@ -224,8 +224,8 @@ static BOOL whole(uint64_t p, uint64_t n) {
 // Once the app goes on, what we read can be gone within HANDS_OFF_MS, and one block may be larger than we get through in that time. So whoever goes
 // through a block asks again at every MB of it
 static BOOL over(void);
-static inline BOOL overAt(const void *p) { return !((uint64_t)p & 0xfffff) && over(); } // for a walk in steps of 1 or 8 bytes
-static inline BOOL overNow(uint64_t turn) { return !(turn & 0x7fff) && over(); }
+static inline BOOL overAt(const void *p) { return !((uint64_t)p & ((1 << 20) - 1)) && over(); } // for a walk in steps of 1 or 8 bytes
+static inline BOOL overNow(uint64_t turn) { return !(turn & 32767) && over(); }
 static BOOL readWeak(
     void) {
         // 64 tables of 64 bytes: a lock, the counts, then {entries, how many, mask, farthest}. An entry: the object and up to four variables, or a
