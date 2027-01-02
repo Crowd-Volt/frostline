@@ -135,6 +135,10 @@ A picker is named by what it shows now. A date picker that is only a button open
 frostline tap "General" --expect-visible "About"
 ```
 
+A second tap on the same button does not wait for what the first one started. If you know that a page comes, name something on it, as
+above. When the app still has something on its way, the second tap's answer says so in `last_tap_pending`: `page`, `request`, `timer` or
+`work`. When something has come over the button in the meantime, nothing is tapped, and the answer (`occluded`) says what it was.
+
 **Pinch, rotate and drag.**
 
 ```sh
@@ -287,6 +291,19 @@ frostline frame stats --seconds 5
 
 Limits: a sharp step takes about 0.2 s per frame, a step at 1x about 0.06 s. One command steps at most 600 frames.
 Everything is drawn on the CPU, so frame rates are not those of an iPhone. `frame stats` counts an app's frame rate only while it draws with Metal. `up --time-scale` is deprecated: [what replaces it](../canon/docs/TIME-SCALE.md).
+
+**Find out why it is slow.** Start the profile, do what is slow, and stop it. The answer names your own functions, with what each
+spent itself and with what it called, and says where the main thread stood whenever it answered nothing for 100 ms, and whether it
+worked there or waited. It works on any build as it runs. Shares are what to go by: the milliseconds are this machine's, not an
+iPhone's.
+
+```sh
+frostline device profile start
+frostline tap "Feed" && frostline swipe up
+frostline device profile stop --out feed.folded  # the file opens in speedscope.app
+```
+
+`frostline device profile 5` looks for five seconds. A build without its symbols shows `function at 0x...` in place of most names.
 
 ## Change device conditions
 

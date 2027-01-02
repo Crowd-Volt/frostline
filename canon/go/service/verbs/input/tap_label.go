@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -210,6 +211,10 @@ type labelRun struct { //nolint:govet // read order
 	early earlyTiles
 	// off says that the target stands still and the app takes no touches there, as the app last said it (ports.Hit.Off).
 	off bool
+	// again says the device's last tap went to this target, too, and pending is what the app last said is still coming of what that
+	// tap started.
+	again   bool
+	pending string
 }
 
 // earlyTiles is one tiles read and the display's presentation count and the time it was taken at.
@@ -561,19 +566,23 @@ const (
 
 // atRest asks the app whether the node stands still while the screen draws. The app answers for its own views and layers
 // (ports.Hit.Rest), so nothing is rendered for the question. The node must have been at rest for labelFresh, so a move the app
-// makes itself, without an animation, shows. Where the device's last tap went, the app's word is not taken (tappedLast).
+// makes itself, without an animation, shows. Where the device's last tap went, the app's word is taken only when it also says that
+// everything that tap started is done (tappedLast, pressOver).
 func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays {
 	r.off = false // it was said of an earlier look, which may have had another target
 
-	if w.up[node].Synthetic != "" || r.tappedLast(ctx, &w.raw[node]) { // a hosted view's or the system alert's: not in the app's own tree
+	if w.up[node].Synthetic != "" { // a hosted view's or the system alert's: not in the app's own tree
 		return restUnknown
 	}
+	last := r.tappedLast(ctx, &w.raw[node])
+	r.again = last != nil
 	id := w.up[node].ID
 	h := w.hit[id] // the look has just asked the same question to pick the node
-	ask := w.restTaken || h.Rest == nil
+	ask := w.restTaken || h.Rest == nil || last != nil
 	w.restTaken = true
 	for range 2 {
 		var err error
+		asked := r.verbs.now()
 		if ask {
 			var hits map[observe.NodeID]ports.Hit
 			hits, err = r.obs.Hits(ctx, []observe.NodeID{id})
@@ -581,7 +590,7 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 		}
 		ask = true
 		switch {
-		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit:
+		case err != nil || h.Rest == nil || h.Hit == nil || !*h.Hit || !r.pressOver(last, h.Press, asked):
 			return restUnknown
 		case !*h.Rest:
 			r.off = h.Off
@@ -596,30 +605,166 @@ func (r *labelRun) atRest(ctx context.Context, w *labelView, node int) restSays 
 	return restMoving // the pause started its rest again
 }
 
-// tappedLast reports whether the device's last input was a tap inside the node. What that tap started (a push, a sheet) may not
-// have begun yet: the node still stands there, at rest, and would be pressed twice. Its pixels, the press fading, say more.
-func (r *labelRun) tappedLast(ctx context.Context, n *observe.Node) bool {
+// lastTap is the device's last input when it was a tap: where it went, and when it was handed to the device (0: the record is older
+// than this field).
+type lastTap struct {
+	Target *[2]float64 `json:"target"`
+	Kind   string      `json:"kind"`
+	SentMS int64       `json:"sent_ms"`
+}
+
+// tappedLast is the device's last input when that was a tap inside the node, or nil. What that tap started (a push, a sheet) may not
+// have begun yet: the node still stands there, at rest, and would be pressed twice. The app may know that nothing was started
+// (pressOver); if it does not, the node's pixels, the press fading, say more.
+func (r *labelRun) tappedLast(ctx context.Context, n *observe.Node) *lastTap {
 	records := r.o.device.Call.Records
 	if records == nil || len(n.Frame) != 4 {
-		return false
+		return nil
 	}
-	var last struct {
-		Target *[2]float64 `json:"target"`
-		Kind   string      `json:"kind"`
-	}
+	var last lastTap
 	if json.Unmarshal(records.LastAction(ctx), &last) != nil || last.Target == nil || last.Kind != "tap" {
-		return false
+		return nil
 	}
 	x, y := last.Target[0]-n.Frame[0], last.Target[1]-n.Frame[1]
-	return x >= 0 && y >= 0 && x <= n.Frame[2] && y <= n.Frame[3]
+	if x < 0 || y < 0 || x > n.Frame[2] || y > n.Frame[3] {
+		return nil
+	}
+	return &last
+}
+
+const (
+	// pressNear is how far the finger the app speaks of may be from where the last tap was sent, in points.
+	pressNear = 1.5
+	// pressSlack is how much longer ago than the last tap was sent that finger may have gone down: less than the time between any two
+	// taps, so a tap that still waits in a busy app's queue is never taken for the one before it.
+	pressSlack = 30 * time.Millisecond
+	// pressLate is how much later than it was sent a finger may have gone down: more, and the clock was set in between.
+	pressLate = 2 * time.Second
+)
+
+// pressOver reports whether the app says that everything the last tap started is done. The app speaks of the last finger it got, so
+// place and time must be those of the tap this core sent. asked is when the question went out. A device whose clock runs slower than
+// the host's cannot be compared. What the app says is still coming is kept for the reply. No last tap here: nothing to be over.
+func (r *labelRun) pressOver(last *lastTap, press *ports.Press, asked time.Time) bool {
+	if last == nil {
+		return true
+	}
+	if press != nil {
+		r.pending = press.Coming
+	}
+	if press == nil || !press.Clear || last.SentMS == 0 || r.o.scale() != 1 {
+		return false
+	}
+	if math.Abs(press.X-last.Target[0]) > pressNear || math.Abs(press.Y-last.Target[1]) > pressNear {
+		return false
+	}
+	since := asked.Sub(time.UnixMilli(last.SentMS))
+	return press.Down <= since+pressSlack && press.Down >= since-pressLate
+}
+
+// leaving reports whether the app says that a node is on its way out of reach: a page comes or goes, the node moves, or a touch at it
+// goes to something else now. No word is no objection, and neither is a cover that was there when the watch began (covered): such a
+// node is tapped all the same, and the reply says so.
+func leaving(h ports.Hit, covered bool) bool {
+	return h.Press != nil && h.Press.Page || h.Rest != nil && !*h.Rest || !covered && h.Hit != nil && !*h.Hit
+}
+
+// outlast looks at the screen, where the last tap went, until nothing is on its way there any more, until labelSettle after began at
+// most. A target that something has come over is not tapped.
+func (r *labelRun) outlast(ctx context.Context, covered bool, began time.Time) (*labelView, int, error) {
+	for {
+		w, node, err := r.lookAgain(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		h := w.hit[w.up[node].ID]
+		if h.Press != nil {
+			r.pending = h.Press.Coming
+		}
+		r.off = h.Off
+		if !leaving(h, covered) {
+			return w, node, nil
+		}
+		if r.late(began) || ctx.Err() != nil {
+			if hit := w.hitOf(node); covered || hit == nil || *hit {
+				return w, node, nil
+			}
+			over := w.receiverOf(node)
+			failed := notTyped("occluded", service.ClassFailed, nextstep.Frostline("look").Hint("what is in front now; then tap again"),
+				"%s came under %s while the tap waited for the screen; nothing was tapped", observe.PyRepr(r.label), over.Class)
+			failed.extra = []member{{"covered_by", []receiver{over}}}
+			return nil, 0, failed
+		}
+		count, _ := r.obs.Activity(ctx)
+		_ = r.obs.AwaitPresent(ctx, count, restPoll)
+	}
+}
+
+// touchesOff is what the reply says of a tap that waited to the end for an app that took no touches.
+func touchesOff() string {
+	return "the app took no touches there for " + strconv.FormatFloat(labelSettle, 'g', 3, 64) + " s (something is still being shown, or it switched them off): the tap may not count"
+}
+
+// late reports whether a wait that began then has had all the time a tap by label waits.
+func (r *labelRun) late(began time.Time) bool {
+	return r.verbs.now().Sub(began).Seconds()/float64(r.o.scale()) >= labelSettle
+}
+
+// fireAgain is fire where the last tap went. What that tap started, a page most often, may come until the finger goes down: the pixels
+// were watched for a while, and a page that slides in changes the target's own pixels last. So the app is asked once more when all else
+// is ready, and if something is on its way the screen is looked at again. stands says the view is still good as far as anybody knows.
+func (r *labelRun) fireAgain(ctx context.Context, w *labelView, node int, out *labelReply, stands bool, began time.Time) (Reply, error) {
+	hit := w.hitOf(node)
+	covered := hit != nil && !*hit
+	for asked := false; ; asked = true {
+		if !stands {
+			var err error
+			if w, node, err = r.outlast(ctx, covered, began); err != nil {
+				return Reply{}, err
+			}
+			out.Settle.WaitedMS = r.wallMS(began)
+			out.TouchesOff = ""
+			if r.off {
+				out.TouchesOff = touchesOff()
+			}
+		}
+		r.o.request.Call.Stages.Lap("still")
+		r.o.coming = nil
+		// a hosted view's or the system alert's node is not the app's to speak of, and after the whole wait a tap goes out as any other
+		if w.up[node].Synthetic == "" && (!asked || !r.late(began)) {
+			id := w.up[node].ID
+			r.o.coming = func(ctx context.Context) bool {
+				hits, err := r.obs.Hits(ctx, []observe.NodeID{id})
+				if press := hits[id].Press; press != nil {
+					r.pending = press.Coming
+				}
+				return err == nil && leaving(hits[id], covered)
+			}
+		}
+		this := *out
+		reply, err := r.fire(ctx, w, node, &this)
+		if !errors.Is(err, errComing) {
+			return reply, err
+		}
+		stands = false
+	}
 }
 
 // settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it. The
-// app is asked first; what it cannot tell, the pixels under the node say.
+// app is asked first; what it cannot tell, the pixels under the node say. Where the last tap went, what that tap started may come
+// while the pixels are watched, so there the app is asked again at the end (fireAgain).
 func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Reply, error) {
 	out := &labelReply{}
 	age, told := r.obs.LastChangeAge(ctx)
-	if told && age.Seconds() >= labelQuiet && !r.animationPending(ctx) { // still
+	coming := func() bool { // the look has asked the app already; most often it says nothing, and the last tap need not be looked up
+		press := w.hit[w.up[node].ID].Press
+		if press == nil || press.Coming == "" && !press.Page || r.tappedLast(ctx, &w.raw[node]) == nil {
+			return false
+		}
+		r.pending = press.Coming
+		return press.Page
+	}
+	if told && age.Seconds() >= labelQuiet && !r.animationPending(ctx) && !coming() { // still
 		r.o.request.Call.Stages.Lap("still")
 		return r.fire(ctx, w, node, out)
 	}
@@ -630,10 +775,13 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 			r.verbs.byPixels.Delete(r.o.request.Call.Device)
 			yes := true
 			out.Settle = settleInfo{WaitedMS: r.wallMS(began), Stable: &yes}
+			if r.again {
+				return r.fireAgain(ctx, w, node, out, true, began)
+			}
 			r.o.request.Call.Stages.Lap("still")
 			return r.fire(ctx, w, node, out)
 		}
-		if said == restUnknown || r.verbs.now().Sub(began).Seconds()/float64(r.o.scale()) >= labelSettle || ctx.Err() != nil {
+		if said == restUnknown || r.late(began) || ctx.Err() != nil {
 			break
 		}
 		count, _ := r.obs.Activity(ctx)
@@ -644,19 +792,22 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 		}
 	}
 	if r.off { // to the end of the wait: the tap goes out all the same, as at a target that never stands still
-		out.TouchesOff = "the app took no touches there for " + strconv.FormatFloat(labelSettle, 'g', 3, 64) + " s (something is still being shown, or it switched them off): the tap may not count"
+		out.TouchesOff = touchesOff()
 	}
 	r.verbs.byPixels.Store(r.o.request.Call.Device, true)
+	r.again = r.tappedLast(ctx, &w.raw[node]) != nil
 	s := r.holdStill(ctx, w, node, began)
 	out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
 	out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
-	if s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) { // still since before the look: its view stands
-		r.o.request.Call.Stages.Lap("still")
-		return r.fire(ctx, w, node, out)
+	stands := s.stable != nil && *s.stable && (s.spansLook || r.unchanged(ctx)) // still since before the look: its view stands
+	if r.again {
+		return r.fireAgain(ctx, w, node, out, stands, began)
 	}
-	w, node, err := r.lookAgain(ctx)
-	if err != nil {
-		return Reply{}, err
+	if !stands {
+		var err error
+		if w, node, err = r.lookAgain(ctx); err != nil {
+			return Reply{}, err
+		}
 	}
 	r.o.request.Call.Stages.Lap("still")
 	return r.fire(ctx, w, node, out)

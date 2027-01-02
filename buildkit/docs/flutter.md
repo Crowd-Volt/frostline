@@ -17,7 +17,8 @@ gets them. That is 2 GB for each release, and a folder that no project needs any
 pub.dev, as `pubspec.lock` names them, and so do those of Flutter's own tool.
 
 `flb` first says which release it takes and why. It is the one that the project names (`.fvmrc`, `flutter:` in `pubspec.yaml`, a submodule), else the
-one whose versions stand in `pubspec.lock`. Without both it is a guess, and `flb` calls it one: `--flutter X.Y.Z` names another.
+one whose versions stand in `pubspec.lock`, and of that line the release that the repository's own GitHub workflows take, or the newest. Without all of
+these it is a guess, and `flb` calls it one: `--flutter X.Y.Z` names another.
 
 The commit of each release and the sums of its archives stand in `swb/flutter/releases.json`, for all stable releases from 2.8 to 3.50.4. It was tried
 with new projects of 3.50.4, and not with every other one. `python3 ~/buildkit-tc/swb/flutter/pin_release.py X.Y.Z` adds a newer one to the installed

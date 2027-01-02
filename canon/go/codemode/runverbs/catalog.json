@@ -41,6 +41,7 @@
   "device appearance",
   "device open-url",
   "device clipboard",
+  "device profile",
   "device push",
   "device keyboard",
   "device accessibility",
@@ -386,6 +387,7 @@
   "device-pause": "device pause",
   "device-posture": "device posture",
   "device-privacy": "device privacy",
+  "device-profile": "device profile",
   "device-push": "device push",
   "device-resume": "device resume",
   "device-rotate": "device rotate",
@@ -784,6 +786,22 @@
    "pos": [
     "W",
     "W",
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "device-profile": {
+   "cli": [
+    "device",
+    "profile"
+   ],
+   "flags": {
+    "--out": "PO",
+    "--rate": "N:250",
+    "--seconds": "N"
+   },
+   "min_pos": 0,
+   "pos": [
     "W"
    ],
    "scope": "drive"

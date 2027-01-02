@@ -146,6 +146,12 @@ class Program(Linker):
         self.assertEqual(done.stderr.splitlines(), ['warning: the framework composeApp is called ComposeApp on this disk; a Mac does not tell them apart',
                                                     'warning: the framework uikit is called UIKit on this disk; a Mac does not tell them apart'])
 
+    def test_words_that_choose_one_of_apples_two_linkers_are_no_library(self):
+        out = self.dir / 'App'
+        self.link('-ld_classic', '-ld_new', '-ld64', '-o', out, 'one.o', '-framework', '-ld_classic', '-ld_classic_sync')
+        self.assertEqual(self.said(self.lld)[-1][:6], ['-o', str(out), 'one.o', '-framework', '-ld_classic', '-ld_classic_sync'], 'a value and a library of a longer name stay')
+        self.link('-r', '-ld_classic', '-o', self.dir / 'whole.o', self.file('a.o', macho()))
+
     def test_a_long_command_comes_as_a_file(self):
         merged = self.merged('Package.o', 'p.o')
         self.link('@%s' % self.file('words', '%s -o "%s"' % (merged, self.dir / 'App')))

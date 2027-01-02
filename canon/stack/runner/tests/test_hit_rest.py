@@ -53,6 +53,13 @@ class HitRest(unittest.TestCase):
                 self.assertIn(line, asks)
         self.assertIn('hit_touches_off(h && [h isDescendantOfView:v] ? h : v)', SRC)
 
+    def test_a_view_that_left_its_window_is_not_hit(self):
+        """Without an answer the core takes the button for reachable, and taps the page that has just come in its place."""
+        hit = SRC[SRC.index('static NSInteger tree_hit_nodes('):SRC.index('static void hitnodes_into(')]
+        gone = hit[hit.index('if (!v.window) {'):hit.index('CGPoint p = ')]
+        self.assertIn('if (only) { node[@"hit"] = @NO;', gone)
+        self.assertIn('@"press"', gone)
+
 
 if __name__ == '__main__':
     unittest.main()

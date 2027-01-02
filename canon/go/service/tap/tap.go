@@ -106,7 +106,9 @@ type Call struct {
 	// Records, when set, is where the tap keeps its run records and where it asks whether the app has exited.
 	Records Records
 	// App, when set, is the life of the app the call was opened on: a watch of its screen ends with it. Nil: a watch has all of its time.
-	App         ports.AppLife
+	App ports.AppLife
+	// SentAt is just before the input was handed to the device; the run's last-action record keeps it.
+	SentAt      time.Time
 	Owner       model.Owner
 	RequestID   model.RequestID
 	Receiver    model.ReceiverIdentity

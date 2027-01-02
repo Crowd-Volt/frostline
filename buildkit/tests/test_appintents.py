@@ -67,6 +67,15 @@ class Records(Case):
         made, _ = self.made('--force-metadata-output')
         self.assertEqual((made['extract.actionsdata']['actions'], sorted(made)), ({}, ['extract.actionsdata', 'version.json']))
 
+    def test_a_module_whose_project_lets_the_compiler_say_nothing(self):
+        listed = self.values
+        self.values = self.dir / 'of the app/Never.swiftconstvalues'             # SWIFT_EMIT_CONST_VALUE_PROTOCOLS = "": the engine names the files all the same, and nobody writes them
+        made, said = self.made()
+        self.assertEqual((made, said, self.asked), ({}, '', ['appintents', '--deployment-target', '17.0', '--phrases-translated']))
+        self.values = listed
+        self.made(actions=BREW)
+        self.assertEqual(self.asked[-1], str(listed))
+
     def test_a_call_that_is_not_understood_stops(self):
         self.assertIn('error: App Intents: values: no JSON', self.made(does='sys.exit("fl-ibtool: values: no JSON")', code=1)[1])
         self.assertIn('error: App Intents: the argument x', self.tool('appintentsmetadataprocessor', 'x', code=1)[1])

@@ -532,7 +532,10 @@ class WithoutAnError(Case):
 
 class WithoutRust(Case):
     def test_the_way_to_get_it(self):
-        for line, wanted in (('rustup not found in PATH.', True), ('sh: 3: cargo: not found', True), ('build.sh: line 7: cargo: command not found', True), ('error: cargo is late', False)):
+        for line, wanted in (('rustup not found in PATH.', True), ('sh: 3: cargo: not found', True), ('build.sh: line 7: cargo: command not found', True), ('error: cargo is late', False),
+                             ('RustProcessException(message: Failed to invoke rustup; is it installed? Tried "rustup"', True),
+                             ('[!] Invalid `Podfile` file: Rust toolchain not found. Install rustup and ensure cargo/rustc are available..', True),
+                             ('[!] Rust is not installed.', True), ('warning: Rust library not found in the cache, building it', False), ('trust not found', False)):
             said = io.StringIO()
             with self.subTest(line), contextlib.redirect_stderr(said), self.assertRaises(flb.Fail):
                 flb.run([self.stand_in(self.dir / 'tool', 'print(%r); sys.exit(1)' % line)], self.dir / 'log')

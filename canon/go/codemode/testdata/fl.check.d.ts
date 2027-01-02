@@ -10,6 +10,7 @@ type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
 type OnOff = "on" | "off";
+type ProfileAction = "start" | "stop" | "status";
 type FaceIdAction = "enroll" | "unenroll" | "match" | "no-match" | "status";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "location" | "location-always" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -109,6 +110,8 @@ interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: 
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
 interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }
+interface FrostlineProfileShare { name: string; library?: string; share: number }
+interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -173,6 +176,8 @@ type DeviceAppearanceOptions = { wait?: number };
 type DeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
 type DeviceOpenUrlOptions = { wait?: number; noUniversal?: boolean };
 type DeviceClipboardOptions = { set?: string };
+type DeviceProfileArguments = { change?: ProfileAction; seconds?: number; rate?: number; out?: string };
+type DeviceProfileOptions = { seconds?: number; rate?: number; out?: string };
 type DevicePushOptions = { bundle: string; payload: string; wait?: number };
 type DeviceKeyboardArguments = { change: KeyboardAction; id?: string };
 type DeviceKeyboardOptions = { id?: string };
@@ -240,6 +245,8 @@ type GroupDeviceAppearanceOptions = { wait?: number };
 type GroupDeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
 type GroupDeviceOpenUrlOptions = { wait?: number; noUniversal?: boolean };
 type GroupDeviceClipboardOptions = { set?: string };
+type GroupDeviceProfileArguments = { change?: ProfileAction; seconds?: number; rate?: number; out?: string };
+type GroupDeviceProfileOptions = { seconds?: number; rate?: number; out?: string };
 type GroupDevicePushOptions = { bundle: string; payload: string; wait?: number };
 type GroupDeviceKeyboardArguments = { change: KeyboardAction; id?: string };
 type GroupDeviceKeyboardOptions = { id?: string };
@@ -335,6 +342,7 @@ interface FrostlineDeviceNamespace {
   appearance(style: DeviceAppearanceArguments | Appearance, options?: DeviceAppearanceOptions): FrostlineEnvironment;
   openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
   clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
+  profile(change?: DeviceProfileArguments | ProfileAction, options?: DeviceProfileOptions): FrostlineProfile;
   push(options: DevicePushOptions): FrostlinePush;
   keyboard(change: DeviceKeyboardArguments | KeyboardAction, options?: DeviceKeyboardOptions): FrostlineKeyboard;
   accessibility(options?: DeviceAccessibilityOptions): FrostlineAccessibility;
@@ -425,6 +433,7 @@ interface FrostlineDeviceGroup {
   appearance(style: GroupDeviceAppearanceArguments | Appearance, options?: GroupDeviceAppearanceOptions): FrostlineGroupResult<FrostlineEnvironment>;
   openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
+  profile(change?: GroupDeviceProfileArguments | ProfileAction, options?: GroupDeviceProfileOptions): FrostlineGroupResult<FrostlineProfile>;
   push(options: GroupDevicePushOptions): FrostlineGroupResult<FrostlinePush>;
   keyboard(change: GroupDeviceKeyboardArguments | KeyboardAction, options?: GroupDeviceKeyboardOptions): FrostlineGroupResult<FrostlineKeyboard>;
   accessibility(options?: GroupDeviceAccessibilityOptions): FrostlineGroupResult<FrostlineAccessibility>;

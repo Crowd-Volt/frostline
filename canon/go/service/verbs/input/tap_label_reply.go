@@ -39,7 +39,10 @@ type labelReply struct { //nolint:govet // wire key order
 	Injector   string         `json:"injector"`
 	Settle     settleInfo     `json:"settle"`
 	// Animating says the target kept moving through the wait.
-	TargetAnimating  bool            `json:"target_animating,omitempty"`
+	TargetAnimating bool `json:"target_animating,omitempty"`
+	// LastTapPending is what the last tap at this place started and what had not come yet when this one went down, as the app knows it:
+	// page, request, timer or work. Nothing waited for it.
+	LastTapPending   string          `json:"last_tap_pending,omitempty"`
 	Occlusion        *occlusion      `json:"occlusion,omitempty"`
 	Scrolled         int             `json:"scrolled,omitempty"`
 	Scroll           json.RawMessage `json:"scroll,omitempty"`
@@ -150,6 +153,7 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 	if err != nil {
 		return Reply{}, err
 	}
+	out.LastTapPending = r.pending
 	if r.o.device.Held == nil {
 		keepAction(ctx, &r.o.device.Call, "tap", &[2]float64{x, y}, r.o.before)
 	}

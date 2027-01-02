@@ -79,7 +79,8 @@ OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|\.pub-cache|\.symlinks|XCFram
                     r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
-NO_RUST = re.compile(r'\b(?:cargo|rustup|rustc)(?: not found in PATH|: (?:command )?not found|: No such file or directory)')  # the first is said by cargokit, with which Flutter plugins build Rust
+# the first is said by cargokit and the last but one by native_toolchain_rust, with which Flutter plugins build Rust; the last by Podfiles that look for it
+NO_RUST = re.compile(r'\b(?:cargo|rustup|rustc)(?: not found in PATH|: (?:command )?not found|: No such file or directory)|Failed to invoke rustup; is it installed\?|\bRust (?:toolchain )?(?:is )?not (?:found|installed)')
 RUST = ("a part of this app is written in Rust, and there is no Rust on this machine. It comes from its own home, with the part for the simulator:\n"
         "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && ~/.cargo/bin/rustup target add aarch64-apple-ios-sim\n"
         'Then open a new shell, which has it on its PATH, and build again.')

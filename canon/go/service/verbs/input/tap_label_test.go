@@ -3,7 +3,9 @@ package inputverbs_test
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -770,6 +772,173 @@ func TestTapLabelWatchesThePixelsWhereTheLastTapWent(t *testing.T) {
 	}
 }
 
+// The app may say that everything the last tap started is done. Then its word on rest is taken where that tap went, too, and nothing
+// is watched. It must speak of the finger this core sent: place and time are compared, and every doubt ends at the pixels.
+func TestTapLabelTakesTheAppsWordThatTheLastPressIsOver(t *testing.T) {
+	press := func(change func(*ports.Press)) *ports.Press {
+		p := &ports.Press{Clear: true, X: 100, Y: 600, Down: 200 * time.Millisecond}
+		if change != nil {
+			change(p)
+		}
+		return p
+	}
+	for name, c := range map[string]struct {
+		press   *ports.Press
+		between time.Duration
+		scale   model.TimeScale
+		watched bool
+	}{
+		"over":                              {press: press(nil), between: 200 * time.Millisecond},
+		"a device whose clock runs slower":  {press: press(nil), between: 200 * time.Millisecond, scale: 2, watched: true},
+		"an app without a ledger":           {between: 200 * time.Millisecond, watched: true},
+		"something was started":             {press: press(func(p *ports.Press) { p.Clear, p.Why, p.Coming = false, "later", "timer" }), between: 200 * time.Millisecond, watched: true},
+		"another place":                     {press: press(func(p *ports.Press) { p.X += 2 }), between: 200 * time.Millisecond, watched: true},
+		"the finger before it, still":       {press: press(func(p *ports.Press) { p.Down = 330 * time.Millisecond }), between: 200 * time.Millisecond, watched: true},
+		"a little late to be sent":          {press: press(func(p *ports.Press) { p.Down = 170 * time.Millisecond }), between: 200 * time.Millisecond},
+		"a clock that was set in between":   {press: press(nil), between: time.Hour, watched: true},
+		"a clock that was set back between": {press: press(nil), between: -time.Hour, watched: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, l := labelBox(t, []observe.Node{button(1, "Next", 100, 600)})
+			l.still, l.elsewhere, l.drawing, l.pending = time.Second, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}, true
+			l.hits, l.holds = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes(), Press: c.press}}, []time.Duration{time.Second}
+			b.scale = max(1, c.scale)
+			if first := b.run("a", "tap", "Next"); !strings.Contains(first.raw, `"tap":[`) || strings.Contains(first.raw, "last_tap_pending") {
+				t.Fatalf("no tap went here before: %s", first.raw)
+			}
+			if last := string(b.records.kept[len(b.records.kept)-1]); !strings.Contains(last, `"sent_ms": `) {
+				t.Fatalf("the record does not say when the tap was sent: %s", last)
+			}
+			// each call's clock starts at the same instant: the record is written as if the first tap had gone out earlier
+			sent := `"sent_ms": ` + strconv.FormatInt(time.Unix(1_000_000, 0).Add(-c.between).UnixMilli(), 10)
+			b.records.kept = append(b.records.kept, regexp.MustCompile(`"sent_ms": \d+`).ReplaceAll(b.records.LastAction(t.Context()), []byte(sent)))
+			before := l.tileReads
+			second := b.run("b", "tap", "Next")
+			has(t, second, `"tap":[`)
+			if coming := c.press != nil && c.press.Coming != ""; strings.Contains(second.raw, `"last_tap_pending":"timer"`) != coming {
+				t.Fatalf("what is still coming (%v) and the reply disagree: %s", coming, second.raw)
+			}
+			if watched := l.tileReads != before; watched != c.watched {
+				t.Fatalf("watched the pixels: %v, want %v", watched, c.watched)
+			}
+		})
+	}
+}
+
+// What the last tap started can come while the second one watches the pixels: a page that slides in reaches the target last. So
+// where that tap went the app is asked again before the finger goes down, and the screen is looked at until the page has come.
+func TestTapLabelLooksAgainWhenAPageComesWhereTheLastTapWent(t *testing.T) {
+	no, page := false, &ports.Press{Page: true}
+	for name, c := range map[string]struct { //nolint:govet // read order
+		// before is what the app says until the watch has ended, then says, until the third look, and from there on after.
+		before, says, after ports.Hit
+		// gone: the page that has come by the third look has no such button.
+		gone  bool
+		reply string
+		taps  int
+	}{
+		"a page comes, and the button is gone":       {says: ports.Hit{Hit: yes(), Rest: yes(), Press: page}, gone: true, reply: `"error":"not-found"`},
+		"a page came and went, and the button stays": {says: ports.Hit{Hit: yes(), Rest: yes(), Press: page}, reply: `"tap":[`, taps: 1},
+		"the button moves, and comes to rest":        {says: ports.Hit{Hit: yes(), Rest: &no}, reply: `"tap":[`, taps: 1},
+		"something passes over it":                   {says: ports.Hit{Hit: &no}, reply: `"tap":[`, taps: 1},
+		"something comes over it and stays": {says: ports.Hit{Hit: &no, ByCls: "Sheet"}, after: ports.Hit{Hit: &no, ByCls: "Sheet"},
+			reply: `"error":"occluded","message":"'Next' came under Sheet while the tap waited for the screen; nothing was tapped"`},
+		"something lay over it all the time": {before: ports.Hit{Hit: &no}, says: ports.Hit{Hit: &no}, after: ports.Hit{Hit: &no}, reply: `"occluded_tap":`, taps: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, l := labelBox(t)
+			b.keep = true
+			here := []observe.Node{button(1, "Next", 100, 600)}
+			l.byRead = [][]observe.Node{here}
+			l.still, l.elsewhere, l.drawing, l.pending = time.Second, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}, true
+			atRest := ports.Hit{Hit: yes(), Rest: yes()}
+			l.hits, l.holds = map[observe.NodeID]ports.Hit{1: atRest}, []time.Duration{time.Second}
+			// the second tap watches the pixels, so the third begins its watch before its look, and that look stands at the end
+			has(t, b.run("a", "tap", "Next"), `"tap":[`)
+			has(t, b.run("a2", "tap", "Next"), `"tap":[`)
+			l.still = 10 * time.Millisecond
+			asked, looked, taps := l.hitReads, l.reads, b.injected
+			later := here
+			if c.gone {
+				later = []observe.Node{button(1, "Delete", 100, 600)}
+			}
+			l.byRead = append(slices.Repeat([][]observe.Node{here}, looked+2), later)
+			if c.before.Hit == nil {
+				c.before = atRest
+			}
+			if c.after.Hit == nil {
+				c.after = atRest
+			}
+			l.hitsBy = func() map[observe.NodeID]ports.Hit {
+				switch {
+				case l.reads >= looked+3:
+					return map[observe.NodeID]ports.Hit{1: c.after}
+				case l.hitReads-asked <= 2:
+					return map[observe.NodeID]ports.Hit{1: c.before}
+				}
+				return map[observe.NodeID]ports.Hit{1: c.says}
+			}
+			got := b.run("b", "tap", "Next")
+			if has(t, got, c.reply); b.injected != taps+c.taps {
+				t.Fatalf("%d taps after %d looks: %s", b.injected-taps, l.reads-looked, got.raw)
+			}
+			if c.before.Hit == &no && l.reads-looked > 8 {
+				t.Fatalf("%d looks: what lay over the button before the tap is no news", l.reads-looked)
+			}
+		})
+	}
+}
+
+// Reading the screen before an input takes 20 to 30 ms, and a page can begin to come in just then. So the app is asked after it, when
+// nothing but the finger is left to do.
+func TestTapLabelAsksForAComingPageWhenAllElseIsReady(t *testing.T) {
+	b, l := labelBox(t, []observe.Node{button(1, "Next", 100, 600)})
+	b.keep = true
+	l.still, l.elsewhere, l.drawing, l.pending = time.Second, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}, true
+	l.hits, l.holds = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes()}}, []time.Duration{time.Second}
+	has(t, b.run("a", "tap", "Next"), `"tap":[`)
+	comes, looks := false, 0
+	b.baseline = func() { comes = true }
+	l.hitsBy = func() map[observe.NodeID]ports.Hit {
+		hit := l.hits[1]
+		if comes { // it is over after three looks
+			looks++
+			hit.Press = &ports.Press{Page: looks < 3}
+		}
+		return map[observe.NodeID]ports.Hit{1: hit}
+	}
+	if has(t, b.run("b", "tap", "Next"), `"tap":[`); b.injected != 2 || looks < 3 {
+		t.Fatalf("%d taps, and the app was asked %d times after the page began to come", b.injected, looks)
+	}
+}
+
+// The last tap can have opened something that is still being shown, and the app takes no touches while it comes. A second tap at the
+// same place waits for the app too, and says so when the app takes none to the end.
+func TestTapLabelWhereTheLastTapWentWaitsWhileTheAppTakesNoTouches(t *testing.T) {
+	no := false
+	for name, ends := range map[string]bool{"until it takes them again": true, "to the end of the wait": false} {
+		t.Run(name, func(t *testing.T) {
+			b, l := labelBox(t, []observe.Node{button(1, "Next", 100, 600)})
+			b.keep = true
+			l.still, l.elsewhere, l.drawing, l.pending = time.Second, &[4]float64{80, 590, 40, 20}, &[4]float64{0, 300, 402, 60}, true
+			l.hits, l.holds = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes()}}, []time.Duration{time.Second}
+			has(t, b.run("a", "tap", "Next"), `"tap":[`)
+			asked := 0
+			l.hitsBy = func() map[observe.NodeID]ports.Hit {
+				if asked++; ends && asked > 6 {
+					return l.hits
+				}
+				return map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: &no, Off: true}}
+			}
+			got := b.run("b", "tap", "Next")
+			has(t, got, `"tap":[`)
+			if said := got.reply["touches_off"] != nil; said == ends || b.injected != 2 || asked < 6 {
+				t.Fatalf("%d taps, asked %d times, said that no touches were taken: %v: %s", b.injected, asked, said, got.raw)
+			}
+		})
+	}
+}
+
 func TestTapLabelRefusesWhileAFrameStepTakeHoldsTheClock(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200)})
 	b.held = &inputverbs.HeldClock{ID: "take-1", State: "paused", Step: json.RawMessage("3")}
@@ -805,9 +974,13 @@ func TestAnOptionOnlyThePythonTapHadIsRefusedBeforeTheDeviceWithALabel(t *testin
 }
 
 // anyRequest is a device that answers every request it is given with a receipt for it, as the real one does.
-type anyRequest struct{ *still }
+type anyRequest struct {
+	*still
+	injected *int
+}
 
 func (d *anyRequest) Inject(_ context.Context, plan *model.InputPlan, id model.RequestID, _ model.Budget) (model.ActionReceipt, error) {
+	*d.injected++
 	receipt := domaintest.Receipt()
 	receipt.RequestID, receipt.InjectorPlan, receipt.At = id, 7, d.clock.Now()
 	receipt.Session, receipt.AppEpoch = plan.Session, plan.AppEpoch

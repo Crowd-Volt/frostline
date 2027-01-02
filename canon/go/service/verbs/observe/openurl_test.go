@@ -440,7 +440,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 			return r.first, nil
 		}}
 	var handle service.Handler
-	for _, native := range append(append(verbs.NetNatives(), verbs.DeviceToolNatives()...), verbs.ConditionNatives()...) {
+	for _, native := range append(append(append(verbs.NetNatives(), verbs.DeviceToolNatives()...), verbs.ConditionNatives()...), verbs.profileNatives()...) {
 		if native.Name == verb {
 			handle = native.Handle
 		}

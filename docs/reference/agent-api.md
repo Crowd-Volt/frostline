@@ -452,6 +452,16 @@ d.device.clipboard(options: { set?: string }): FrostlineClipboard
 Read the device's clipboard (the pasteboard the app copies to and pastes from): d.device.clipboard() answers its text (at most 64 KiB; truncated says it was cut), types and change_count. d.device.clipboard({set: "123456"}) puts text there for the app to paste (at most 8000 bytes; "" empties it); the reply never repeats the text.
 Example: d.device.clipboard({set: "hello"})
 
+### `d.device.profile`
+
+```ts
+d.device.profile(options?: { change?: ProfileAction; seconds?: number; rate?: number; out?: string }): FrostlineProfile
+```
+
+Why the app is slow: which of its functions use the CPU and what held its main thread up. d.device.profile("start"), do what is slow, d.device.profile("stop") answers; d.device.profile({seconds: 5}) looks for so long at an app that works by itself. functions, the heaviest first: itself (its own work and the system's functions it called) and all (also what it called in the app), in 100 of the app's CPU time. stalls: when the main thread answered nothing for 100 ms or longer, in (the app's function it stood in), waits (it waited there, for a lock, a file or the network, and did not work) and stack. system is what iOS used for itself, by library; notes say when a number is not to be trusted. Any build as it runs, no change to the app; a relaunch ends it. Times are this machine's, not an iPhone's: compare shares, or one build against another.
+Example: d.device.profile({seconds: 5}).functions
+Example: d.device.profile("start"); d.tap("Feed"); d.swipe("up"); d.device.profile("stop")
+
 ### `d.device.push`
 
 ```ts
