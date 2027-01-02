@@ -600,6 +600,11 @@ func TestNoRecordingAtTheFolderIsNotFoundWithExit2(t *testing.T) {
 	if reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputJSON); reply.Err == nil || reply.Err.Code != wire.CodeBusy || obj["error"] != "busy" || obj["next"] != "frostline --device d1 record --status /tmp/rb-none" {
 		t.Fatalf("one in use: %+v %v", reply, obj)
 	}
+	h.takes.openErr = ErrTakeForeground
+	if reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputJSON); reply.Err == nil || reply.Err.Code != wire.CodeBusy || obj["error"] != "busy" ||
+		!strings.Contains(answerText(obj["message"]), "runs in the foreground of another command") || !strings.Contains(answerText(obj["hint"]), "Ctrl-C in that command") {
+		t.Fatalf("one that its own call waits for: %+v %v", reply, obj)
+	}
 	h.takes.openErr = ErrTakeNone
 	_, _, errOut, _ := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputHuman)
 	if !strings.Contains(errOut, "No recording at /tmp/rb-none (no running take of yours, no finished one)") || strings.Contains(errOut, "Nothing on screen") ||

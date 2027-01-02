@@ -321,7 +321,7 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 	case errors.Is(err, errRecordDirectory) && fresh:
 		return nil, t.b.archives.takeExists(ctx, t.b.r.State, c.Principal.UID, &args)
 	case errors.Is(err, errRecordBusy):
-		return nil, lv.ErrTakeBusy
+		return nil, err
 	case errors.Is(err, errRecordDirectory):
 		return nil, lv.ErrTakeNone
 	case err != nil:

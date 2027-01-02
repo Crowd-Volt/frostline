@@ -28,18 +28,18 @@ import (
 
 var errRecordDirectory = errors.New("deferred recording directory is unavailable")
 
-// errRecordBusy is a take of the caller's that another call, or a sweep, has open now.
-var errRecordBusy = fmt.Errorf("%w: it is in use", errRecordDirectory)
+// errRecordBusy is a take that another call, or a sweep, has open.
+var errRecordBusy = fmt.Errorf("%w: %w", errRecordDirectory, lifecycleverbs.ErrTakeBusy)
 
-// How long a call waits for a take that is in use. A stop waits out a recorder whose own call was just lost.
+// How long a call waits for a take in use. A stop waits out a recorder whose own call was lost.
 const (
 	takeWait     = 2 * time.Second
 	takeStopWait = 10 * time.Second
 	takeRetry    = 20 * time.Millisecond
 )
 
-// openWithin opens a take, again while it is in use, for at most within. Each try reads the take anew: the one that was in use may have
-// been let go of, and another may have its name.
+// openWithin opens a take, again while it is in use, for at most within. Each try reads it anew: another
+// may have its name by now.
 func openWithin(ctx context.Context, within time.Duration, open func() (*recordDirectory, error)) (d *recordDirectory, err error) {
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
@@ -346,7 +346,7 @@ func (d *recordDirectory) bind(want *takeIdentity) error {
 	}
 	// Only then the lock: a take of another device or session is not found, whoever has it open.
 	if lockErr := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
-		return errRecordBusy
+		return workspace.TakeInUse(d.take, errRecordBusy, lifecycleverbs.ErrTakeForeground)
 	}
 	if _, goneErr := d.take.Lstat("cancelled"); !errors.Is(goneErr, os.ErrNotExist) {
 		return errRecordDirectory // it was let go of, or is being
