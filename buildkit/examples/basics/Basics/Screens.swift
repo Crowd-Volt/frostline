@@ -90,10 +90,11 @@ struct Gestures: View {
         VStack(spacing: 14) {
             Text("said \(said)").accessibilityIdentifier("said")
             Text("scale \(String(format: "%.1f", scale)), angle \(Int(angle))").accessibilityIdentifier("turned")
+            // the text itself has to lie under both fingers: XCTest taps nothing when a part of the element, or what covers it, is found there
+            Text("pairs \(pairs)").frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()).gesture(TwoFingers { pairs += 1 }).accessibilityIdentifier("pairs")
             pad("Double").onTapGesture(count: 2) { said = "double" }
             pad("Long").onLongPressGesture(minimumDuration: 1) { said = "long" }
             pad("Drag").gesture(DragGesture().onEnded { said = abs($0.translation.width) > abs($0.translation.height) ? ($0.translation.width > 0 ? "right" : "left") : ($0.translation.height > 0 ? "down" : "up") })
-                .gesture(TwoFingers { pairs += 1; said = "two fingers \(pairs)" })
             pad("Pinch").frame(height: 170).gesture(MagnifyGesture().onChanged { scale = $0.magnification }.simultaneously(with: RotateGesture().onChanged { angle = $0.rotation.degrees }))
             GeometryReader { _ in pad("Point").onTapGesture(coordinateSpace: .local) { at in said = "at \(Int(at.x / 10)) \(Int(at.y / 10))" } }
         }.padding()
