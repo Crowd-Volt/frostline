@@ -474,7 +474,7 @@ var besideAnUpdate = map[bool][]string{
 	true: {
 		"app list", "autopsy", "device accessibility", "device appearance", "device ask", "device bluetooth", "device camera",
 		"device clipboard", "device conditions", "device face-id", "device foreground", "device hold", "device home", "device keyboard", "device list",
-		"device location", "device lock", "device media", "device motion", "device posture", "device privacy", "device push", "device release",
+		"device location", "device lock", "device media", "device motion", "device posture", "device privacy", "device profile", "device push", "device release",
 		"device rotate", "device shake", "device types", "device unlock", "expect", "gesture", "key", "live", "logs", "look", "record",
 		"scene", "state list", "status", "swipe", "tap", "type", "version", "wait",
 	},

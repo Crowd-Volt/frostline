@@ -57,16 +57,28 @@ class NamedInterfaces(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
     def test_an_interface_without_ipv4_is_left_out(self) -> None:
         function, walk = PATCH.read_text().split("\n@@ ")[1:]
-        added = "\n".join(line[1:] for line in function.splitlines() if line.startswith("+"))
+        added = "\n".join(
+            line[1:] for line in function.splitlines() if line.startswith("+")
+        )
         kept = [line[1:] for line in walk.splitlines()[1:] if line[:1] in " +"]
         start = next(n for n, line in enumerate(kept) if "IFF_UP" in line)
-        end = next(n for n, line in enumerate(kept) if line.strip() == "{" and n > start)
+        end = next(
+            n for n, line in enumerate(kept) if line.strip() == "{" and n > start
+        )
         with tempfile.TemporaryDirectory() as folder:
             source, program = Path(folder) / "walk.c", Path(folder) / "walk"
-            source.write_text(WALK_C.replace("@FUNCTION@", added).replace("@CONDITION@", "\n".join(kept[start:end])))
+            source.write_text(
+                WALK_C.replace("@FUNCTION@", added).replace(
+                    "@CONDITION@", "\n".join(kept[start:end])
+                )
+            )
             subprocess.run(["cc", "-o", program, source], check=True)
-            done = subprocess.run([program], capture_output=True, text=True, timeout=30, check=True)
-        self.assertEqual(done.stdout.split(), ["lo", "4", "eth0", "4", "lo", "6", "eth0", "6"])
+            done = subprocess.run(
+                [program], capture_output=True, text=True, timeout=30, check=True
+            )
+        self.assertEqual(
+            done.stdout.split(), ["lo", "4", "eth0", "4", "lo", "6", "eth0", "6"]
+        )
 
 
 if __name__ == "__main__":
