@@ -120,9 +120,10 @@ func captureFailure(device wire.DeviceID, err error) service.Reply {
 	}
 	var relaunch *hostfacts.RelaunchError
 	stall := observerStall(remote)
+	if reply, held := observeverbs.HeldPictureFailed(device, err); held {
+		return reply
+	}
 	switch {
-	case errors.Is(err, hostfacts.ErrStandingNative):
-		return observeverbs.StandingNative(device)
 	case errors.Is(err, hostfacts.ErrNoControlSocket):
 		return observeNext(device, wire.CodeEvidenceUnavailable, "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)",
 			"evidence-unavailable", nextstep.Frostline("relaunch").Hint("it restarts the app and keeps its data"))

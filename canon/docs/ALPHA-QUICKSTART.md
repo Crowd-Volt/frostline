@@ -137,11 +137,11 @@ screen to settle; `--settle` to wait inside the call (scripts: `settle: true`). 
 `first_effect_ms`, and the next call's reply can carry the result as `previous_input`. Add an `--expect-*` check to learn
 in the call whether the input did anything.
 
-**Durations are app time.** On a device started with `up --time-scale N` the app's clock runs N times slower, so
-animations render every frame. On the box, `frostline help time` has the rules.
+**Durations are app time.** On a device started with `up --time-scale N` (deprecated) the app's clock runs N times
+slower. To see every frame of an animation, step it, as below. On the box, `frostline help time` has the rules.
 
 **Freeze and step.** Any running device can be frozen without a restart: `frostline frame freeze`, `frostline frame
-step 10 --out /tmp/frames` (every frame as a PNG), `frostline frame resume`; scripts use `d.frame`. To watch what an
+step 10 --out /tmp/frames` (every frame as a PNG; `--scale native` for the app's own resolution), `frostline frame resume`; scripts use `d.frame`. To watch what an
 input does frame by frame: `frame freeze`, `tap 200 400`, `frame step 3`, `look --out f.png`, step again; the input is
 delivered as you step, and the frozen device takes the next one after it has been stepped through. To capture an
 animation as it runs, `record` and `d.record` need no freezing. From another machine, with a token, `frame freeze`,

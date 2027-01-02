@@ -207,7 +207,7 @@ Flags
   --variant VARIANT             launch variant tokens joined by + (ALPHA-KNOWN-ISSUES.md names the
                                 ones to try)
   --profile {warm,lean}         warm (default) or lean device services
-  --time-scale N                run the device clocks at 1/N (2..1000)
+  --time-scale N                deprecated, use frostline frame step: run the device clocks at 1/N
   --scale {1,2,3}               the screen scale the app sees: 1, 2 or 3 (default 3)
   --device-type NAME            device model: an id, a name or WxH (default iphone-17)
   --runtime VERSION             the iOS runtime the device runs, by version (27.2, early) or setup
@@ -1789,8 +1789,8 @@ Flags
                               removed by default
   --test-hang SECONDS         a test with no result line after this many seconds is stopped (0 =
                               off)
-  --time-scale N              device clocks at 1/N (frostline up --time-scale); --test-hang and
-                              the stall bound are app seconds
+  --time-scale N              deprecated: device clocks at 1/N (frostline up --time-scale);
+                              --test-hang and the stall bound are app seconds
   --status-bar-time H:MM      show the time as typed, for example 9:41 or 09:41. App clocks,
                               signal, battery and the date in an iPad's bar are independent.
   --stall SECONDS             stop when the test process printed no suite line after this many
@@ -2420,16 +2420,20 @@ Examples
   frostline frame freeze
   frostline frame step
   frostline frame step 30 --out /tmp/sheet
+  frostline frame step 30 --scale native --out /tmp/film
   frostline frame resume
 
 Arguments
-  ACTION       freeze, step [N], resume, status or stats (required)
-  N            with step: how many frames (1..600, default 1)
+  ACTION                  freeze, step [N], resume, status or stats (required)
+  N                       with step: how many frames (1..600, default 1)
 
 Flags
-  --hz N       with freeze (or a step that freezes): frames per app second (default 60)
-  --out DIR    with step: copy each frame to DIR/NNNNNN.png
-  --seconds N  with stats: the window, in wall seconds (default 5; 0.2 to 600)
+  --hz N                  with freeze (or a step that freezes): frames per app second (default 60)
+  --out DIR               with step: copy each frame to DIR/NNNNNN.png
+  --scale {native,1,2,3}  with step: the scale of each frame's picture: 1 (the presented 402x874
+                          frame, default), 2, 3, or native (the app's own, 3x: 1206x2622). The
+                          larger one is rendered from the same held moment
+  --seconds N             with stats: the window, in wall seconds (default 5; 0.2 to 600)
 
 See also
   frostline record

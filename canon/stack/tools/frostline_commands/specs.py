@@ -1561,7 +1561,7 @@ class TestArgs:
         "--time-scale",
         convert=int,
         metavar="N",
-        help="device clocks at 1/N (frostline up --time-scale); "
+        help="deprecated: device clocks at 1/N (frostline up --time-scale); "
         "--test-hang and the stall bound are app seconds",
     )
     status_bar_time: str | None = flag(

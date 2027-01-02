@@ -1,8 +1,9 @@
-// The phone: a device's own screen and nothing else. No drawn bezel; the app's pixels in a rounded rect.
+// The phone: a device's own screen, and on a desk the body around it (body), so that it stands on the page as a thing of its own
+// whatever its app shows. In the hand the screen has all the room.
 // Live mode draws the host's frames (never through React). Drive mode relays touches, scrolls and typing to the device.
 import { motion } from 'motion/react'
 import type { CSSProperties, ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type InputBody, pressed } from '../lib/contract'
 import type { Host, Picture } from '../lib/host'
 import { OneFinger, tapOf } from '../lib/press'
@@ -34,6 +35,12 @@ interface Props {
   dim?: boolean
   ring?: 'blue' | 'orange' | null
   label?: string
+  /** how thick the phone's body is around the screen; 0 or not given: the screen alone */
+  body?: number
+  /** the page says elsewhere what is true of this phone (the line under it): nothing is written over its screen */
+  plain?: boolean
+  /** it takes its new size at once: the page moves it itself (it turns) */
+  atOnce?: boolean
   /** what the input layer is called to a screen reader (it says what a click does) */
   inputLabel?: string
 }
@@ -60,11 +67,19 @@ export function Phone(p: Props) {
     : { width: '100%', height: '100%' }
   const canvas = useRef<HTMLCanvasElement>(null)
   const box = useRef<HTMLDivElement>(null)
-  const [hasFrame, setHasFrame] = useState(false)
+  const [hasFrame, setHasFrame] = useState(() => !!(p.host && p.device && !p.still && p.host.lastFrame(p.device)))
   const [slow, setSlow] = useState(false)
+  // the picture this browser kept of it stands there until the phone's own has come, and goes as that one shows
+  const kept = p.host && p.device && !p.still ? p.host.kept(p.device) : null
+  const [before, setBefore] = useState(() => !hasFrame && !!kept)
+  useEffect(() => {
+    if (!hasFrame || !before) return
+    const t = setTimeout(() => setBefore(false), 260)
+    return () => clearTimeout(t)
+  }, [hasFrame, before])
 
   // frames: draw the last one at once (a remount after a zoom shows no gap), then every new one
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!p.host || !p.device || p.still) return
     const host = p.host
     const name = p.device
@@ -108,52 +123,87 @@ export function Phone(p: Props) {
     }
   }, [p.host, p.device, p.still])
 
+  const around = p.body ?? 0
   const ring =
     p.ring === 'orange'
-      ? '0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-orange)'
+      ? `0 0 0 ${around + 2}px var(--color-bg), 0 0 0 ${around + 4}px var(--color-orange)`
       : p.ring === 'blue'
-        ? '0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-blue)'
-        : '0 0 0 1px var(--color-edge)'
+        ? `0 0 0 ${around + 2}px var(--color-bg), 0 0 0 ${around + 4}px var(--color-blue)`
+        : around
+          ? undefined
+          : '0 0 0 1px var(--color-edge)'
 
   return (
     <motion.div
       ref={box}
       layoutId={p.layoutId}
       layout={p.layoutId ? true : undefined}
-      transition={{ layout: { type: 'spring', bounce: 0, duration: 0.42 } }}
-      className={cx('relative shrink-0 overflow-hidden bg-[#050505]', p.className)}
+      transition={{ layout: p.atOnce ? { duration: 0 } : { type: 'spring', bounce: 0, duration: 0.42 } }}
+      className={cx('relative shrink-0', p.className)}
       style={{ width, height, borderRadius: radius, boxShadow: ring, ...p.style }}
       aria-label={p.label}
     >
-      {p.still ? (
-        <img src={p.still} alt="" draggable={false} className="absolute inset-0 size-full select-none object-cover" />
-      ) : (
-        <div data-panel={turn ? 'turned' : ''} className="absolute left-0 top-0" style={panel}>
-          <canvas ref={canvas} className="absolute inset-0 size-full" style={{ opacity: hasFrame ? 1 : 0 }} />
-          {p.host?.drawn && p.device && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
-        </div>
-      )}
-      {p.instead ? (
-        <div className={cx('pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] text-center text-[#a3a3a3]', width > 200 ? 'px-6 text-ui' : 'px-3 text-meta')}>
-          {p.instead}
-        </div>
-      ) : !p.still && !hasFrame && slow ? (
-        <div className="absolute inset-0 grid place-items-center text-meta text-fg-3">Connecting…</div>
-      ) : null}
-      {p.dim ? <div className="pointer-events-none absolute inset-0 bg-black/45" /> : null}
-      {p.children}
-      {p.host && p.device && !p.still ? <Held host={p.host} device={p.device} small={width <= 200} /> : null}
-      {p.host && p.device && !p.still && width > 200 ? <Age host={p.host} device={p.device} /> : null}
-      {p.drive && p.host && p.device ? (
-        <Relay host={p.host} device={p.device} onFirstTouch={p.onFirstTouch} onRefused={p.onInputRefused} wheelTakes={p.wheelTakes} label={p.inputLabel} />
-      ) : null}
+      {around ? <i aria-hidden className="phone-body" style={{ inset: -around, borderRadius: radius + around }} /> : null}
+      <div className="phone-screen">
+        {p.still ? (
+          <img src={p.still} alt="" draggable={false} className="absolute inset-0 size-full select-none object-cover" />
+        ) : (
+          <div data-panel={turn ? 'turned' : ''} className="absolute left-0 top-0" style={panel}>
+            <canvas ref={canvas} className={cx('size-full', before || !p.plain ? '' : 'transition-opacity duration-200')} style={{ opacity: hasFrame ? 1 : 0 }} />
+            {p.host?.drawn && p.device && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
+          </div>
+        )}
+        {before && kept ? <Before kept={kept} w={width} h={height} gone={hasFrame} /> : null}
+        {p.instead ? (
+          <div className={cx('pointer-events-none absolute inset-0 grid place-items-center bg-plate text-center text-fg-2', width > 200 ? 'px-6 text-ui' : 'px-3 text-meta')}>
+            {p.instead}
+          </div>
+        ) : !p.plain && !p.still && !hasFrame && slow ? (
+          <div className="absolute inset-0 grid place-items-center text-meta text-fg-2">Connecting…</div>
+        ) : null}
+        {p.dim ? <div className="pointer-events-none absolute inset-0 bg-black/45" /> : null}
+        {p.children}
+        {p.host && p.device && !p.still ? <Held host={p.host} device={p.device} small={width <= 200} plain={p.plain} /> : null}
+        {p.host && p.device && !p.still && !p.plain && width > 200 ? <Age host={p.host} device={p.device} /> : null}
+        {p.drive && p.host && p.device ? (
+          <Relay host={p.host} device={p.device} onFirstTouch={p.onFirstTouch} onRefused={p.onInputRefused} wheelTakes={p.wheelTakes} label={p.inputLabel} />
+        ) : null}
+      </div>
     </motion.div>
+  )
+}
+
+/** the phone's last picture, as the opening drew it (lib/opening.ts) */
+function Before({ kept, w, h, gone }: { kept: { picture: ImageBitmap; turn: number }; w: number; h: number; gone: boolean }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const c = canvas.current
+    if (!c) return
+    c.width = kept.picture.width
+    c.height = kept.picture.height
+    c.getContext('2d')?.drawImage(kept.picture, 0, 0)
+  }, [kept.picture])
+  const turned = kept.turn % 180 !== 0
+  return (
+    <canvas
+      ref={canvas}
+      data-last=""
+      aria-hidden
+      className="pointer-events-none transition-opacity duration-200"
+      style={{
+        opacity: gone ? 0 : undefined,
+        width: turned ? h : w,
+        height: turned ? w : h,
+        transformOrigin: '0 0',
+        transform: kept.turn ? `translate(${kept.turn === 270 ? 0 : w}px, ${kept.turn === 90 ? 0 : h}px) rotate(${kept.turn}deg)` : undefined,
+      }}
+    />
   )
 }
 
 /** a held screen (the app at Home, the device locked, the display not drawing): no frame comes, so the page covers the
  *  picture and the drawn scene with the device's plain ground and names the state */
-function Held({ host, device, small }: { host: Host; device: string; small: boolean }) {
+function Held({ host, device, small, plain }: { host: Host; device: string; small: boolean; plain?: boolean }) {
   const [words, setWords] = useState<string | null>(null)
   useEffect(() => {
     const t = setInterval(() => setWords(screenWords(host.screen(device))), 250)
@@ -161,8 +211,8 @@ function Held({ host, device, small }: { host: Host; device: string; small: bool
   }, [host, device])
   if (!words) return null
   return (
-    <div role="status" data-screen={host.screen(device)} className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-[#1c1c1e]">
-      <span className={small ? 'text-meta text-white/70' : 'text-body text-white/80'}>{words}</span>
+    <div role="status" data-screen={host.screen(device)} className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-plate">
+      {plain ? null : <span className={small ? 'text-meta text-fg-2' : 'text-body text-fg-2'}>{words}</span>}
     </div>
   )
 }

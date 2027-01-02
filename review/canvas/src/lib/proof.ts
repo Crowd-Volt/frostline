@@ -21,9 +21,14 @@ export class Unproven extends Error {
   readonly why: Exclude<Proven, 'ok'>
   constructor(why: Exclude<Proven, 'ok'>) {
     super('not sent: ' + why)
+    this.name = 'Unproven'
     this.why = why
   }
 }
+
+/** why a request was not made, or null when that is not what went wrong. By its name: the opening (src/boot.ts) is a bundle of
+ *  its own, with a class of its own */
+export const notProven = (e: unknown): Exclude<Proven, 'ok'> | null => (e instanceof Error && e.name === 'Unproven' ? (e as Unproven).why : null)
 
 const encoder = new TextEncoder()
 

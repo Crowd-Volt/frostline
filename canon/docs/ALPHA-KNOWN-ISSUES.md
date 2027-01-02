@@ -64,7 +64,7 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   development, ad hoc or enterprise) is converted for the simulator when it is added
   (INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
-  every frame of an animation, start the device with `frostline up APP --time-scale 8`.
+  every frame of an animation, step it: `frostline frame freeze`, the input, `frostline frame step 60 --out DIR`.
 - **The first device of its kind shows grey squares in Settings in place of the icons for about ten seconds** (its iOS, screen, language, and
   light or dark). Frostline keeps the icons then, and later devices have them in their first picture. After an install the background
   preparation usually does this before you do.
@@ -249,10 +249,11 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,
   `swipe` and `key` are delivered as you step, one input at a time: another sent before the last has been stepped through
-  is refused with `busy` and nothing is sent (`frame resume` plays a held one live). `look` reads the held screen, but a
-  native-scale picture (`--scale`, `--zoom`) needs a running clock; commands that read the screen to act (`tap LABEL`,
+  is refused with `busy` and nothing is sent (`frame resume` plays a held one live). `look` reads the held screen, also with
+  `--scale` and `--zoom`; a phone that an older Frostline started has held frames at 1x only. Commands that read the screen to act (`tap LABEL`,
   `type`, `key back`) are refused. The box's own copies of
-  stepped frames are temporary: pass `--out DIR` to keep them. `record` and `d.record` capture animations
+  stepped frames are temporary: pass `--out DIR` to keep them, and `--scale native` for the app's own resolution
+  (about 0.2 s per frame). A frame that has no sharp picture says why in `unsaved`; it is never replaced by the small one. `record` and `d.record` capture animations
   without freezing (real time; frames can drop). `frostline record analyze DIR` reads a take's layer export
   (`record DIR --layers`) on your own machine (what moved, `--element LABEL` curve fits, `--stutter`, `--timeline`);
   `d.record({layers: true, analyze: {elements: [LABEL]}, during})` returns the same fits for at most 5 elements within 2 s;

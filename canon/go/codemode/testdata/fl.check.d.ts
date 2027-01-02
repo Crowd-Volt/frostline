@@ -83,7 +83,7 @@ interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { labe
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; hint?: string; or?: string[]; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number; /** d.wait({for}): the condition met, the wall seconds it took, and what the box answered last */ for?: string; waited_s?: number; seen?: Record<string, unknown> }
-interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
+interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; scale?: number | null; frames?: { index: number; presented: boolean; exact: boolean; changed: boolean; wall_ms: number; png?: string; scale?: number; unsaved?: string; [key: string]: unknown }[]; flags?: string[]; artifact?: FrostlineArtifact }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
 interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
@@ -147,7 +147,7 @@ type DoctorOptions = { requires?: string };
 type RecordOptions = { during: () => void; target?: RegionTarget; layers?: boolean; analyze?: RecordAnalyze; keep?: boolean; seconds?: number; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
 type ReportOptions = { maxMb?: number; shots?: number };
 type FrameFreezeOptions = { hz?: number };
-type FrameStepOptions = { count?: number; hz?: number; output?: string };
+type FrameStepOptions = { count?: number; hz?: number; output?: string; scale?: "native" | 1 | 2 | 3 };
 type FrameStatsOptions = { seconds?: number };
 type NetCallsOptions = { id?: string | number; url?: string | RegExp; failed?: boolean; last?: number; show?: string[] };
 type NetFakeArguments = { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
@@ -215,7 +215,7 @@ type GroupKeyOptions = { count?: number; holdMs?: number; settle?: boolean; expe
 type GroupWaitOptions = { gone?: boolean; allowUnread?: boolean; contains?: boolean; timeout?: number; new?: boolean; or_after?: number };
 type GroupExpectOptions = { visible?: string | string[]; gone?: string | string[]; allowUnread?: boolean; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] };
 type GroupFrameFreezeOptions = { hz?: number };
-type GroupFrameStepOptions = { count?: number; hz?: number; output?: string };
+type GroupFrameStepOptions = { count?: number; hz?: number; output?: string; scale?: "native" | 1 | 2 | 3 };
 type GroupFrameStatsOptions = { seconds?: number };
 type GroupNetCallsOptions = { id?: string | number; url?: string | RegExp; failed?: boolean; last?: number; show?: string[] };
 type GroupNetFakeArguments = { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };

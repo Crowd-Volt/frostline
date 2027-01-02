@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { FRESH_MS, hmacHex, Proof, Unproven } from '../src/lib/proof.ts'
+import { FRESH_MS, hmacHex, Proof, Unproven, notProven } from '../src/lib/proof.ts'
 
 const TOKEN = 'T'.repeat(43)
 const ORIGIN = 'http://127.0.0.1:7447'
@@ -164,4 +164,13 @@ test('no page source but lib/proof.ts writes an Authorization header or reads th
   const tiles = readFileSync(join(src, 'lib/tiles.ts'), 'utf8')
   assert.match(tiles, /this\.gate\.token\(\)/, 'a picture connection takes its token from the proof')
   assert.doesNotMatch(tiles, /private token/)
+})
+
+test('why nothing was sent is known from the opening’s own class of error too (src/boot.ts is a bundle of its own)', () => {
+  class Unproven extends Error {
+    readonly why = 'foreign'
+    name = 'Unproven'
+  }
+  assert.equal(notProven(new Unproven()), 'foreign')
+  assert.equal(notProven(new TypeError('Failed to fetch')), null)
 })

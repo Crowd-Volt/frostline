@@ -7,8 +7,74 @@
     <meta name="referrer" content="no-referrer" />
     <title>Frostline</title>
     <link rel="icon" type="image/svg+xml" href="/canvas/favicon.svg" />
+    <!-- what the opening draws with (src/boot.ts), before the page's own styles are there; the page's phone wears the same -->
+    <style>
+      :root {
+        --room: #0a0a0a;
+        --plate: #2b2b2e;
+        --body: linear-gradient(100deg, #77777c, #3b3b3e 9%, #2c2c2f 50%, #3b3b3e 91%, #6d6d72);
+        --glass: #050506;
+        --cast: 0 1px 1px rgb(0 0 0 / 0.5), 0 34px 70px -18px rgb(0 0 0 / 0.75);
+        --safe-t: env(safe-area-inset-top, 0px);
+        --safe-r: env(safe-area-inset-right, 0px);
+        --safe-b: env(safe-area-inset-bottom, 0px);
+        --safe-l: env(safe-area-inset-left, 0px);
+      }
+      .devices {
+        --room: #131314;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: light) {
+        .devices {
+          --room: #f4f4f5;
+          --plate: #e8e8eb;
+          --body: linear-gradient(100deg, #a9a9ae, #59595d 9%, #47474a 50%, #59595d 91%, #9c9ca1);
+          --cast: 0 1px 2px rgb(0 0 0 / 0.16), 0 36px 64px -20px rgb(0 0 0 / 0.3);
+        }
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--room);
+      }
+      #opening {
+        position: fixed;
+      }
+      .phone-body {
+        position: absolute;
+        background: var(--body);
+        box-shadow: var(--cast);
+      }
+      /* the glass: all of the body but the metal's own edge */
+      .phone-body::after {
+        content: "";
+        position: absolute;
+        inset: max(1.5px, 0.7%);
+        border-radius: inherit;
+        background: var(--glass);
+      }
+      .phone-screen {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        border-radius: inherit;
+        background: var(--plate);
+      }
+      .phone-screen canvas {
+        position: absolute;
+        left: 0;
+        top: 0;
+      }
+      /* the last picture this browser has of it: sharp, and dimmed, for it is not live yet. The live one wakes the phone */
+      .phone-screen canvas[data-last] {
+        opacity: 0.6;
+      }
+    </style>
   </head>
   <body>
+    <!--boot-->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

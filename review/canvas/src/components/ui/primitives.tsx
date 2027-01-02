@@ -1,5 +1,4 @@
 // The few primitives the page uses, on Radix (shadcn/ui's base) and our tokens.
-import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import * as RTooltip from '@radix-ui/react-tooltip'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { forwardRef } from 'react'
@@ -13,8 +12,8 @@ type Size = 'sm' | 'md'
 
 const VARIANT: Record<Variant, string> = {
   primary: 'bg-blue text-blue-ink hover:brightness-110 disabled:bg-raised-2 disabled:text-fg-3',
-  quiet: 'bg-raised-2 text-fg hover:bg-[#1f1f1f] border border-line disabled:text-fg-3',
-  ghost: 'text-fg-2 hover:text-fg hover:bg-white/[0.06] disabled:text-fg-3 disabled:hover:bg-transparent',
+  quiet: 'bg-raised-2 text-fg hover:brightness-110 border border-line disabled:text-fg-3',
+  ghost: 'text-fg-2 hover:text-fg hover:bg-tint disabled:text-fg-3 disabled:hover:bg-transparent',
   needs: 'bg-orange text-black hover:brightness-105',
 }
 const SIZE: Record<Size, string> = {
@@ -83,45 +82,4 @@ export function Tip({ text, children, side = 'bottom' }: { text: ReactNode; chil
       </RTooltip.Portal>
     </RTooltip.Root>
   )
-}
-
-export const Menu = Dropdown.Root
-export const MenuTrigger = Dropdown.Trigger
-
-export function MenuContent({ children, align = 'end' }: { children: ReactNode; align?: 'start' | 'center' | 'end' }) {
-  return (
-    <Dropdown.Portal>
-      <Dropdown.Content
-        align={align}
-        sideOffset={6}
-        className="menu z-50 min-w-52 rounded-[10px] border border-line bg-pop p-1 shadow-[0_12px_36px_rgba(0,0,0,0.55)]"
-      >
-        {children}
-      </Dropdown.Content>
-    </Dropdown.Portal>
-  )
-}
-
-export function MenuItem({ children, onSelect, disabled, hint, danger }: { children: ReactNode; onSelect?: (e: Event) => void; disabled?: boolean; hint?: ReactNode; danger?: boolean }) {
-  return (
-    <Dropdown.Item
-      disabled={disabled}
-      onSelect={onSelect}
-      className={cx(
-        'flex h-8 cursor-default items-center pointer-coarse:h-11 gap-2 rounded-[7px] px-2 text-ui outline-none select-none data-[disabled]:text-fg-3',
-        danger ? 'text-red data-[highlighted]:bg-red/[0.12]' : 'text-fg data-[highlighted]:bg-tint',
-      )}
-    >
-      {children}
-      {hint ? <span className="ml-auto pl-4 text-meta text-fg-3">{hint}</span> : null}
-    </Dropdown.Item>
-  )
-}
-
-export function MenuLabel({ children }: { children: ReactNode }) {
-  return <Dropdown.Label className="px-2 pt-1.5 pb-1 text-meta text-fg-3">{children}</Dropdown.Label>
-}
-
-export function MenuSeparator() {
-  return <Dropdown.Separator className="my-1 h-px bg-line" />
 }

@@ -81,7 +81,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  exclusive: the device's other grants end first (a take-over's)                 host token only
   DELETE /v1/grants/ID           end a grant (its device's lease goes with it)                                     host token only
   GET    /v1/d/NAME/still        the device's last picture (its last streamed frame, else a posted still, else `look --now`):
-                                 for a paused or standby device in an overview
+                                 for a paused or standby device in an overview. ?now=1: always a look, in the device's own
+                                 pixels: a screenshot a person takes
   POST   /v1/d/NAME/still        a PNG/JPEG body: the still to show while nothing streams it (take-over posts each frozen
                                  state's picture just before its pause)                                            host token only
   GET    /v1/stats               sessions, frames, inputs and stream timings, bytes sent by source (measurement)   host token only
@@ -1800,15 +1801,16 @@ class Hub:
         why = '' if r.returncode == 0 else ((reply or {}).get('message') or r.stderr.decode(errors='replace').strip()[-300:])
         return r.returncode, reply if isinstance(reply, dict) else None, why
 
-    def still(self, name: str, session: str | None = None) -> tuple[tuple[bytes, str, float] | None, str]:
+    def still(self, name: str, session: str | None = None, now: bool = False) -> tuple[tuple[bytes, str, float] | None, str]:
         """the device's last picture: its last streamed frame, else one `look --now` taken now (kept STILL_S while the name's
         device session is the one it was taken in); (None, why). session: a grant's, which gets a picture of that device
-        session only. The look takes one of the device's process slots: (None, 'busy') when none is free."""
+        session only. The look takes one of the device's process slots: (None, 'busy') when none is free. now: always the look,
+        in the device's own pixels (a streamed frame is smaller), for a person who takes a screenshot."""
         with self.cond:
             dev = self.devices.get(name)
-            if dev and dev.last_frame and session in (None, dev.session):
+            if not now and dev and dev.last_frame and session in (None, dev.session):
                 return (dev.last_frame[1], 'image/jpeg', dev.last_frame_at), ''
-            kept = self.stills.get(name)          # [3]: when it was taken (monotonic); a posted still: inf, kept until replaced
+            kept = None if now else self.stills.get(name)   # [3]: when it was taken (monotonic); a posted still: inf, kept until replaced
         if kept and kept[3] == float('inf') and session in (None, kept[4]):
             return kept[:3], ''
         if kept and time.monotonic() - kept[3] < STILL_S and session in (None, kept[4]):
@@ -1822,8 +1824,8 @@ class Hub:
             ok, sessions = self.sessions()        # before the look: a look is never named after a session newer than it
             if session is not None and session != sessions.get(name):
                 return None, STILL_WORDS[0]
-            r = subprocess.run([*self.cli, *device_argv(name), 'look', '--now', '--out', '-'], capture_output=True, timeout=20,
-                               stdin=subprocess.DEVNULL)
+            r = subprocess.run([*self.cli, *device_argv(name), 'look', '--now', *(['--scale', 'native'] if now else []), '--out', '-'],
+                               capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             return None, STILL_WORDS[1]
         finally:
@@ -1832,7 +1834,7 @@ class Hub:
             return None, (r.stderr.decode(errors='replace').strip() or STILL_WORDS[-1])[-300:]
         got = (r.stdout, 'image/png', time.time())
         with self.cond:   # kept only while the screen is shown: a hold that came while it was taken may follow the picture
-            if ok and dev.screen == 'shown':      # a look whose session is not known is not kept
+            if ok and not now and dev.screen == 'shown':   # a look whose session is not known is not kept
                 self.stills[name] = (*got, time.monotonic(), sessions.get(name))
         return got, ''
 
@@ -2205,7 +2207,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
             extra = extra or {}
             if 'Cache-Control' not in extra:
                 self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Security-Policy', csp)
+            if 'Content-Security-Policy' not in extra:     # the page's own names the script inside it
+                self.send_header('Content-Security-Policy', csp)
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             for k, v in extra.items():
@@ -2362,7 +2365,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
             u = urlparse(self.path)
             if u.path in ('/', '/index.html'):
                 body, built = appfiles.page(dist)
-                return self._send(200 if built else 503, body, 'text/html; charset=utf-8')
+                return self._send(200 if built else 503, body, 'text/html; charset=utf-8', {
+                    'Content-Security-Policy': csp.replace("'wasm-unsafe-eval'", "'wasm-unsafe-eval'" + appfiles.inline(body), 1)})
             if f := appfiles.find(dist, u.path):
                 path, ctype, immutable = f
                 body, how = appfiles.body(path, self.headers.get('Accept-Encoding'))
@@ -2398,7 +2402,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                     return self._send(404, {'error': 'not-found'})
                 if not self._may(who, name):
                     return
-                got, why = hub.still(name, hub.session_of(who))
+                got, why = hub.still(name, hub.session_of(who), now=parse_qs(u.query).get('now') == ['1'])
                 if why == 'busy':
                     return self._send(429, {'error': 'busy', 'message': 'The device is busy; try again.'}, extra={'Retry-After': '1'})
                 if not got:   # a grant gets the server's own words only, never the CLI's

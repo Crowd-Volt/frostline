@@ -239,11 +239,12 @@ Example: d.frame.freeze()
 ### `d.frame.step`
 
 ```ts
-d.frame.step(options?: { count?: number; hz?: number; output?: string }): FrostlineFrame
+d.frame.step(options?: { count?: number; hz?: number; output?: string; scale?: "native" | 1 | 2 | 3 }): FrostlineFrame
 ```
 
-Advance an exact number of frames. Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.
+Advance an exact number of frames. scale renders each picture sharp, from the same held moment ("native": the app's own, 3x). Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.
 Example: d.frame.step({count: 10})
+Example: d.frame.step({count: 30, output: "film", scale: "native"})
 
 ### `d.frame.resume`
 

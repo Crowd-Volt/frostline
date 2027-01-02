@@ -947,7 +947,8 @@
    ],
    "flags": {
     "--hz": "N:240",
-    "--out": "PO"
+    "--out": "PO",
+    "--scale": "W"
    },
    "min_pos": 1,
    "pos": [

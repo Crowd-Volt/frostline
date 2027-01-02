@@ -40,30 +40,86 @@
   --text-ui--line-height: 18px;
   --text-body: 15px;
   --text-body--line-height: 22px;
+  /* the line under a phone, and what stands on it; in the hand a little larger */
+  --text-say: 14px;
+  --text-say--line-height: 20px;
+  --text-say--letter-spacing: -0.09px;
+  --text-say--font-weight: 520;
+  --text-row: 15px;
+  --text-row--line-height: 22px;
+  --text-row--letter-spacing: -0.13px;
+  --text-row--font-weight: 500;
   --text-head: 28px;
   --text-head--line-height: 34px;
   --text-head--letter-spacing: -0.022em;
+  --text-head--font-weight: 600;
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 }
 
-/* what the browser's phone keeps for itself: its notch and its home bar */
-:root {
-  --safe-t: env(safe-area-inset-top, 0px);
-  --safe-r: env(safe-area-inset-right, 0px);
-  --safe-b: env(safe-area-inset-bottom, 0px);
-  --safe-l: env(safe-area-inset-left, 0px);
+/* the phone's plate, its body and the room it stands in are in the page's own HTML (index.html): the opening draws with them
+   before this file has come. What the browser's phone keeps for itself, its notch and its home bar (--safe-*), too */
+@theme {
+  --color-plate: var(--plate);
 }
 
-/* the devices page under a finger (a phone, a tablet): words of a size to read in the hand, and nothing of the page moves or
-   zooms under a touch that was meant for the app. On a desk nothing of this applies */
+/* the devices page: the room is quiet, the phone is the one thing in it, and words have two inks (fg, fg-2; fg-3 is for a
+   placeholder). It follows the light or dark of the machine it is looked at from */
+.devices {
+  --color-bg: #131314;
+  --color-raised: #1e1e20;
+  --color-raised-2: #2a2a2c;
+  --color-fg: #f2f2f3;
+  --color-fg-2: #a0a0a6;
+  --color-fg-3: #7c7c83;
+  --color-blue: #4d86ff;
+  --color-blue-text: #6b9aff;
+  --color-tint: rgb(255 255 255 / 0.09);
+  --color-well: rgb(0 0 0 / 0.3);
+  --color-pop: #262628;
+  --color-tip: #2a2a2c;
+  --surface: #232325;
+  --surface-cast: 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 8px 28px rgb(0 0 0 / 0.38);
+}
+@media (prefers-color-scheme: light) {
+  .devices {
+    --color-bg: #f4f4f5;
+    --color-raised: #ffffff;
+    --color-raised-2: #e9e9ec;
+    --color-line: rgb(0 0 0 / 0.08);
+    --color-line-2: rgb(0 0 0 / 0.13);
+    --color-fg: #161618;
+    --color-fg-2: #66666d;
+    --color-fg-3: #8a8a91;
+    --color-blue: #1f5cf0;
+    --color-blue-text: #1a51d8;
+    --color-orange: #d9540f;
+    --color-orange-ink: #fff;
+    --color-red: #cf2a20;
+    --color-pop: #ffffff;
+    --color-tip: #ffffff;
+    --color-tint: rgb(0 0 0 / 0.055);
+    --color-well: rgb(0 0 0 / 0.045);
+    --color-edge: rgb(0 0 0 / 0.1);
+    --surface: #ffffff;
+    --surface-cast: 0 0 0 0.5px rgb(0 0 0 / 0.07), 0 8px 24px rgb(0 0 0 / 0.08);
+  }
+}
+
+/* under a finger: words of a size to read in the hand, and nothing of the page moves or zooms under a touch that was meant for
+   the app */
 @media (pointer: coarse) {
   .devices {
     --text-meta: 13px;
     --text-meta--line-height: 18px;
     --text-ui: 15px;
     --text-ui--line-height: 20px;
+    --text-say: 15px;
+    --text-say--letter-spacing: -0.13px;
+    --text-row: 17px;
+    --text-row--line-height: 24px;
+    --text-row--letter-spacing: -0.21px;
     --text-body: 17px;
     --text-body--line-height: 24px;
     touch-action: pan-x pan-y;
@@ -73,34 +129,6 @@
   }
   .devices body {
     overscroll-behavior: none;
-  }
-}
-
-/* and in the light, when the phone in the hand is set to it */
-@media (pointer: coarse) and (prefers-color-scheme: light) {
-  .devices {
-    color-scheme: light;
-    --color-bg: #f2f2f4;
-    --color-raised: #ffffff;
-    --color-raised-2: #e6e6e9;
-    --color-line: rgb(0 0 0 / 0.08);
-    --color-line-2: rgb(0 0 0 / 0.13);
-    --color-fg: #141416;
-    --color-fg-2: #55555b;
-    --color-fg-3: #6c6c72;
-    --color-blue: #1f5cf0;
-    --color-blue-text: #1a51d8;
-    --color-orange: #b8430a;
-    --color-orange-ink: #fff;
-    --color-red: #cf2a20;
-    --color-pop: #ffffff;
-    --color-tip: #ffffff;
-    --color-island: #ffffff;
-    --color-tint: rgb(0 0 0 / 0.06);
-    --color-well: rgb(0 0 0 / 0.05);
-    --color-edge: rgb(0 0 0 / 0.12);
-    --color-needs: color-mix(in oklab, var(--color-orange) 14%, var(--color-bg));
-    --color-control: color-mix(in oklab, var(--color-blue) 12%, var(--color-bg));
   }
 }
 
@@ -118,6 +146,7 @@
     font-size: 13px;
     line-height: 18px;
     font-feature-settings: "cv11", "ss01";
+    font-synthesis: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -139,7 +168,7 @@
   /* quiet scrollbars: present when scrolling, never a grey rail */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.12) transparent;
+    scrollbar-color: color-mix(in oklab, var(--color-fg) 16%, transparent) transparent;
   }
 }
 
@@ -150,6 +179,37 @@
   }
   .press:active:not(:disabled) {
     transform: scale(0.97);
+  }
+  /* what lies on the room: the line under the phone, the list it opens */
+  .line-surface {
+    background: var(--surface);
+    box-shadow: var(--surface-cast);
+  }
+  .line-surface :focus-visible {
+    outline-offset: -3px;
+    border-radius: 999px;
+  }
+  .hover-tint {
+    @media (hover: hover) and (pointer: fine) {
+      &:hover {
+        background: var(--color-tint);
+      }
+    }
+  }
+  /* a line that does not fit fades; it is never cut and never ends in dots */
+  .fade-end {
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .truncate-fade {
+    overflow: hidden;
+    white-space: nowrap;
+    /* the fade lies in room of its own: words that fit end before it */
+    padding-right: 16px;
+    margin-right: -16px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+  }
+  .tile .phone-body {
+    transition: transform 200ms var(--ease-out);
   }
   .tnum {
     font-variant-numeric: tabular-nums;

@@ -253,6 +253,7 @@ def add_parsers(
                 "frostline frame freeze",
                 "frostline frame step",
                 "frostline frame step 30 --out /tmp/sheet",
+                "frostline frame step 30 --scale native --out /tmp/film",
                 "frostline frame resume",
             ),
         )
@@ -281,6 +282,12 @@ def add_parsers(
         )
         fz.add_argument(
             "--out", metavar="DIR", help="with step: copy each frame to DIR/NNNNNN.png"
+        )
+        fz.add_argument(
+            "--scale",
+            choices=("native", "1", "2", "3"),
+            help="with step: the scale of each frame's picture: 1 (the presented 402x874 frame, default), 2, 3, or native "
+            "(the app's own, 3x: 1206x2622). The larger one is rendered from the same held moment",
         )
         fz.add_argument(
             "--seconds",
