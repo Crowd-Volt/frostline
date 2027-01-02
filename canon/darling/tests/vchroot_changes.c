@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/openat2.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,50 +56,75 @@ static void some(char* out, int most, bool as_asked)
 	if (as_asked && any(20) == 0) strcat(out, any(2) ? "/" : "/.");
 }
 
+// The changes stay under the folder they begin in. The links made here lead to "/" and "..", and a change that the kernel took through one
+// was made in the machine's own root: run by root, this test once put an empty file in the place of /lib. So every path is looked up as in
+// the root of a device: "/" and ".." end at BASE. The folder that holds the last name, and that name in *LEAF; or, whole, the thing itself.
+static int inside(int base, const char* path, const char** leaf, bool whole)
+{
+	struct open_how how = { .flags = O_PATH | O_CLOEXEC | (whole ? 0 : O_DIRECTORY), .resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS };
+	char folder[256];
+	const char* last = strrchr(path, '/');
+	*leaf = last ? last + 1 : path;
+	snprintf(folder, sizeof(folder), "%.*s", whole ? (int)strlen(path) : last ? (int)(last - path) : 1, whole || last ? path : ".");
+	return syscall(SYS_openat2, base, folder, &how, sizeof(how));
+}
+
 static int change_at_exit(void)
 {
 	char q[256];
+	const char* leaf;
+	int r = -1, in = -1;
 	some(q, 2, false);
-	switch (any(10))
+	const int what = any(10), low = any(2), link = any(2);
+	// Volumes can be a link: what is in it is changed through INSIDE too
+	if (what == 2 || what == 3 || what == 4 || what == 6 || what == 9) in = inside(here, "Volumes/SystemRoot", &leaf, false);
+	switch (what)
 	{
-		case 0: case 1: return mkdir("Volumes", 0755) == 0;
-		case 2: case 3: return mkdir("Volumes/SystemRoot", 0755) == 0;
-		case 4: return rmdir("Volumes/SystemRoot") == 0 || unlink("Volumes/SystemRoot") == 0;
-		case 5: return rmdir("Volumes") == 0 || unlink("Volumes") == 0;
-		case 6: return symlink(any(2) ? q : q + 1, any(2) ? "Volumes" : "Volumes/SystemRoot") == 0;
-		case 7: return rename("Volumes", "volumes") == 0;
-		case 8: return rename("volumes", "Volumes") == 0;
-		default: return any(2) ? rename("Volumes/SystemRoot", "Volumes/systemroot") == 0 : rename("Volumes/systemroot", "Volumes/SystemRoot") == 0;
+		case 0: case 1: r = mkdirat(here, "Volumes", 0755); break;
+		case 2: case 3: r = mkdirat(in, "SystemRoot", 0755); break;
+		case 4: if ((r = unlinkat(in, "SystemRoot", AT_REMOVEDIR)) != 0) r = unlinkat(in, "SystemRoot", 0); break;
+		case 5: if ((r = unlinkat(here, "Volumes", AT_REMOVEDIR)) != 0) r = unlinkat(here, "Volumes", 0); break;
+		case 6: r = link ? symlinkat(low ? q : q + 1, here, "Volumes") : symlinkat(low ? q : q + 1, in, "SystemRoot"); break;
+		case 7: r = renameat(here, "Volumes", here, "volumes"); break;
+		case 8: r = renameat(here, "volumes", here, "Volumes"); break;
+		default: r = low ? renameat(in, "SystemRoot", in, "systemroot") : renameat(in, "systemroot", in, "SystemRoot"); break;
 	}
+	if (in >= 0) close(in);
+	return r == 0;
 }
 
 // one change under the root (this process's folder), as an app, its services or the phone's tools make one. Many fail, as they would
 static int change(void)
 {
-	char p[256], q[256], l[700];
+	char p[256], q[256], l[700], from[40], onto[40];
+	const char *pn, *qn;
 	struct stat to, top;
-	int fd, r = -1;
+	int fd, r = -1, base = here;
 	if (outside)
 	{
 		if (any(8) == 0) { r = change_at_exit(); return r; }
-		if (fchdir(any(2) ? here : beside) != 0) return 0;
+		if (any(2)) base = beside;
 	}
 	some(p, 3, false); some(q, 3, false);
-	switch (any(mounts ? 12 : 10))
+	const int what = any(mounts ? 12 : 10);
+	const int pd = inside(base, p + 1, &pn, what >= 10), qd = inside(base, q + 1, &qn, what >= 10);
+	switch (what)
 	{
-		case 0: case 1: case 2: r = mkdir(p + 1, 0755); break;
-		case 3: r = rename(p + 1, q + 1); break;
-		case 4: if ((r = rmdir(p + 1)) != 0) r = unlink(p + 1); break;
-		case 5: snprintf(l, sizeof(l), "%s%s", outside && any(4) == 0 ? places[any(2)] : any(2) ? "" : any(2) ? ".." : ".", any(2) ? q : ""); r = symlink(*l ? l : "/", p + 1); break;
-		case 6: case 7: if ((fd = open(p + 1, O_CREAT | O_EXCL | O_WRONLY, 0600)) >= 0) r = close(fd); break;
-		case 8: r = renameat2(AT_FDCWD, p + 1, AT_FDCWD, q + 1, RENAME_EXCHANGE); break;
-		case 9: r = unlink(p + 1); break;
+		case 0: case 1: case 2: r = mkdirat(pd, pn, 0755); break;
+		case 3: r = renameat(pd, pn, qd, qn); break;
+		case 4: if ((r = unlinkat(pd, pn, AT_REMOVEDIR)) != 0) r = unlinkat(pd, pn, 0); break;
+		case 5: snprintf(l, sizeof(l), "%s%s", outside && any(4) == 0 ? places[any(2)] : any(2) ? "" : any(2) ? ".." : ".", any(2) ? q : ""); r = symlinkat(*l ? l : "/", pd, pn); break;
+		case 6: case 7: if ((fd = openat(pd, pn, O_CREAT | O_EXCL | O_WRONLY, 0600)) >= 0) r = close(fd); break;
+		case 8: r = renameat2(pd, pn, qd, qn, RENAME_EXCHANGE); break;
+		case 9: r = unlinkat(pd, pn, 0); break;
 		case 10: // not over the root itself: a folder below a covered root has no path any more, and neither way can know that
-			if (stat(p + 1, &to) || stat(".", &top) || (to.st_dev == top.st_dev && to.st_ino == top.st_ino)) break;
-			r = mount(q + 1, p + 1, NULL, MS_BIND, NULL); break;
-		case 11: r = umount2(p + 1, MNT_DETACH); break;
+			if (pd < 0 || qd < 0 || fstat(pd, &to) || stat(".", &top) || (to.st_dev == top.st_dev && to.st_ino == top.st_ino)) break;
+			sprintf(from, "/proc/self/fd/%d", qd); sprintf(onto, "/proc/self/fd/%d", pd);
+			r = mount(from, onto, NULL, MS_BIND, NULL); break;
+		case 11: if (pd >= 0) { sprintf(onto, "/proc/self/fd/%d", pd); close(qd); r = umount2(onto, MNT_DETACH); } break;
 	}
-	if (outside && fchdir(here) != 0) return 0;
+	if (pd >= 0) close(pd);
+	if (qd >= 0 && what != 11) close(qd);
 	return r == 0;
 }
 
@@ -236,11 +262,11 @@ int main(int argc, char** argv)
 	mounts = argc > 3 && !big && !outside;
 	int root = open(argv[1], O_RDONLY | O_DIRECTORY);
 	assert(root >= 0 && __darling_vchroot(root) == 0 && fchdir(root) == 0 && pipe(to) == 0 && pipe(back) == 0);
+	here = root;
 	if (outside)
 	{
 		snprintf(places[0], sizeof(places[0]), "/Volumes/SystemRoot%s", argv[1]);
 		snprintf(places[1], sizeof(places[1]), "/Volumes/SystemRoot%s.beside", argv[1]);
-		here = root;
 		assert(mkdir(places[1] + strlen("/Volumes/SystemRoot"), 0755) == 0 && (beside = open(places[1] + strlen("/Volumes/SystemRoot"), O_RDONLY | O_DIRECTORY)) >= 0);
 	}
 	assert(!big || (make("big", 0, 2) == 0 && make("other", 1, 3) == 0));
