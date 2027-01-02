@@ -317,7 +317,7 @@ class Scripts:
             body = self._read(struct.unpack(">I", self._read(4, end))[0], end)
             try:
                 args = json.loads(body).get("args")
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, RecursionError):
                 args = None
             if not isinstance(args, dict):
                 self._lost("the JavaScript worker's answer cannot be read")

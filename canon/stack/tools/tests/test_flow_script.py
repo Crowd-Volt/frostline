@@ -110,6 +110,16 @@ class BeforeTheFlow(Flow):
         self.assertIn("not the one the kit was made with", error)
         popen.assert_not_called()
 
+    def test_an_answer_too_deep_to_read_is_told_in_plain_words(self) -> None:
+        scripts = FS.Scripts()
+        deep = b'{"args": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+        frames = [len(deep).to_bytes(4, "big"), deep]
+        with (
+            mock.patch.object(scripts, "_read", side_effect=frames),
+            self.assertRaisesRegex(FS.ScriptFailed, "cannot be read"),
+        ):
+            scripts._receive(0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
