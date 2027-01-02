@@ -12200,11 +12200,11 @@ COMMAND_KEYS = {
     # Maestro's repeat (while = runFlow's when); killApp is stopApp on iOS; clearState / clearKeychain apply at the next launchApp
     'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
     'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
+    'addMedia': {'files', 'label', 'optional'},
     **FD.KEYS,
 }
 NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText', 'eraseText'} | FD.NO_ARGUMENT
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
-    {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
 # options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
@@ -12218,6 +12218,7 @@ FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long
 FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
                         'stopRecording', 'runFlow', 'retry', 'repeat', *FD.LOOKS))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
+FLOW_MEDIA_MAX = 12       # the files of one addMedia: one `frostline device media add`
 FLOW_TAPS = ('tapOn', 'longPressOn', 'doubleTapOn')
 FLOW_TAPS_MAX = {'repeat': 200, 'delay': 10_000}   # the taps of one tapOn and the ms between two
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
@@ -12465,6 +12466,16 @@ def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
     return p, cache[key][0], cache[key][1]
 
 
+def flow_media(base: Path, name: str, where: str) -> Path:
+    """the picture, film or card NAME beside the flow BASE"""
+    p = (base.parent / name).resolve()
+    if FLOW_CORE_TREE is not None and not p.is_relative_to(FLOW_CORE_TREE):
+        raise FlowSpecError(f"{where}: addMedia file {name} is outside the flow's folder")
+    if not p.is_file():
+        raise FlowSpecError(f'{where}: addMedia file {name} is not there, or only its owner may read it')
+    return p
+
+
 def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
     if FLOW_BOUNDED and inline_depth >= FLOW_MAX_DEPTH:
         raise FlowSpecError('resident flow plan exceeds inline command nesting limit')
@@ -12510,6 +12521,15 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                         read(arg[key])
                     except ValueError as e:
                         raise FlowSpecError('%s: launchApp %s' % (where, e)) from e
+        if cmd == 'addMedia':
+            arg = {'files': arg} if isinstance(arg, list) else arg
+            files = arg.get('files') if isinstance(arg, dict) else None
+            if not isinstance(files, list) or not 1 <= len(files) <= FLOW_MEDIA_MAX or not all(isinstance(x, str) and x for x in files):
+                raise FlowSpecError(f'{where}: addMedia takes a list of 1 to {FLOW_MEDIA_MAX} files beside the flow')
+            st['base'] = path   # a name with ${...} is looked up when it runs
+            for name in files:
+                if '${' not in name:
+                    flow_media(path, name, where)
         if cmd in FD.KEYS:
             try:
                 FD.check(cmd, arg, header.get('appId'), MAE.permission_changes)
@@ -14268,6 +14288,15 @@ def _flow_step(s, st, out_dir, state):
     if cmd == 'stopApp':   # lab 4 L4-0220: the next launchApp / openLink starts the app again
         state['stopped'] = True
         return {'stopped': True, 'note': 'the app is relaunched by the next launchApp or openLink'}
+    if cmd == 'addMedia':
+        try:
+            files = [str(flow_media(st['base'], str(name), cmd)) for name in a['files']]
+        except FlowSpecError as e:
+            raise StepFailed(flow_diagnostic(state, str(e))) from e
+        ok, _, message = flow_verb(['device', 'media', 'add', '--json', *files])
+        if not ok:
+            raise StepFailed(f'addMedia failed: {flow_diagnostic(state, message)}')
+        return {'files': len(files)}
     if cmd in FD.KEYS and not (cmd == 'hideKeyboard' or cmd.startswith('inputRandom')):   # the phone's own: the app need not be there
         return flow_device(cmd, arg, state)
     if state.get('stopped') and cmd not in ('openLink', 'startRecording', 'stopRecording', 'assertTrue'):
