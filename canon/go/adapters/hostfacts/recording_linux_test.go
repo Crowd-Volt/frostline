@@ -72,7 +72,7 @@ func (k *take) recorder() {
 		k.t.Fatal(err)
 	}
 	info := st.Sys().(*syscall.Stat_t) //nolint:forcetypeassert // linux
-	receipt := map[string]any{"pid": ident.PID, "start_ticks": ident.Start, "uids": ident.UIDs, "boot_id": ident.Boot, "version": 1,
+	receipt := map[string]any{"pid": ident.PID, "start_ticks": ident.Start, "uids": ident.UIDs, "boot_id": ident.Boot, "ino": inodeOf(k.t, ident.PID), "version": 1,
 		"session": k.session, "output": k.dir, "directory": []uint64{uint64(info.Dev), info.Ino}, "owner": os.Geteuid()} //nolint:gosec // dev and inode
 	k.write("recorder-identity.json", mustJSON(k.t, receipt))
 	k.write("recorder.pid", []byte(strconv.Itoa(ident.PID)))
@@ -241,11 +241,13 @@ func TestStopOfARecorderThatNeverAnswersSignalsItAndRetainsTheTake(t *testing.T)
 // Nothing is signalled that is not the take's own: a receipt for another process, a wrong owner or another folder is refused.
 func TestStopNeverSignalsWhatTheReceiptDoesNotProve(t *testing.T) {
 	fast(t)
-	// A receipt of another start time reads as a recorder that is gone, and a gone one is answered from what is on disk once
+	// A receipt of another process reads as a recorder that is gone, and a gone one is answered from what is on disk once
 	// that window passes. Here the stop's own wait must end first, however late a loaded box wakes it.
 	recordGoneWait = time.Hour
 	for name, mutate := range map[string]func(map[string]any){
-		"another start time": func(r map[string]any) { r["start_ticks"] = "1" },
+		"another inode":      func(r map[string]any) { r["ino"] = 7 },
+		"another boot":       func(r map[string]any) { r["boot_id"] = "b" },
+		"another start time": func(r map[string]any) { r["start_ticks"] = "1"; delete(r, "ino") }, // a receipt of before the inode
 		"another owner":      func(r map[string]any) { r["owner"] = os.Geteuid() + 1 },
 		"another folder":     func(r map[string]any) { r["output"] = "/elsewhere/output" },
 		"another directory":  func(r map[string]any) { r["directory"] = []uint64{1, 2} },
@@ -317,6 +319,53 @@ func TestStopEndsWithItsCall(t *testing.T) {
 	}
 	if err := k.process.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("the process was signalled: %v", err)
+	}
+}
+
+// hiddenProc is a /proc that shows nobody's process, as a team box's (hidepid=invisible) does with a recorder that is not dumpable.
+func hiddenProc(t *testing.T) {
+	t.Helper()
+	was := procRoot
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot = was })
+}
+
+// A recorder that /proc hides is running until it has ended: a stop waits for its summary and does not call it gone.
+func TestStopWaitsForARecorderThatProcHides(t *testing.T) {
+	fast(t)
+	k := newTake(t)
+	k.recorder()
+	hiddenProc(t)
+	if alive, known := (Recordings{}).Alive(k.dir); !alive || !known {
+		t.Fatalf("a hidden recorder: %v %v", alive, known)
+	}
+	go func() {
+		time.Sleep(3 * recordGoneWait) // longer than a stop waits for a recorder that is gone
+		k.finish(map[string]any{"kept": 9, "ended_by": "stop"})
+		k.exit()
+	}()
+	summary, _, err := Recordings{}.Stop(t.Context(), k.dir, 20*time.Second)
+	if err != nil || string(summary["kept"]) != "9" || string(summary["recovered"]) != "" {
+		t.Fatalf("the stop: %v %v", summary, err)
+	}
+	if alive, known := (Recordings{}).Alive(k.dir); alive || !known {
+		t.Fatalf("an ended recorder: %v %v", alive, known)
+	}
+}
+
+// The same before its receipt is there: the pid file alone names it.
+func TestAHiddenRecorderWithoutAReceiptIsNotGone(t *testing.T) {
+	fast(t)
+	k := newTake(t)
+	k.recorder()
+	hiddenProc(t)
+	if err := os.Remove(filepath.Join(k.dir, "recorder-identity.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := Recordings{}.Stop(t.Context(), k.dir, 4*recordGoneWait)
+	var own *ports.OwnershipError
+	if !errors.As(err, &own) || !strings.Contains(own.Message, "stop timed out") {
+		t.Fatalf("the stop: %v", err)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/internal/events"
 	"frostline/ports"
 )
 
@@ -97,9 +98,12 @@ func (Recordings) Live(dir string) (ports.StopAnswer, string, error) {
 	return toDoc(live), session, nil
 }
 
+// procRoot is where processes are read (a test shows one a /proc that hides them).
+var procRoot = "/proc" //nolint:gochecknoglobals // replaced in tests only
+
 // procStat is the fields of /proc/PID/stat after the command name: state is field 3, start the start time in ticks (field 22).
 func procStat(pid int) (state, start string, err error) {
-	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	raw, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat")) //nolint:gosec // a pid's own record
 	if err != nil {
 		return "", "", err //nolint:wrapcheck // the caller tests the error's kind
 	}
@@ -129,11 +133,18 @@ func (Recordings) Alive(dir string) (alive, known bool) {
 	if err != nil || pid < 1 {
 		return false, false
 	}
+	return pidRuns(pid), true
+}
+
+// pidRuns says whether pid runs (a zombie does not). A box's /proc may hide a process that runs, from its own account too
+// (hidepid=invisible, a team box, and a recorder that is not a worker of its own: #2134): one that is not there is asked for by a
+// signal that is not sent, as frostline_record._signals does.
+func pidRuns(pid int) bool {
 	state, _, err := procStat(pid)
-	if err != nil {
-		return false, true
+	if errors.Is(err, os.ErrNotExist) {
+		return processAlive(pid)
 	}
-	return state != "Z", true
+	return err == nil && state != "Z"
 }
 
 // procIdentity is Python's process_identity: what proves a pid is still the process a receipt names.
@@ -149,7 +160,7 @@ func processIdentity(pid int) (procIdentity, string, error) {
 	if err != nil {
 		return procIdentity{}, "", err
 	}
-	status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	status, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status")) //nolint:gosec // as above
 	if err != nil {
 		return procIdentity{}, "", err //nolint:wrapcheck // the caller tests the error's kind
 	}
@@ -191,8 +202,19 @@ type receipt struct {
 	Session json.RawMessage `json:"session"`
 	procIdentity
 	Directory [2]uint64 `json:"directory"`
+	Ino       uint64    `json:"ino"` // the process's pidfs inode; 0 in a receipt from before it was written, and before Linux 6.9
 	Version   int       `json:"version"`
 	Owner     int       `json:"owner"`
+}
+
+// runs says that the process the receipt names still runs, by its inode, which needs no /proc; without one by what /proc says of it.
+func (r *receipt) runs() bool {
+	if r.Ino != 0 {
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		return err == nil && strings.TrimSpace(string(boot)) == r.Boot && events.Runs(r.PID, r.Ino)
+	}
+	actual, state, err := processIdentity(r.PID)
+	return err == nil && actual.same(r.procIdentity) && state != "Z"
 }
 
 // sessionNames is the run and the session a receipt's binding names.
@@ -456,8 +478,7 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 		alive := false
 		if raw, perr := recordFile(root, "recorder.pid", false); perr == nil {
 			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil {
-				_, statErr := os.Stat("/proc/" + strconv.Itoa(pid))
-				alive = statErr == nil
+				alive = pidRuns(pid)
 				if r == nil {
 					wake.watchPID(pid) // no receipt yet: the pid file's is the best there is
 				}
@@ -468,8 +489,7 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 			alive = starting(root)
 		}
 		if r != nil {
-			actual, state, ierr := processIdentity(r.PID)
-			alive = ierr == nil && actual.same(r.procIdentity) && state != "Z" // a zombie has finished every write
+			alive = r.runs() // a zombie does not: it has finished every write
 			wake.watchPID(r.PID)
 		}
 		hasSummary := recordHas(root, "summary.json")
@@ -525,7 +545,7 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 		waited, lastState(root), dir)}
 }
 
-// terminate is frostline_record._owned_pidfd and the signal: the pid is pinned before /proc is read, so once its identity is
+// terminate is frostline_record._owned_pidfd and the signal: the pid is pinned before its identity is read, so once that is
 // proved no later occupant of the number can be signalled.
 func terminate(r *receipt) error {
 	fd, err := unix.PidfdOpen(r.PID, 0)
@@ -533,11 +553,10 @@ func terminate(r *receipt) error {
 		return fmt.Errorf("pin recorder: %w", err)
 	}
 	defer func() { _ = unix.Close(fd) }()
-	actual, _, err := processIdentity(r.PID)
-	if err != nil || !actual.same(r.procIdentity) {
+	if !r.runs() {
 		return errors.New("recorder process identity changed")
 	}
-	for _, uid := range actual.UIDs {
+	for _, uid := range r.UIDs { // what runs() proved
 		if uid != r.Owner {
 			return errors.New("recorder process identity changed")
 		}

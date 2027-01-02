@@ -77,6 +77,16 @@ while time.monotonic()<end:
                 p.terminate()
             p.wait(timeout=5)
 
+    def test_the_receipt_names_the_process_by_its_inode(self) -> None:
+        """what a stop knows it by where /proc hides it (the Go core's recording_linux.go)"""
+        import frostline_sessions as SS
+
+        out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with self.worker(out) as p:
+            receipt = json.loads((out / "recorder-identity.json").read_text())
+            self.assertEqual(receipt["pid"], p.pid)
+            self.assertEqual(receipt["ino"], SS.pidfs_inode(p.pid))
+
     def test_capture_and_encoding_publication_failures(self):
         import struct
         from types import SimpleNamespace
