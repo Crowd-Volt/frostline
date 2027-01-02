@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // Input is one step that changes the phone.
@@ -692,7 +693,7 @@ func anotherScreen(a, b *Screen, at int) *found {
 }
 
 // causes is an error as the languages write it, with its name first.
-var causes = regexp.MustCompile(`[A-Z][A-Za-z]*(?:Error|Exception): `) //nolint:gochecknoglobals // a constant pattern
+var causes = lazyre.New(`[A-Z][A-Za-z]*(?:Error|Exception): `) //nolint:gochecknoglobals // a constant pattern
 
 // cause is the innermost error in a text: React Native writes one three times, each time with more around it.
 func cause(text string) string {

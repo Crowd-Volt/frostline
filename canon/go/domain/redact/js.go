@@ -1,23 +1,24 @@
 package redact
 
 import (
-	"regexp"
 	"unicode"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // uniSpace is Python's \s in a str pattern: every character str.isspace() is true for.
 const uniSpace = `\t\n\v\f\r\x{1c}-\x{1f} \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
 
 var jsShapes = []struct {
-	pattern *regexp.Regexp
+	pattern *lazyre.Regexp
 	replace string
 }{
-	{regexp.MustCompile(`(?i)(bearer|basic)[` + uniSpace + `]+[A-Za-z0-9._~+/=-]{8,}`), "${1} " + Redacted},
-	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*`), "<redacted-jwt>"},
-	{regexp.MustCompile(`(?i)((?:access|refresh|id|auth|session|csrf|api|secret|private)?[_-]?(?:token|key|secret|password|passwd|pwd|cookie|authorization|signature|sig)["']?[` +
+	{lazyre.New(`(?i)(bearer|basic)[` + uniSpace + `]+[A-Za-z0-9._~+/=-]{8,}`), "${1} " + Redacted},
+	{lazyre.New(`eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*`), "<redacted-jwt>"},
+	{lazyre.New(`(?i)((?:access|refresh|id|auth|session|csrf|api|secret|private)?[_-]?(?:token|key|secret|password|passwd|pwd|cookie|authorization|signature|sig)["']?[` +
 		uniSpace + `]*[:=][` + uniSpace + `]*["']?)[^` + uniSpace + `"'&,;}]{4,}`), "${1}" + Redacted},
-	{regexp.MustCompile(`[A-Za-z0-9+_=-]{40,}`), Redacted},
+	{lazyre.New(`[A-Za-z0-9+_=-]{40,}`), Redacted},
 }
 
 // JSRedact is the token filter the in-app console sink applies, again at read time (older logs, rows of older kits).
@@ -34,7 +35,7 @@ func JSRedact(text string) string {
 
 // replaceAtWordStart is ReplaceAllString for a pattern that Python spells with a leading \b: its \w holds every letter and digit of
 // Unicode, Go's only ASCII, so the boundary is checked on the rune before the match.
-func replaceAtWordStart(pattern *regexp.Regexp, text, template string) string {
+func replaceAtWordStart(pattern *lazyre.Regexp, text, template string) string {
 	var out []byte
 	at, from := 0, 0
 	for from < len(text) {

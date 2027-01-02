@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/waitcond"
 )
 
 // localeName is a plain locale name (C, POSIX, en_US.UTF-8, de_DE@euro): the only form the core reads from LANG, LC_ALL
 // and LC_CTYPE, to choose between its two sets of status marks.
-var localeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}$`) //nolint:gochecknoglobals // a compiled constant
+var localeName = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}$`) //nolint:gochecknoglobals // a compiled constant
 
 // EnvKept reports whether a caller-environment entry may cross to the core: its name is on the allowlist (keep: NAME or
 // NAME_* families, from verbs/env_keep.json) and, for the locale settings, its value is a plain locale name. The front
@@ -194,8 +194,8 @@ func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 			continue
 		}
 		member := func(flag string) (string, error) {
-			if v.Grammar != nil {
-				for _, a := range v.Grammar.Arguments {
+			if v.Grammar() != nil {
+				for _, a := range v.Grammar().Arguments {
 					if slices.Contains(a.Flags, flag) {
 						return a.Name, nil
 					}

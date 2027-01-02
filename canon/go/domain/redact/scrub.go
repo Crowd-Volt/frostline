@@ -2,9 +2,10 @@ package redact
 
 import (
 	"bytes"
-	"regexp"
 	"slices"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // Redacted is what a scrubbed value becomes.
@@ -29,25 +30,25 @@ const (
 	cookieMax = 4096
 )
 
-var tokenShapes = []*regexp.Regexp{
-	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`),
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\bASIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`),
-	regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`),
-	regexp.MustCompile(`(?i:authorization)[` + asciiSpace + `]*:[` + asciiSpace + `]*(?:(?i:bearer)[` + asciiSpace + `]+)?[A-Za-z0-9._~+/=-]{8,}`),
-	regexp.MustCompile(`\b(?i:bearer)[` + asciiSpace + `]+[A-Za-z0-9._~+/=-]{8,}`),
+var tokenShapes = []*lazyre.Regexp{
+	lazyre.New(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`),
+	lazyre.New(`\bAKIA[0-9A-Z]{16}\b`),
+	lazyre.New(`\bASIA[0-9A-Z]{16}\b`),
+	lazyre.New(`\bAIza[0-9A-Za-z_-]{35}\b`),
+	lazyre.New(`\bsk-[A-Za-z0-9_-]{20,}\b`),
+	lazyre.New(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
+	lazyre.New(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`),
+	lazyre.New(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`),
+	lazyre.New(`(?i:authorization)[` + asciiSpace + `]*:[` + asciiSpace + `]*(?:(?i:bearer)[` + asciiSpace + `]+)?[A-Za-z0-9._~+/=-]{8,}`),
+	lazyre.New(`\b(?i:bearer)[` + asciiSpace + `]+[A-Za-z0-9._~+/=-]{8,}`),
 	// PEM private keys: pemKeys, Python's pem_keys.
 	nil,
 	// Cookie / Set-Cookie header values: cookieValue.
 	nil,
 	// scheme://user:password@host: userinfo.
 	nil,
-	regexp.MustCompile(`Fl-[A-Za-z0-9_-]{12,}`),
-	regexp.MustCompile(`(?:frosty|labadmin)[0-9a-f]{6}(?:\.test|@frostline\.test|@lab\.invalid)?`),
+	lazyre.New(`Fl-[A-Za-z0-9_-]{12,}`),
+	lazyre.New(`(?:frosty|labadmin)[0-9a-f]{6}(?:\.test|@frostline\.test|@lab\.invalid)?`),
 }
 
 const (
@@ -57,14 +58,14 @@ const (
 )
 
 var (
-	cookieHead = regexp.MustCompile(`\b[cC][oO][oO][kK][iI][eE]2?[` + asciiSpace + `]*:`)
-	userinfo   = regexp.MustCompile(`://([^` + asciiSpace + `/@:]{1,128}:[^` + asciiSpace + `/@]{1,256})@`)
+	cookieHead = lazyre.New(`\b[cC][oO][oO][kK][iI][eE]2?[` + asciiSpace + `]*:`)
+	userinfo   = lazyre.New(`://([^` + asciiSpace + `/@:]{1,128}:[^` + asciiSpace + `/@]{1,256})@`)
 	keyNames   = `(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)`
 	// assignment is key = / key: value; the name may not follow a letter or digit (checked by hand), and a letter or digit after it
 	// cannot reach the separator, so the lookahead Python spells needs no check.
-	assignment = regexp.MustCompile(`(` + asciiAnyCase(keyNames) + `["']?[` + asciiSpace + `]*[:=][` + asciiSpace + `]*)("[^"]{1,128}"|'[^']{1,128}'|[^` + asciiSpace + `"'&,;}\]]{1,128})`)
-	email      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}`)
-	ipAddress  = regexp.MustCompile(`(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])`)
+	assignment = lazyre.New(`(` + asciiAnyCase(keyNames) + `["']?[` + asciiSpace + `]*[:=][` + asciiSpace + `]*)("[^"]{1,128}"|'[^']{1,128}'|[^` + asciiSpace + `"'&,;}\]]{1,128})`)
+	email      = lazyre.New(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}`)
+	ipAddress  = lazyre.New(`(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])`)
 )
 
 // asciiAnyCase is pattern with each of its small letters in either ASCII case. pattern has no letter inside a class or an escape.
@@ -297,7 +298,7 @@ func dropRests(data []byte) []byte {
 // replaceCookies redacts what follows "Cookie:" or "Set-Cookie2:" on its line, and marks the rest of a line longer than Python's
 // shape read. Python's \s* before the value may run over line breaks, and gives one character back when nothing but the end of the
 // data follows.
-func replaceCookies(data []byte, head *regexp.Regexp) []byte {
+func replaceCookies(data []byte, head *lazyre.Regexp) []byte {
 	var out []byte
 	at := 0
 	cookieSpans(data, head, func(start, end int, long bool) {
@@ -316,7 +317,7 @@ func replaceCookies(data []byte, head *regexp.Regexp) []byte {
 
 // cookieSpans calls span for each cookie value replaceCookies hides, from the name to where Python's shape stops reading; long says
 // the line goes on past it.
-func cookieSpans(data []byte, head *regexp.Regexp, span func(start, end int, long bool)) {
+func cookieSpans(data []byte, head *lazyre.Regexp, span func(start, end int, long bool)) {
 	from := 0
 	for {
 		loc := head.FindIndex(data[from:])

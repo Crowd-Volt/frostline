@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -20,6 +19,7 @@ import (
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
 	"frostline/codemode/takes"
+	"frostline/domain/lazyre"
 )
 
 // malformedCall is a frame the prelude never sends: the guest is not using the API, so the run ends (MalformedCall).
@@ -83,7 +83,7 @@ type directCall struct {
 	repeat int
 }
 
-var errorWord = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+var errorWord = lazyre.New(`^[a-z][a-z0-9-]{0,39}$`)
 
 // handle answers one guest envelope (Broker._handle). Every envelope is charged; an invalid one and a failure that leaves the
 // device unverified end the run; any other typed failure is the script's to catch.

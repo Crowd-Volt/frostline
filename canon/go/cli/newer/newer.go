@@ -7,10 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"frostline/domain/lazyre"
 )
 
 // release is what canon/stack/tools/frostline_newer.py found at its daily look.
@@ -26,9 +27,9 @@ const (
 )
 
 var (
-	releasedKit = regexp.MustCompile(`canon([0-9]{1,9}(?:\.[0-9]{1,9}){1,3})`) // as frostline_update.py RELEASE_RE
-	kitVersion  = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,9}){1,3}$`)
-	releaseTag  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	releasedKit = lazyre.New(`canon([0-9]{1,9}(?:\.[0-9]{1,9}){1,3})`) // as frostline_update.py RELEASE_RE
+	kitVersion  = lazyre.New(`^[0-9]{1,9}(\.[0-9]{1,9}){1,3}$`)
+	releaseTag  = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
 // Say says once a day, after a phone came up, that a newer release than the one in the kit folder is out. It only says it: an

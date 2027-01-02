@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,10 +20,11 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
+	"frostline/domain/lazyre"
 	"frostline/internal/sampler"
 )
 
-var wordRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+var wordRE = lazyre.New(`^[a-z][a-z0-9-]{0,39}$`)
 
 // genericCall runs one catalog verb by its route contract (Broker._generic_call).
 func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (map[string]any, error) {

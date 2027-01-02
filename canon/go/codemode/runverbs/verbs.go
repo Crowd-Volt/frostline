@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"frostline/codemode"
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
+	"frostline/domain/lazyre"
 	"frostline/domain/observe"
 )
 
@@ -24,8 +24,8 @@ const (
 )
 
 var (
-	numberText = regexp.MustCompile(`^-?[0-9]{1,9}(\.[0-9]{1,6})?$`)  //nolint:gochecknoglobals // a compiled constant
-	safeKey    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,39}$`) //nolint:gochecknoglobals // a compiled constant
+	numberText = lazyre.New(`^-?[0-9]{1,9}(\.[0-9]{1,6})?$`)  //nolint:gochecknoglobals // a compiled constant
+	safeKey    = lazyre.New(`^[A-Za-z][A-Za-z0-9_.-]{0,39}$`) //nolint:gochecknoglobals // a compiled constant
 )
 
 // VerbArgsError is a malformed CLI route argument, with the accepted step shape (a Python ValueError of kind usage).

@@ -199,11 +199,11 @@ func TestCodeModeCustodyArguments(t *testing.T) {
 	cat := catalog()
 	covered := map[schema.Reach]int{}
 	for name, verb := range cat.Verbs {
-		if verb.Grammar == nil {
+		if verb.Grammar() == nil {
 			continue
 		}
-		for i := range verb.Grammar.Arguments {
-			a := verb.Grammar.Arguments[i]
+		for i := range verb.Grammar().Arguments {
+			a := verb.Grammar().Arguments[i]
 			if !a.Reach.Valid() {
 				t.Errorf("%s %s declares no valid reach (%q): verbs.json reach, from catalog_grammar.REACHES", name, a.Name, a.Reach)
 				continue

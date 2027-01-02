@@ -1,10 +1,11 @@
 package rn
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+
+	"frostline/domain/lazyre"
 )
 
 // The status bar changes by itself: its clock each minute, its battery now and then. Neither is a change of the screen, and neither is a word
@@ -17,10 +18,10 @@ const halfDay = `(?:[ap][\s\p{Z}]?\.?[\s\p{Z}]?m\.?|上午|下午|午前|午後|
 // clockRx is a time of day as a status bar writes it: "10:27", "10:27 PM", "PM 10:27", "6 h 13", and in the digits of any language. clockDotRx is
 // one with a dot, as in Finnish and Danish, which may be another number too.
 var (
-	clockRx = regexp.MustCompile(`(?i)(?:^(?:` + halfDay + `[\s\p{Z}]?)?\p{Nd}{1,2}(?:[:：∶]|[\s\p{Z}]?h[\s\p{Z}]?)\p{Nd}{2}(?:[\s\p{Z}]?` + halfDay + `)?$` +
+	clockRx = lazyre.New(`(?i)(?:^(?:` + halfDay + `[\s\p{Z}]?)?\p{Nd}{1,2}(?:[:：∶]|[\s\p{Z}]?h[\s\p{Z}]?)\p{Nd}{2}(?:[\s\p{Z}]?` + halfDay + `)?$` +
 		`|^` + halfDay + `[\s\p{Z}]?\p{Nd}{1,2}\.\p{Nd}{2}$|^\p{Nd}{1,2}\.\p{Nd}{2}[\s\p{Z}]?` + halfDay + `$)`)
-	clockDotRx = regexp.MustCompile(`^\p{Nd}{1,2}\.\p{Nd}{2}$`)
-	batteryRx  = regexp.MustCompile(`(?i)^battery\b.{0,4}\p{Nd}{1,3}[\s\p{Z}]?[%٪].{0,20}$|^\p{Nd}{1,3}[\s\p{Z}]?[%٪] battery\b.{0,20}$`)
+	clockDotRx = lazyre.New(`^\p{Nd}{1,2}\.\p{Nd}{2}$`)
+	batteryRx  = lazyre.New(`(?i)^battery\b.{0,4}\p{Nd}{1,3}[\s\p{Z}]?[%٪].{0,20}$|^\p{Nd}{1,3}[\s\p{Z}]?[%٪] battery\b.{0,20}$`)
 )
 
 // bare is label without the marks that only say which way it is written, as a clock in Arabic or Hebrew has them.

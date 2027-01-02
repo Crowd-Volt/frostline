@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
+	"frostline/domain/lazyre"
 	"frostline/internal/metrolog"
 	"frostline/internal/sampler"
 )
@@ -341,7 +341,7 @@ func (b *Broker) learnScale(c *call, verb string, raw any) {
 	}
 }
 
-var logCursorName = regexp.MustCompile(`^events-[1-9][0-9]{0,5}$`)
+var logCursorName = lazyre.New(`^events-[1-9][0-9]{0,5}$`)
 
 // Handle answers one guest envelope, stamped with the run's elapsed app time (Broker.handle).
 func (b *Broker) Handle(ctx context.Context, raw json.RawMessage) (reply jsonValue, hangup bool) {

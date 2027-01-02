@@ -2,17 +2,17 @@ package argparse
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
+	"frostline/domain/lazyre"
 	"frostline/schema"
 )
 
-var usageParts = regexp.MustCompile(`\(.*?\)+(?:\s|$)|\[.*?\]+(?:\s|$)|\S+`)
-var usageOpen = regexp.MustCompile(`([\[(]) `)
-var usageClose = regexp.MustCompile(` ([\])])`)
-var usageEmpty = regexp.MustCompile(`[\[(] *[\])]`)
+var usageParts = lazyre.New(`\(.*?\)+(?:\s|$)|\[.*?\]+(?:\s|$)|\S+`)
+var usageOpen = lazyre.New(`([\[(]) `)
+var usageClose = lazyre.New(` ([\])])`)
+var usageEmpty = lazyre.New(`[\[(] *[\])]`)
 
 func width(columns int) int {
 	if columns <= 0 {

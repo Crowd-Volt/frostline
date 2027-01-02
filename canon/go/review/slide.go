@@ -1,11 +1,12 @@
 package review
 
 import (
-	"regexp"
 	"slices"
+
+	"frostline/domain/lazyre"
 )
 
-var barClass = regexp.MustCompile(`NavigationBar$`) //nolint:gochecknoglobals // a constant pattern
+var barClass = lazyre.New(`NavigationBar$`) //nolint:gochecknoglobals // a constant pattern
 
 // A page that slides in shows all it has at another place in every picture, and a busy computer now and then holds one of these pictures.
 // So a picture on the way is compared in the page's own places: how far the page still is from where it ends is read from the picture itself.

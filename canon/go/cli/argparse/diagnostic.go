@@ -3,7 +3,6 @@ package argparse
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/schema"
 )
@@ -61,8 +61,8 @@ func discover() nextstep.Step {
 }
 
 var (
-	ourName  = regexp.MustCompile(`\bfrostline (-|[a-z])`)
-	plainRE  = regexp.MustCompile(`^[a-z]+$`)
+	ourName  = lazyre.New(`\bfrostline (-|[a-z])`)
+	plainRE  = lazyre.New(`^[a-z]+$`)
 	endsWork = map[string]bool{"down": true} // the next step of a guess never ends a phone: a call that names none can end one another agent works on
 )
 

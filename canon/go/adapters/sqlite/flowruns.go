@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 
+	"frostline/domain/lazyre"
 	"frostline/ports"
 )
 
@@ -24,7 +24,7 @@ const MaxFlowRunBytes = 128 << 20
 // ErrFlowRun is a flow run id the table never holds, or a document that is not one JSON object, or a folder over its bound.
 var ErrFlowRun = errors.New("sqlite: invalid flow run")
 
-var flowRunID = regexp.MustCompile(`^[0-9a-f]{12}$`)
+var flowRunID = lazyre.New(`^[0-9a-f]{12}$`)
 
 // PutFlowRun keeps a flow run: its document and its flow's folder; the oldest past MaxFlowRuns, or past MaxFlowRunBytes of
 // folders, are dropped.
