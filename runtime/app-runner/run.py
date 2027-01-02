@@ -12987,6 +12987,10 @@ def main(config=DEFAULT_CONFIG):
                 am_source = observer_o2('app-memory-compile', 'app_memory.m')
                 record['app_memory'] = {'source_sha256': sha(am_source), 'time_sha256': sha(SRC / 'linux-ui-observer/linux_time.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device memory',
                     'mechanism': 'all threads stand still while the allocator lists its blocks and every number that could be a pointer is followed'}
+                # An app's background task run on demand, for `frostline device background-task`. Nothing runs until somebody asks.
+                bt_source = observer_o2('background-tasks-compile', 'background_tasks.m')
+                record['background_tasks'] = {'source_sha256': sha(bt_source), 'time_sha256': sha(SRC / 'linux-ui-observer/linux_time.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'command': 'device background-task', 'mechanism': "the handler that the app registered with Apple's scheduler gets a task of Apple's class"}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')

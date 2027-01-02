@@ -51,6 +51,7 @@
   "device face-id",
   "device shake",
   "device memory",
+  "device background-task",
   "device motion",
   "device camera",
   "device bluetooth",
@@ -373,6 +374,7 @@
   "device-accessibility": "device accessibility",
   "device-appearance": "device appearance",
   "device-ask": "device ask",
+  "device-background-task": "device background-task",
   "device-bluetooth": "device bluetooth",
   "device-camera": "device camera",
   "device-clipboard": "device clipboard",
@@ -533,6 +535,22 @@
    "pos": [],
    "required_flags": [
     "--why"
+   ],
+   "scope": "drive"
+  },
+  "device-background-task": {
+   "cli": [
+    "device",
+    "background-task"
+   ],
+   "flags": {
+    "--expire-after": "N:240",
+    "--kind": "T",
+    "--timeout": "N:240"
+   },
+   "min_pos": 0,
+   "pos": [
+    "W"
    ],
    "scope": "drive"
   },

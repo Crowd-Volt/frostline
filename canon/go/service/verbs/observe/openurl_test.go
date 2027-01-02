@@ -51,7 +51,8 @@ type fakeDevice struct {
 	bluetoothErr error      // Bluetooth's failure, when it fails
 	clock        *fakeClock // the clock a wait for a presentation moves
 	answers      map[string]string
-	windows      []string // window-context's answers in order, the last repeated; answers' one when empty
+	inTurn       map[string][]string // a verb's answers in order, the last repeated; before answers
+	windows      []string            // window-context's answers in order, the last repeated; answers' one when empty
 	observed     map[string]bool
 	session      ports.URLSession
 	activity     ports.ActivityState // the display host's answer to an activity request
@@ -113,6 +114,10 @@ func (d *fakeDevice) Ask(ctx context.Context, verb, argument string, _ time.Dura
 			d.windows = d.windows[1:]
 		}
 		return json.RawMessage(answer), nil
+	}
+	if next := d.inTurn[verb]; len(next) != 0 {
+		d.inTurn[verb] = next[min(1, len(next)-1):]
+		return json.RawMessage(next[0]), nil
 	}
 	return json.RawMessage(d.answers[verb]), nil
 }

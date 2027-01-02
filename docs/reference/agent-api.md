@@ -534,10 +534,21 @@ Example: d.device.shake()
 d.device.memory(options?: { change?: MemoryAction; who?: string | string[] }): FrostlineMemory
 ```
 
-Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: "DetailViewModel" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory("start"), then a few times open it, go back, d.device.memory(); d.device.memory("stop") gives stayed: the types that grew from round to round, with counts and made. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.
+Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: "DetailViewModel" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory("start"), then a few times open it, go back, d.device.memory(); d.device.memory("stop") gives stayed: the types that grew from round to round, with counts and made. d.device.memory("warn").given_back sends the app a memory warning first and has the bytes of heap it let go of; the look after it is no round. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.
 Example: d.device.memory().lost
 Example: d.device.memory({who: "DetailViewModel"}).holders
 Example: d.device.memory("start"); for (let i = 0; i < 4; i++) { d.tap("Detail"); d.key("back"); d.device.memory(); } d.device.memory("stop").stayed
+
+### `d.device.backgroundTask`
+
+```ts
+d.device.backgroundTask(options?: { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineBackgroundTask
+```
+
+Run a background task of the app now (BGTaskScheduler; iOS runs one when it likes, a simulator never). Without an argument: the tasks that the app registered. With an identifier its handler gets a task of Apple's class, and the call waits until the app says that it is done: success is what the app gave setTaskCompleted (a task that the app calls failed is no error: ok stays true), took_ms how long it took. kind: "refresh" (BGAppRefreshTask) or "processing" (BGProcessingTask), needed when the app has both background modes. expireAfter: seconds after which it is told that its time is over; expired says that this happened. An app that never says that it is done fails with timeout: iOS would end it. The app stays where it is: d.key("home") first to have it in the background.
+Example: d.device.backgroundTask().tasks
+Example: d.device.backgroundTask("com.example.app.refresh").success
+Example: d.device.backgroundTask("com.example.app.sync", {kind: "processing", expireAfter: 5}).expired
 
 ### `d.device.motion`
 
