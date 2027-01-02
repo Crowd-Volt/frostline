@@ -79,3 +79,9 @@ test("a viewer's stream is nothing done to the app", () => {
   const tap = row('tap', 'General')
   assert.equal(activity([tap, row('scene'), row('live')]).last, tap)
 })
+
+test('your own hold never makes your phone somebody else’s', () => {
+  // the host's list cannot tell whose hold it is, or left before this page had it
+  assert.equal(said({ device: row({ driven: 'other' }), holds: true }), null)
+  assert.equal(said({ device: row({ driven: 'other' }), holds: false }), 'In use')
+})

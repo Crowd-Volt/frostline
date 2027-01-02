@@ -82,7 +82,7 @@ export function standing(f: Facts): Standing {
   if (d.test && !f.holds) return quiet('Runs a test')
   if (f.waiting !== null && f.waiting >= PATIENT) return quiet('Connecting', { since: seconds(f.waiting), away: 'Still connecting' })
   if (f.asks) return { name: f.asks.app, says: f.asks.why, tone: 'needs', does: 'show' }
-  if (d.driven === 'other' || (d.driven === true && !f.holds)) return quiet('In use')
+  if (!f.holds && (d.driven === 'other' || d.driven === true)) return quiet('In use')
   if (d.paused) return quiet('Paused')
   const held = screenWords(f.screen)
   if (held) return quiet(held)
