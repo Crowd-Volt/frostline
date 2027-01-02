@@ -99,12 +99,12 @@ type session struct {
 	appName    string
 	bundleID   string
 	lease      string
+	browser    string // the core's session of the Safari that a link of this session started
 	nodes      []node
 	viewport   [2]float64
 	generation uint64
-	focus      focus  // what the last tap focused, as far as the session's own frame shows it
-	away       bool   // home sent the app to the background
-	browser    string // the core's session of the Safari that a link of this session started
+	focus      focus // what the last tap focused, as far as the session's own frame shows it
+	away       bool  // home sent the app to the background
 }
 
 // focus is what the adapter knows of the focused field. Only a tap on a plain field of the session's own frame makes it
