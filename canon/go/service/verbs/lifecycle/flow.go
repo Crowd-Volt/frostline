@@ -45,12 +45,17 @@ type Flow struct {
 	Record func(ctx context.Context, key string) (doc []byte, found bool, err error)
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
+	// launches is told the appId of a flow without --app, which may start the app of that id (nil: nobody is).
+	launches func(ctx context.Context, bundle string)
 }
 
 // A flow acts on the caller's own device (the engine takes its default as the CLI always did) and checks the device itself, as the
 // caller, before it acts: it takes the late write gate. Running the same flow again runs its steps again, as it always did; the
 // engine and the device's own state decide what a second run finds. It shares its device with the calls that look at it and stop it.
 // It is the `flow` action of the `test` verb: Test.Handle hands it the call, under Test's registration (the same flags).
+
+// flowAccount tells the flow's engine whose call it runs: a flow without --app may take one of this account's apps by its appId.
+const flowAccount = "FROSTLINE_FLOW_ACCOUNT"
 
 func flowUsage(message string) error { return failure(wire.CodeUsage, message) }
 
@@ -85,6 +90,11 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if refusal != "" {
 		return service.Reply{}, flowUsage(refusal)
 	}
+	if args.App == nil && held != nil && h.launches != nil {
+		if text, textErr := held.text(); textErr == nil {
+			h.launches(ctx, flowplan.AppID(text))
+		}
+	}
 	var run *flowRun
 	if h.Kept != nil && plan != nil && held != nil {
 		run = flowRunOf(args, runBy(c), string(c.Device), plan, h.now())
@@ -98,7 +108,12 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		tail = &jsonTail{dst: c.Stdout}
 		stdout = tail
 	}
-	step := &ports.FlowStep{Env: c.Env, Stdout: stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
+	env := maps.Clone(c.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	env[flowAccount] = c.Principal.Account
+	step := &ports.FlowStep{Env: env, Stdout: stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
 		Args: withoutUntil(c.Args.Argv()), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
 		Tree: tree}
 	if c.TTY.Stdout {
@@ -189,7 +204,7 @@ func (h *Flow) folder(c *service.Request, args *schema.TestFlowArgs, size int64)
 	}
 	if until == "" {
 		if err != nil { // a flow this reader does not read runs all the same; its run is not kept
-			return tree, nil, nil, ""
+			return tree, nil, held, ""
 		}
 		return tree, plan, held, ""
 	}

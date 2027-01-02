@@ -737,6 +737,8 @@ def r_flow(ui: "UI", o: dict[str, Any], cfg: object) -> list[str]:   # onboardin
     warned = f", {o['warned']} warned" if o.get('warned') else ''
     lines = [_ok(ui, f"{name} passed: {(o.get('passed') or 0) + (o.get('warned') or 0)} steps in {o.get('flow_s') or 0:.1f} s{warned}"),
              _dim(ui, f"  Output  {o.get('output')}")]
+    if (app := o.get('app')) and app.get('by'):   # nobody named it
+        lines.append(_dim(ui, f"  App     {app['name']} (by {app['by']})"))
     return lines + next_lines(o, '  ', '')
 
 

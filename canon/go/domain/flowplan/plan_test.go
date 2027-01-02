@@ -101,6 +101,20 @@ func TestCutDropsOnlyAPlainLeadingLaunch(t *testing.T) {
 	}
 }
 
+func TestAppIDIsTheHeaders(t *testing.T) {
+	for text, want := range map[string]string{
+		"appId: com.example.app\n---\n- launchApp\n":                 "com.example.app",
+		"# a note\nappId: \"com.example.app\" \r\n---\r\n- back\r\n": "com.example.app",
+		"appId: ${APP_ID}\n---\n- launchApp\n":                       "",
+		"---\nappId: not.the.header\n":                               "",
+		"name: x\n---\n- [flow, style]\n":                            "",
+	} {
+		if got := AppID(text); got != want {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}
+
 // The plan says "anew" only where the flow engine starts the app anew, however the step is written: else a device would be given another build
 // under a flow that wanted to go on with the running app. Where it is not sure it says no, and the answer names the build that is kept.
 // tests/test_flow_launch_spellings.py asks the engine about the same rows.

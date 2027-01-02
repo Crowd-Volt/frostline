@@ -540,7 +540,7 @@ class FlowArgs:
     app: str | None = flag(
         None,
         "--app",
-        help="added app name or authorized .app path; a YAML flow needs it unless that app is already running (appId asserts identity)",
+        help="added app name or authorized .app path; a YAML flow needs it unless that app is already running or exactly one of your added apps has the appId of the flow",
     )
     live: bool = flag(
         False,

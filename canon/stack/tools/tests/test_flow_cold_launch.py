@@ -116,7 +116,7 @@ class PublicSelection(unittest.TestCase):
                     self.assertEqual(UP_SPEC.bind(self.up.call_args.args[0]), UP_SPEC.bind(expected))
 
     def test_missing_ambiguous_and_conflicting_identity(self):
-        for flags in ((), ('--app', 'missing')):
+        for flags in (('--app', 'missing'),):
             with self.subTest(flags=flags), self.assertRaises(F.Fail):
                 self.run_flow(*flags)
         other = self.root / 'apps' / 'Example Two.app'
@@ -131,6 +131,52 @@ class PublicSelection(unittest.TestCase):
                 self.run_flow('--app', 'Example')
         self.up.assert_not_called()
         self.relaunch.assert_not_called()
+
+    def added(self, name: str, bundle: str = 'test.example') -> Path:
+        import plistlib
+        app = self.root / 'apps' / (name + '.app')
+        app.mkdir(parents=True)
+        (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle, 'CFBundleExecutable': 'X'}))
+        return app
+
+    def test_the_flows_app_id_names_the_one_app_that_has_it(self) -> None:
+        self.added('Other', 'test.other')
+        said = self.run_flow()
+        self.assertEqual(self.up.call_args.args[0].app, str(self.app))
+        self.assertEqual(said['app'], {'name': 'Example', 'by': "the flow's appId"})
+        self.assertNotIn('app', self.run_flow('--app', 'Example'))
+
+    def test_none_or_several_are_refused_with_their_names(self) -> None:
+        self.flow.write_text('appId: test.gone\n---\n- launchApp\n')
+        with self.assertRaisesRegex(F.Fail, r'requires --app .*none of your added apps has the appId test.gone \(you have Example\)'):
+            self.run_flow()
+        self.flow.write_text('appId: test.example\n---\n- launchApp\n')
+        self.added('Example Two')
+        with self.assertRaisesRegex(F.Fail, r'2 of your added apps have the appId test.example \(Example, Example Two\)') as refused:
+            self.run_flow()
+        self.assertEqual(refused.exception.extra['candidates'], ['Example', 'Example Two'])
+        self.up.assert_not_called()
+        self.assertTrue(self.run_flow('--app', 'Example Two')['ok'])   # --app decides
+
+    def test_only_the_callers_own_apps_count(self) -> None:
+        self.added('mia/Mine')
+        self.added('bob/His')
+        self.flow.write_text('appId: test.example\n---\n- launchApp\n')
+        self.app.rename(self.root / 'apps' / 'bob' / 'Example.app')
+        with patch.dict(os.environ, {'FROSTLINE_FLOW_ACCOUNT': 'mia'}):
+            self.assertEqual(self.run_flow()['app']['name'], 'mia/Mine')
+        with patch.dict(os.environ, {'FROSTLINE_FLOW_ACCOUNT': 'eve'}), self.assertRaisesRegex(F.Fail, 'none of your added apps') as refused:
+            self.run_flow()
+        self.assertNotIn('His', str(refused.exception))
+
+    def test_a_flow_that_starts_nothing_and_a_phone_that_is_up_choose_no_app(self) -> None:
+        self.flow.write_text('appId: test.example\n---\n- tapOn: {point: "1,1"}\n')
+        header, steps = F.flow_load(self.flow)
+        self.assertIsNone(F.flow_app_by_id(header, steps))
+        self.flow.write_text('appId: test.example\n---\n- launchApp\n')
+        with patch.object(F, 'read_session', return_value=self.session), patch.object(F, 'supervisor_alive', return_value=True):
+            self.assertNotIn('app', self.run_flow())
+        self.up.assert_not_called()
 
     def test_active_selection_and_variant_refusals(self):
         with patch.object(F, 'read_session', return_value=self.session), patch.object(F, 'supervisor_alive', return_value=True):
