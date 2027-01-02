@@ -1,0 +1,98 @@
+package cpuprofile
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The looks of an app whose main thread decodes (30 looks) and saves (10), a worker of the system's alone (20), a look that met a thread as
+// it went to wait (5), and Frostline reading the screen (10). The main thread had 800 ms of CPU by Linux's count, the worker 200.
+const looks = `{"status":"ok","ms":2000,"ticks":100,"looks":75,"missed":0,"spent_ms":10,
+"functions":[["$main() -> ()",0],["Demo.Feed.decode(page: Swift.Int, into: inout Swift.Array<Demo.Post>) -> Swift.Bool",0],["Demo.Store.save() async throws -> ()",0],
+ ["memmove",1],["CA::Render::draw",2],["mach_msg2_trap",3],["ax_tree_dump",4],["UIApplicationMain",5],["@objc Demo.Feed.decode() -> ()",0]],
+"libraries":[["Demo.debug.dylib",true],["libsystem_platform.dylib",false],["QuartzCore",false],["libsystem_kernel.dylib",false],["LinuxUIObserver.dylib",false],["UIKitCore",false]],
+"stacks":[[11,false,[3,1,8,7,0],30,[500,510,520,530]],[11,false,[2,7,0],10,[]],[12,false,[3,4],20,[]],[11,false,[5,7,0],5,[]],[11,false,[6,7,0],10,[]],[11,true,[5,2,7,0],6,[900,950,1000,1040]]],
+"left_out":0,"threads":{"11":["main",800],"12":["",200],"13":["brief",100]},"main":"11","stalls":[[490,120],[880,200]],"full":false,"timed_out":false}`
+
+func TestTheCPUTimeIsDividedAsTheLooksMetIt(t *testing.T) {
+	r, err := Read([]byte(looks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1100 ms in all; 160 of the main thread's 800 are Frostline's reading (10 of its 50 looks at work), so the app had 940
+	if r.CPUSeconds != .94 || r.FrostlineSeconds != .16 || r.Seconds != 2 || r.Looks != 60 {
+		t.Errorf("seconds %v, cpu %v, frostline %v, looks %d", r.Seconds, r.CPUSeconds, r.FrostlineSeconds, r.Looks)
+	}
+	want := []Function{{Name: "Feed.decode(page:into:)", Library: "Demo.debug.dylib", Itself: 51.1, All: 51.1, Looks: 30}, {Name: "Store.save()", Library: "Demo.debug.dylib", Itself: 17, All: 17, Looks: 10}}
+	if !slices.Equal(r.Functions, want) {
+		t.Errorf("functions %+v", r.Functions)
+	}
+	if len(r.System) != 1 || r.System[0].Name != "QuartzCore" || r.System[0].Share != 21.3 {
+		t.Errorf("system %+v", r.System)
+	}
+	if len(r.Threads) != 2 || r.Threads[0].Name != "main" || r.Threads[1].Name != "thread 12" {
+		t.Errorf("threads %+v", r.Threads)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "never met") }) {
+		t.Errorf("a thread that was never met is not told: %q", r.Notes)
+	}
+}
+
+func TestAStallNamesWhereTheMainThreadWasAndWhetherItWaited(t *testing.T) {
+	r, err := Read([]byte(looks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Stalls) != 2 {
+		t.Fatalf("stalls %+v", r.Stalls)
+	}
+	if s := r.Stalls[0]; s.In != "Feed.decode(page:into:)" || s.Waits || s.MS != 120 {
+		t.Errorf("the working one: %+v", s)
+	}
+	if s := r.Stalls[1]; s.In != "Store.save()" || !s.Waits || s.Stack[0] != "mach_msg2_trap" {
+		t.Errorf("the waiting one: %+v", s)
+	}
+}
+
+func TestTheFoldedChainsBeginAtTheThread(t *testing.T) {
+	r, err := Read([]byte(looks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := string(r.Folded()); !strings.Contains(text, "main;$main();UIApplicationMain;Store.save() 160\n") || strings.Contains(text, "ax_tree_dump") {
+		t.Errorf("folded:\n%s", text)
+	}
+}
+
+func TestWhatIsNoProfileIsRefused(t *testing.T) {
+	for _, raw := range []string{"", "[]", `{"stacks":[[1,false,[7],1,[]]]}`, `{"functions":[["a"]]}x`} {
+		if r, err := Read([]byte(raw)); raw != `{"functions":[["a"]]}x` && !errors.Is(err, ErrNoLooks) {
+			t.Errorf("%q: %+v, %v", raw, r, err)
+		}
+	}
+	if r, err := Read([]byte(`{}`)); err != nil || r.Looks != 0 || len(r.Notes) == 0 {
+		t.Errorf("a profile of nothing: %+v, %v", r, err)
+	}
+}
+
+func TestSwiftNamesAreWrittenAsTheirAuthorWrites(t *testing.T) {
+	for name, want := range map[string]string{
+		"Demo.Feed.decode(page: Swift.Int, into: inout Swift.Array<Demo.Post>) -> Swift.Bool":                      "Feed.decode(page:into:)",
+		"closure #1 (Swift.Int) -> () in Demo.Feed.body.getter : some":                                             "closure 1 in Feed.body",
+		"static Demo.App.$main() -> ()":                                                                            "static App.$main()",
+		"(load in _0123456789ABCDEF0123456789ABCDEF)(from: Foundation.URL) async throws -> ()":                     "load(from:)",
+		"Demo.Box<Swift.Int>.put(_: A) -> ()":                                                                      "Box.put(_:)",
+		"Demo.run(_: (Swift.Int, Swift.Int) -> (), then: () -> ()) -> ()":                                          "run(_:then:)",
+		"reabstraction thunk helper from @escaping @callee_guaranteed () -> () to @escaping @callee_guaranteed ()": glue,
+		"-[DemoCell prepareForReuse]":                                                                              "-[DemoCell prepareForReuse]",
+		"std::vector<int>::push_back(int&&)":                                                                       "std::vector<int>::push_back(int&&)",
+		"(extension in Demo):Swift.Array.chunk(by: Swift.Int) -> Swift.Array<Swift.Array<A>>":                      "Array.chunk(by:)",
+		"main": "main",
+	} {
+		if got := Short(name, "Demo"); got != want {
+			t.Errorf("%s\n got %s\nwant %s", name, got, want)
+		}
+	}
+}

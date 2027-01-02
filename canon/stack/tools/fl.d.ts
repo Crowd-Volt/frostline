@@ -23,6 +23,7 @@ type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
 type OnOff = "on" | "off";
+type ProfileAction = "start" | "stop" | "status";
 type FaceIdAction = "enroll" | "unenroll" | "match" | "no-match" | "status";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "location" | "location-always" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -122,6 +123,8 @@ interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: 
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
 interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }
+interface FrostlineProfileShare { name: string; library?: string; share: number }
+interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -366,6 +369,13 @@ interface FrostlineDeviceNamespace {
    */
   clipboard(options: { set?: string }): FrostlineClipboard;
   clipboard(options?: { set?: string }): FrostlineClipboard;
+  /**
+   * Why the app is slow: which of its functions use the CPU and what held its main thread up. d.device.profile("start"), do what is slow, d.device.profile("stop") answers; d.device.profile({seconds: 5}) looks for so long at an app that works by itself. functions, the heaviest first: itself (its own work and the system's functions it called) and all (also what it called in the app), in 100 of the app's CPU time. stalls: when the main thread answered nothing for 100 ms or longer, in (the app's function it stood in), waits (it waited there, for a lock, a file or the network, and did not work) and stack. system is what iOS used for itself, by library; notes say when a number is not to be trusted. Any build as it runs, no change to the app; a relaunch ends it. Times are this machine's, not an iPhone's: compare shares, or one build against another.
+   * Example: d.device.profile({seconds: 5}).functions
+   * Example: d.device.profile("start"); d.tap("Feed"); d.swipe("up"); d.device.profile("stop")
+   */
+  profile(options?: { change?: ProfileAction; seconds?: number; rate?: number; out?: string }): FrostlineProfile;
+  profile(change: ProfileAction, options?: { seconds?: number; rate?: number; out?: string }): FrostlineProfile;
   /**
    * Deliver a simulated push notification (an APNs payload, as xcrun simctl push; nothing contacts Apple) to the app that is up: d.device.push({bundle: "org.example.app", payload: JSON.stringify({aps: {alert: {title: "Order shipped", body: "Track it"}}, order: 42})}). The app in front gets it through its UNUserNotificationCenter delegate's willPresent (outcome "offered"; the banner shows if the delegate asks for one); outcome "not-authorized" means the app has no notification permission (nothing is shown, as on iOS). A push with aps["content-available"]: 1 also wakes the app as iOS does (its delegate's didReceiveRemoteNotification:fetchCompletionHandler:, in front or after d.device.home()): fetch is "sent", fetch_answered says whether the app called its completion handler within wait seconds (default 10, up to 30) and fetch_ms when; why says what happened when it did not. Which result the app passed is not reported: the runtime does not carry it. With no alert the outcome is "silent". Tap the banner with d.tap to send the app didReceive with the payload as userInfo. delivered, outcome, fetch_answered and fetch_ms are the device's own report (code in the device can write them): a test asserts what the app then shows or did with the data (d.look, d.expect).
    * Example: d.device.push({bundle: "com.example.myapp", payload: JSON.stringify({aps: {alert: {title: "Order shipped", body: "Track it"}}})})
@@ -629,6 +639,8 @@ interface FrostlineDeviceGroup {
   openUrl(url: string, options?: { wait?: number; noUniversal?: boolean }): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
   clipboard(options?: { set?: string }): FrostlineGroupResult<FrostlineClipboard>;
+  profile(options?: { change?: ProfileAction; seconds?: number; rate?: number; out?: string }): FrostlineGroupResult<FrostlineProfile>;
+  profile(change: ProfileAction, options?: { seconds?: number; rate?: number; out?: string }): FrostlineGroupResult<FrostlineProfile>;
   push(options: { bundle: string; payload: string; wait?: number }): FrostlineGroupResult<FrostlinePush>;
   keyboard(options: { change: KeyboardAction; id?: string }): FrostlineGroupResult<FrostlineKeyboard>;
   keyboard(change: KeyboardAction, options?: { id?: string }): FrostlineGroupResult<FrostlineKeyboard>;
