@@ -377,8 +377,8 @@ func TestUpStatePausedLeavesACopy(t *testing.T) {
 	}
 }
 
-// A device that runs nothing is started with the run's app, and the flow replays without its own launch.
-func TestUpStateStartsTheRunsAppAndDropsTheFlowsLaunch(t *testing.T) {
+// A device that runs nothing is started with the run's app, and the flow's engine knows of that start.
+func TestUpStateStartsTheRunsAppAndTellsTheFlow(t *testing.T) {
 	w := newStateWorld(t)
 	h := w.up()
 	w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
@@ -394,8 +394,8 @@ func TestUpStateStartsTheRunsAppAndDropsTheFlowsLaunch(t *testing.T) {
 	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" {
 		t.Fatalf("ups %q answer %v", upped, answer)
 	}
-	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
-		t.Fatalf("the launch was replayed:\n%s", cut)
+	if w.engine.got.Env[flowStarted] != "1" {
+		t.Fatalf("the engine is not told of the start: %v", w.engine.got.Env)
 	}
 }
 
@@ -427,8 +427,8 @@ func TestUpStateReplaysOntoATakenDeviceFromAFreshLaunch(t *testing.T) {
 	if !slices.Equal(upped, []string{"Parity"}) || reachedOf(t, answer)["via"] != "replay" || answer["session"] != "fresh" {
 		t.Fatalf("ups %q answer %v", upped, answer)
 	}
-	if cut := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(cut, "launchApp") {
-		t.Fatalf("the launch was replayed:\n%s", cut)
+	if w.engine.got.Env[flowStarted] != "1" {
+		t.Fatalf("the engine is not told of the start: %v", w.engine.got.Env)
 	}
 }
 

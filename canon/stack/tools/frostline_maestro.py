@@ -705,6 +705,20 @@ def notifications_answer(asked: object) -> str | None:
     return {'grant': 'allow', 'revoke': 'deny'}.get(PERMISSION_CHANGES[word])
 
 
+# The keys of an app's Info.plist that say it may ask for a permission, by Maestro's name: iOS ends an app that asks without its key.
+PERMISSION_KEYS = {
+    'calendar': ('Calendars', 'CalendarsFullAccess', 'CalendarsWriteOnlyAccess'), 'camera': ('Camera',), 'contacts': ('Contacts',), 'faceid': ('FaceID',),
+    'homekit': ('HomeKit',), 'location': ('LocationWhenInUse', 'LocationAlwaysAndWhenInUse', 'LocationAlways'), 'medialibrary': ('AppleMusic',),
+    'microphone': ('Microphone',), 'motion': ('Motion',), 'photos': ('PhotoLibrary',), 'reminders': ('Reminders', 'RemindersFullAccess'),
+    'siri': ('Siri',), 'speech': ('SpeechRecognition',), 'usertracking': ('UserTracking',)}
+
+
+def default_permissions(info: dict[str, object]) -> dict[str, str]:
+    """What a `launchApp` without `permissions` allows an app with this Info.plist. Maestro allows all there is before every such start; what the app
+    cannot ask for is left out here, for it changes nothing. Notifications have no key: their question is answered when it comes."""
+    return {name: 'allow' for name, keys in PERMISSION_KEYS.items() if any(info.get(f'NS{key}UsageDescription') for key in keys)}
+
+
 def launch_arguments(asked: object) -> list[str]:
     """`launchApp: arguments` as Maestro gives them to an app on iOS: the key with a dash before it, then the value; a true or false keeps its
     key as written. Raises ValueError with the reason."""

@@ -10089,8 +10089,9 @@ def system_alert(s):
     return d if d.get('state') == 'visible' else None   # system_alert.m: visible | answered | cancelled
 
 
-# what the flow that runs answers when its app asks to send notifications ('allow', 'deny' or None), and the questions it has answered, as it says them
-FLOW_NOTIFICATIONS: dict[str, Any] = {'answer': None, 'said': [], 'tapped': set()}
+# what the flow that runs answers when its app asks to send notifications ('allow', 'deny' or None), whether that is the answer of a launchApp
+# without `permissions`, and the questions it has answered, as it says them
+FLOW_NOTIFICATIONS: dict[str, Any] = {'answer': None, 'default': False, 'said': [], 'tapped': set()}
 NOTIFICATIONS_QUESTION = 'would like to send you notifications'   # Maestro too goes by these words
 
 
@@ -14363,10 +14364,11 @@ def _flow_step(s, st, out_dir, state):
         try:
             words = MAE.launch_arguments(a['arguments']) if a.get('arguments') else []
             changes, left = MAE.permission_changes(a['permissions'], bool(a.get('clearState'))) if a.get('permissions') else ([], [])
+            allow_all = a.get('permissions') is None   # Maestro: everything is allowed
         except ValueError as error:
             raise StepFailed('launchApp: ' + flow_diagnostic(state, str(error))) from error
-        if a.get('permissions'):
-            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])   # the app may ask as it comes up
+        # the app may ask as it comes up
+        FLOW_NOTIFICATIONS.update(answer='allow' if allow_all else MAE.notifications_answer(a['permissions']), default=allow_all)
         up: dict[str, Any] = {}
         first_start = _first_start(state)
         cur = _session_once_down()
@@ -14396,7 +14398,11 @@ def _flow_step(s, st, out_dir, state):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))
             state['session'] = live_session()
             state['launch_failed'] = False
-            _prepared('refill', state, a)
+            if allow_all:
+                state.pop('allowed', None)
+                changes, left = flow_default_permissions(state)
+            if not changes:
+                _prepared('refill', state, a)
             up = {'started': res.get('session'), 'up_s': res.get('up_s')}
             if not (words or changes):
                 return {**up, **({'permissions_left': left} if left else {})}
@@ -14415,21 +14421,27 @@ def _flow_step(s, st, out_dir, state):
         except Fail as error:
             raise StepFailed('launchApp: ' + error.message) from error
         state['session'] = live_session()
+        if allow_all and not up:
+            changes, left = flow_default_permissions(state, bool(a.get('clearState')))
         extra: dict[str, Any] = {'permissions_left': left} if left else {}
         if changes:   # before the start: an app that asks as it comes up finds the answer
             if not app_pid(state['session']):
                 cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
                 a, state['session'] = dict(a, clearState=False), live_session()
-            extra = flow_permissions(state, changes, left)
-        if a.get('stopApp', True):   # one that started the phone just now has answered above
+            extra = flow_permissions(state, changes, left, default=allow_all)
+        if allow_all and changes:   # a prepared phone was started without them
+            a = dict(a, permissions=changes)
+        # `up --state` started the app for this flow a moment ago: its own first launchApp needs no other start unless it asks for something
+        up_did = first_start and os.environ.get('FROSTLINE_FLOW_STARTED') == '1' and not (words or changes or a.get('clearState'))
+        if a.get('stopApp', True) and not up_did:   # one that started the phone just now has answered above
             # Maestro launchApp stops and starts the native app; bet2: the core's frozen prepared device takes over when it matches.
             if (took := _prepared('take', state, a, first_start)).get('swapped'):
                 state['session'] = live_session()
-                return {'relaunched': 'prepared', 'prepared': took}
+                return {**extra, 'relaunched': 'prepared', 'prepared': took}
             r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start,
                                                 app_arguments=words, keep_permissions=bool(changes and a.get('clearState'))))
             state['session'] = live_session()
-            _prepared('refill', state, a)
+            _prepared('refill', state, {k: v for k, v in a.items() if k != 'permissions'} if allow_all else a)
             return {**up, **extra, **({'arguments': len(words)} if words else {}), 'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
         if not app_pid(state['session']):
             raise StepFailed('the app is not running (stopApp: false keeps the current app and screen)')
@@ -14534,9 +14546,9 @@ def _flow_step(s, st, out_dir, state):
         top: dict[str, Any] = {}
         nd, nodes = flow_find(s, arg, FLOW_LOOKUP_S, top)
         if not nd:
-            raise StepFailed('no visible element matches %s within %.0f s; visible: %s'
+            raise StepFailed('no visible element matches %s within %.0f s; visible: %s%s'
                              % (flow_diagnostic(state, {k: v for k, v in arg.items() if k in ('text', 'id', 'index')}), FLOW_LOOKUP_S,
-                                flow_diagnostic(state, [x['label'] for x in compact(nodes)][:40])))
+                                flow_diagnostic(state, [x['label'] for x in compact(nodes)][:40]), flow_no_question(state, arg)))
         ready, scope, paid, target, keep, frame_reads = None, None, None, None, ({} if lazy else None), None
         t_ready, lost = time.monotonic(), False   # LOST: the newest read does not have the target
         if not _transient_target(nd, nodes):
@@ -14969,7 +14981,7 @@ def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
             state['copied'] = str(a['text'])
             return {'copied_chars': len(state['copied'])}
         if cmd == 'setPermissions':
-            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])
+            FLOW_NOTIFICATIONS.update(answer=MAE.notifications_answer(a['permissions']), default=False)
             return flow_permissions(state, *MAE.permission_changes(a['permissions']), step=cmd)
         if cmd in ('assertDarkMode', 'assertLightMode'):
             dark = flow_dark(s)
@@ -14991,20 +15003,51 @@ def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
     return {k: said[k] for k in ('keyboard', 'device', 'interface', 'appearance', 'latitude', 'longitude', 'points', 'metres', 'seconds') if k in said}
 
 
-def flow_permissions(state: dict[str, Any], changes: list[tuple[str, str]], left: list[str], step: str = 'launchApp') -> dict[str, Any]:
+def flow_default_permissions(state: dict[str, Any], cleared: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
+    """what `launchApp` without `permissions` sets first: all that the app says it may ask for is allowed, as Maestro has it. Nothing when this flow has
+    allowed it already, and nothing for an app that asks for nothing, which then starts as fast as ever."""
+    import plistlib
+
+    app = state['session'].get('app') or {}
+    own = Path(app['dir'], 'expanded', app['app_name']) if app.get('dir') and app.get('app_name') else Path(app.get('source') or '/nowhere')
+    try:
+        asked = MAE.default_permissions(plistlib.loads((own / 'Info.plist').read_bytes()))
+    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        asked = {}
+    if not asked or (state.get('allowed') and not cleared):
+        return [], []
+    return MAE.permission_changes(asked, cleared)
+
+
+NO_QUESTION_WORDS = re.compile(r'allow|ask app not to track|would like to', re.IGNORECASE)
+
+
+def flow_no_question(state: dict[str, Any], sought: dict[str, Any]) -> str:
+    """what to add when SOUGHT, which was not on the screen, reads like a part of a question that this flow's launchApp has answered before it came"""
+    asked = state.get('allowed') or FLOW_NOTIFICATIONS['tapped']
+    if not (FLOW_NOTIFICATIONS['default'] and asked and NO_QUESTION_WORDS.search(str(sought.get('text') or ''))):
+        return ''
+    return ('. The app has its permissions already: launchApp without `permissions` allows all of them, as in Maestro, so no question stays on the '
+            'screen. To be asked, write launchApp: {permissions: {all: unset}}')
+
+
+def flow_permissions(state: dict[str, Any], changes: list[tuple[str, str]], left: list[str], step: str = 'launchApp',
+                     default: bool = False) -> dict[str, Any]:
     """the `permissions` of STEP through `device privacy`, one change after another. A service that this phone does not have (the location, for an app
-    that declares no use of it) is left: no answer of it can reach the app."""
+    that declares no use of it) is left: no answer of it can reach the app. DEFAULT: the flow did not ask for them, so none of them fails its step."""
     bundle, left = state['session']['app']['bundle_id'], list(left)
     done: list[str] = []
     for change, service in changes:
         ok, said, message = flow_verb(['device', 'privacy', change, bundle, service, '--json'])
         if ok:
             done.append('%s %s' % (change, service))
-        elif said.get('error') == 'unsupported':
+        elif default or said.get('error') == 'unsupported':
             left.append(service)
         else:
             raise StepFailed('%s: permissions: %s %s failed: %s' % (step, change, service, message))
-    return {'permissions': done, **({'permissions_left': list(dict.fromkeys(left))} if left else {})}
+    state['allowed'] = default
+    return {'permissions': done, **({'permissions_by': 'default: allow'} if default else {}),
+            **({'permissions_left': list(dict.fromkeys(left))} if left else {})}
 
 
 def flow_open_link(s, a, state):
@@ -15097,7 +15140,7 @@ class _FlowRun:
         self.scripts: Any = None   # the flow's JavaScript, once it has a runScript or an evalScript
         self.state['_redact'] = self.red
         self.state['_secrets'] = self.secrets
-        FLOW_NOTIFICATIONS.update(answer=None, said=[], tapped=set())
+        FLOW_NOTIFICATIONS.update(answer=None, default=False, said=[], tapped=set())
 
     def scope(self):
         js = {'__js__': lambda code, env: self.script(code, env)[0]} if self.scripts else {}   # from the first script on, every ${...} is JavaScript

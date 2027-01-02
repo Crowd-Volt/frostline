@@ -497,6 +497,17 @@ what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChil
 
 `--dry-run` checks a file without running it, and names anything that is not supported.
 
+**Permissions are allowed unless the flow says otherwise**, as in Maestro: a `launchApp` without `permissions` allows what the app's `Info.plist`
+says it asks for, and answers the question for notifications with Allow. The step names what it allowed. For a flow that taps the question itself:
+
+```yaml
+- launchApp:
+    permissions: {all: unset}
+- tapOn: Allow
+```
+
+Outside a flow, with `up` and `tap`, the app asks as on a new phone.
+
 **Save what you just did as a flow.** Use the app once, by hand, with commands or through an agent, and then write it down. There
 is nothing to start before.
 

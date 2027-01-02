@@ -268,52 +268,17 @@ func (p *Plan) Find(name string) (State, error) {
 	return State{ID: strconv.Itoa(n), Step: n, Labels: p.asserted(n)}, nil
 }
 
-// Cut is the flow file with only its first n top-level steps: the header and every line before step n+1. Without a leading plain
-// launchApp when dropLaunch is set and the first step is one (a device just brought up runs the app already); the answer says
-// whether it was dropped.
-func (p *Plan) Cut(n int, dropLaunch bool) (string, bool) {
+// Cut is the flow file with only its first n top-level steps: the header and every line before step n+1.
+func (p *Plan) Cut(n int) string {
 	end := len(p.lines)
 	if n < len(p.Steps) {
 		end = p.Steps[n].line
 	}
-	lines := p.lines[:end]
-	dropped := false
-	if dropLaunch && n >= 1 && p.plainLaunch() {
-		first := p.Steps[0].line
-		next := end
-		if len(p.Steps) > 1 && p.Steps[1].line < end {
-			next = p.Steps[1].line
-		}
-		lines = append(append([]string{}, p.lines[:first]...), p.lines[next:end]...)
-		dropped = true
-	}
-	return strings.Join(lines, "\n") + "\n", dropped
+	return strings.Join(p.lines[:end], "\n") + "\n"
 }
 
 // StartsAnew says the flow begins by starting the app bundle anew, whatever runs of it.
 func (p *Plan) StartsAnew(bundle string) bool {
 	first := p.Steps[0]
 	return first.Cmd == "launchApp" && !first.keeps && (first.app == "" || first.app == bundle)
-}
-
-// plainLaunch says the first step is a launchApp with nothing of its own (no clearState, arguments or other app).
-func (p *Plan) plainLaunch() bool {
-	first := p.Steps[0]
-	if first.Cmd != "launchApp" {
-		return false
-	}
-	end := len(p.lines)
-	if len(p.Steps) > 1 {
-		end = p.Steps[1].line
-	}
-	item := strings.TrimSpace(strings.TrimLeft(p.lines[first.line], " ")[1:])
-	if item != "launchApp" && item != "launchApp:" {
-		return false
-	}
-	for _, line := range p.lines[first.line+1 : end] {
-		if bare := strings.TrimSpace(line); bare != "" && !strings.HasPrefix(bare, "#") {
-			return false
-		}
-	}
-	return true
 }

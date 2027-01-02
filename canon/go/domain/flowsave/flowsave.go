@@ -43,9 +43,16 @@ type writer struct {
 	steps   []string
 	notes   []string
 	needs   []string
-	screen  []seen // the last look
-	earlier []seen // and the one before it
+	screen  []seen   // the last look
+	earlier []seen   // and the one before it
+	answers []string // the buttons of the system's questions: those that every one has, and those that a look showed
 	checks  int
+	asked   bool // one of them was tapped
+}
+
+// questionWords are the buttons of iOS's own questions for a permission, for a tap with no look before it.
+func questionWords() []string {
+	return []string{"Allow", "Don’t Allow", "Don't Allow", "Allow Once", "Allow While Using App", "Allow Full Access", "Ask App Not to Track"}
 }
 
 // masked is a label of a field that holds a secret, as the observer gives it.
@@ -65,7 +72,7 @@ func Write(app string, record []byte, whole bool) *Flow {
 	if !whole {
 		calls = calls[sinceStart(calls):]
 	}
-	w := &writer{steps: []string{"- launchApp"}}
+	w := &writer{steps: []string{"- launchApp"}, answers: questionWords()}
 	for i := range calls {
 		if len(w.steps) >= stepsMost {
 			w.note("only the first %d steps are in it", stepsMost)
@@ -76,6 +83,7 @@ func Write(app string, record []byte, whole bool) *Flow {
 	if unread > 0 {
 		w.note("%d lines of the record could not be read", unread)
 	}
+	w.keepQuestions()
 	out := &Flow{Checks: w.checks, Needs: w.needs}
 	var b bytes.Buffer
 	b.WriteString("# Saved by `frostline test save`: what was done on the device, step by step.\n")
@@ -266,7 +274,9 @@ func (w *writer) tap(plain []string, options map[string][]string, result json.Ra
 	if named == "" && len(plain) == 1 && !strings.HasPrefix(plain[0], "@") {
 		named = plain[0]
 	}
-	if target := w.find(plain, named, x, y, placed); target != nil {
+	target := w.find(plain, named, x, y, placed)
+	w.asked = w.asked || slices.Contains(w.answers, named) || target != nil && slices.Contains(w.answers, target.label)
+	if target != nil {
 		w.step("- %s:%s", command, w.selector(target))
 		return
 	}
@@ -280,6 +290,22 @@ func (w *writer) tap(plain []string, options map[string][]string, result json.Ra
 		w.step("- %s:\n    point: \"%s,%s\"", command, number(x), number(y))
 		w.note("a tap at %s,%s met nothing that the look before it names: it holds on a screen of this size only", number(x), number(y))
 	}
+}
+
+// keepQuestions has the flow's starts ask for permissions when a question was answered by hand: a launchApp without `permissions` allows
+// everything, as in Maestro, and the question would not come.
+func (w *writer) keepQuestions() {
+	if !w.asked {
+		return
+	}
+	for i, s := range w.steps {
+		if start, cleared := strings.CutPrefix(s, "- launchApp:"); cleared {
+			w.steps[i] = "- launchApp:" + start + "\n    permissions: {all: unset}"
+		} else if s == "- launchApp" {
+			w.steps[i] = "- launchApp:\n    permissions: {all: unset}"
+		}
+	}
+	w.note("a question for a permission was answered here: each start in the flow forgets the answer, so that it is asked again")
 }
 
 // find is what the last look showed of the thing that was tapped: by its ref, by its place, or by its words.
@@ -554,11 +580,15 @@ func (w *writer) looked(result json.RawMessage) {
 	var shown struct {
 		Labels []row `json:"labels"`
 		Rows   []row `json:"rows"`
+		Alert  struct {
+			Buttons []string `json:"buttons"`
+		} `json:"system_alert"`
 	}
 	if json.Unmarshal(result, &shown) != nil || len(shown.Labels)+len(shown.Rows) == 0 {
 		return
 	}
 	w.earlier, w.screen = w.screen, []seen{}
+	w.answers = append(w.answers, shown.Alert.Buttons...)
 	for _, r := range append(shown.Labels, shown.Rows...) { //nolint:gocritic // one list of both
 		if len(w.screen) >= rowsMost {
 			break
