@@ -97,6 +97,17 @@ class WhileTheThreadsStand(unittest.TestCase):
         for name in ('readWeak', 'follow', 'from', 'openOwners', 'goOwners', 'packed', 'look'):
             self.assertRegex(body(MEMORY, name), r'\bover(?:At|Now)\(', name)
 
+    def test_the_table_of_attached_objects_is_read_as_our_own_pair_shows_it(self):
+        """iOS 27.2 has longer entries. Every second start met our owner in them by chance, and then every attached object was called lost."""
+        find, table = body(MEMORY, 'findOwners'), body(MEMORY, 'openOwners')
+        self.assertIn('if (planted(t, at + o))', find)
+        self.assertIn('== plantedValue) return YES;', body(MEMORY, 'planted'))
+        for name in ('openOwners', 'goOwners', 'look'):
+            self.assertRegex(body(MEMORY, name), r'\+ i \* words;', name)
+        self.assertIn('found = attachedAt(o - 1, k) == plantedValue', table)
+        self.assertLess(table.index('if (found) return;'), table.index('ownersTable = 0;'))
+        self.assertLess(table.index('ownersTable = 0;'), table.index('flag[i] &= ~(OWNED | PACKED | REACHED)'))
+
     def test_a_stop_without_rounds_does_not_stop_the_app(self):
         command = body(MEMORY, 'fl_memory_command')
         self.assertLess(command.index('if (o[@"rounds"] && !rounds)'), command.index('answer('))
