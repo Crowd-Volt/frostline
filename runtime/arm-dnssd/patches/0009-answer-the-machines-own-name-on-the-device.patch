@@ -1,0 +1,75 @@
+--- a/mDNSPosix/mDNSPosix.c
++++ b/mDNSPosix/mDNSPosix.c
+@@ -1492,6 +1492,53 @@
+     return mDNSfalse;
+ }
+ 
++// The addresses of this machine under its own name, for the programs on the device alone. A service that one of them offers is at that name
++// (Target_AutoHost), and the daemon advertises no address of the machine, so a program that found the service had no way to it. Nothing here
++// is sent: a LocalOnly record answers in this process, before a question would go out.
++typedef struct OwnAddress { AuthRecord record; struct OwnAddress *next; } OwnAddress;
++mDNSlocal OwnAddress *gOwnAddresses;
++
++mDNSlocal void OwnAddressCallback(mDNS *const m, AuthRecord *const rr, mStatus result)
++{
++    OwnAddress *own = (OwnAddress *)rr->RecordContext;
++    (void) m;
++    if (result == mStatus_MemFree) mdns_free(own);      // a macro that clears what it is given, so not the record's own field
++}
++
++mDNSlocal void AddOwnAddress(mDNS *const m, mDNSInterfaceID where, mDNSv4Addr ip)
++{
++    OwnAddress *own = (OwnAddress *)mdns_calloc(1, sizeof(*own));
++    if (own == NULL) return;
++    mDNS_SetupResourceRecord(&own->record, mDNSNULL, where, kDNSType_A, 120, kDNSRecordTypeKnownUnique, AuthRecordLocalOnly, OwnAddressCallback, own);
++    AssignDomainName(&own->record.namestorage, &m->MulticastHostname);
++    own->record.resrec.rdata->u.ipv4 = ip;
++    own->record.RRSet = (uintptr_t)&gOwnAddresses;     // one name with several addresses is no conflict
++    if (mDNS_Register(m, &own->record) != mStatus_NoError) { mdns_free(own); return; }
++    own->next = gOwnAddresses;
++    gOwnAddresses = own;
++}
++
++// A question on one interface gets that interface's address, and one on any interface gets them all.
++mDNSlocal void SetupOwnAddresses(mDNS *const m)
++{
++    for (NetworkInterfaceInfo *i = m->HostInterfaces; i; i = i->next)
++        if (i->ip.type == mDNSAddrType_IPv4)
++        {
++            AddOwnAddress(m, i->InterfaceID, i->ip.ip.v4);
++            AddOwnAddress(m, mDNSInterface_LocalOnly, i->ip.ip.v4);
++        }
++}
++
++mDNSlocal void ClearOwnAddresses(mDNS *const m)
++{
++    while (gOwnAddresses)
++    {
++        OwnAddress *own = gOwnAddresses;
++        gOwnAddresses = own->next;
++        mDNS_Deregister(m, &own->record);       // its callback frees it
++    }
++}
++
+ // Call get_ifi_info() to obtain a list of active interfaces and call SetupOneInterface() on each one.
+ mDNSlocal int SetupInterfaceList(mDNS *const m)
+ {
+@@ -1972,6 +2019,7 @@
+ 
+     // Tell mDNS core about the network interfaces on this machine.
+     if (err == mStatus_NoError) err = SetupInterfaceList(m);
++    SetupOwnAddresses(m);
+ 
+ #ifndef UNICAST_DISABLED
+     // Tell mDNS core about DNS Servers
+@@ -2035,8 +2083,10 @@
+     // This is a pretty heavyweight way to process interface changes --
+     // destroying the entire interface list and then making fresh one from scratch.
+     // We should make it like the OS X version, which leaves unchanged interfaces alone.
++    ClearOwnAddresses(m);
+     ClearInterfaceList(m);
+     err = SetupInterfaceList(m);
++    SetupOwnAddresses(m);
+     return PosixErrorToStatus(err);
+ }
+ 
