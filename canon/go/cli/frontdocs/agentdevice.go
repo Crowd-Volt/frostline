@@ -32,6 +32,9 @@ var AgentDevicePage = argparse.Page{
 			{Label: "is CHECK SELECTOR", Text: "visible, hidden, exists, absent, editable, selected, checked, focused, text VALUE; a no fails the command"},
 			{Label: "wait FORM [MS]", Text: "a time, text TEXT, a ref, a selector, absent SELECTOR, or stable; 10 s unless MS says so, at most 5 minutes"},
 			{Label: "alert [get|wait|accept|dismiss]", Text: "an alert of the app or of iOS (a permission prompt); --label names the button when the labels do not say"},
+			{Label: "logs read [LINES] [CURSOR]", Text: "the app's log from its start, 100 lines unless LINES says so, at most 500; the cursor of an answer goes on from there"},
+			{Label: "logs path | mark | clear | start | stop | doctor", Text: "path hands over a copy as a file, app-NAME.log; mark tells the cursor of now; clear makes read and path begin now. The log is always kept: start and stop change nothing"},
+			{Label: "network dump [CALLS] [WHAT]", Text: "the app's newest HTTP calls, 25 unless CALLS says so, at most 200; WHAT: summary (default), headers, body, all. Passwords, tokens and cookies are hidden. The record begins with the first dump: open APP --relaunch then records from the app's first call"},
 		}},
 		{Title: "Gestures and the device", Rows: []argparse.Row{
 			{Label: "longpress TARGET [MS]", Text: "hold a target; 800 ms unless MS says so"},
@@ -51,7 +54,7 @@ var AgentDevicePage = argparse.Page{
 			"secret when any password field is on it. An app that moves focus by itself after a tap on a plain field is not " +
 			"seen."},
 		{Title: "Limits", Text: "open takes an app installed on the box (frostline app list), a link (myapp://cart, https://…) for the app that " +
-			"runs, or both; never a path or a file: link. Screenshots " +
+			"runs, or both; never a path or a file: link. Screenshots and copies of the log " +
 			"stay in memory for one download. Only your own processes outside every device may connect; a client that puts " +
 			"the secret on its command line ends the adapter. In the standalone form another process can take the port once the " +
 			"adapter has stopped, and a SIGKILL leaves the file behind: prefer -- CMD."},

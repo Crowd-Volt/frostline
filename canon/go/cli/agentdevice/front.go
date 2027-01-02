@@ -32,7 +32,11 @@ func (c *FrontCore) Call(ctx context.Context, verb string, args json.RawMessage,
 	if _, err := schema.DecodeArgs(verb, args); err != nil {
 		return Reply{}, err
 	}
-	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args, Device: c.Device,
+	name, args, err := onWire(verb, args)
+	if err != nil {
+		return Reply{}, err
+	}
+	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: name, Args: args, Device: c.Device,
 		Reply: wire.ReplyText, Output: wire.OutputJSON, Cwd: "/", Origin: c.Origin}
 	var stdout, stderr bytes.Buffer
 	noFiles := func(context.Context, wire.Artifact, *os.File) error {
@@ -47,6 +51,21 @@ func (c *FrontCore) Call(ctx context.Context, verb string, args json.RawMessage,
 		return Reply{}, Classify(err)
 	}
 	return Reply{Code: exit.Code, JSON: lastJSON(stdout.Bytes())}, nil
+}
+
+// onWire is the verb as the core serves it: the commands of `net` are one verb there, told apart by its action.
+func onWire(verb string, args json.RawMessage) (wire.VerbName, json.RawMessage, error) {
+	action, ok := strings.CutPrefix(verb, "net ")
+	if !ok {
+		return wire.VerbName(verb), args, nil
+	}
+	fields := map[string]any{}
+	if err := json.Unmarshal(args, &fields); err != nil {
+		return "", nil, err
+	}
+	fields["action"] = action
+	args, err := json.Marshal(fields)
+	return "net", args, err
 }
 
 // Classify marks a call error after which the box no longer accepts this caller with ErrFatal: the token refused, out
