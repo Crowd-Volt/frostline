@@ -1,0 +1,17 @@
+--- a/mDNSCore/mDNS.c
++++ b/mDNSCore/mDNS.c
+@@ -5555,6 +5555,14 @@
+         goto exit;
+     }
+ 
++    // The same for an IPv6 address of this machine's own name. Its IPv4 addresses are LocalOnly records (the platform layer keeps them) and it
++    // has no others here, so nobody on the network can answer. getaddrinfo() asks for both kinds and waited five seconds for this one.
++    if (q->qtype == kDNSType_AAAA && SameDomainName(&q->qname, &m->MulticastHostname))
++    {
++        GenerateNegativeResponse(m, q->InterfaceID, QC_suppressed);
++        goto exit;
++    }
++
+     // Use expired records for non-mDNS DNSQuestions with the mDNSExpiredRecordPolicy_UseCached policy.
+     const mDNSExpiredRecordPolicy policy = q->ExpRecordPolicy;
+     const mDNSBool useExpiredRecords = !mDNSOpaque16IsZero(q->TargetQID) && (policy == mDNSExpiredRecordPolicy_UseCached);

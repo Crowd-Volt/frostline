@@ -13,9 +13,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-PATCH = (
-    Path(__file__).resolve().parents[4]
-    / "runtime/arm-dnssd/patches/0009-answer-the-machines-own-name-on-the-device.patch"
+PATCHES = Path(__file__).resolve().parents[4] / "runtime/arm-dnssd/patches"
+PATCH = PATCHES / "0009-answer-the-machines-own-name-on-the-device.patch"
+NO_SIX = (
+    PATCHES / "0010-say-at-once-that-the-machines-own-name-has-no-IPv6-address.patch"
 )
 
 CORE_C = r"""
@@ -67,6 +68,30 @@ int main(void)
 }
 """
 
+ASK_C = r"""
+#include <stdio.h>
+#include <string.h>
+enum { kDNSType_A = 1, kDNSType_AAAA = 28, QC_suppressed };
+typedef struct { const char *MulticastHostname; } mDNS;
+typedef struct { int qtype, InterfaceID; const char *qname; } DNSQuestion;
+#define SameDomainName(a, b) (!strcmp(*(a), *(b)))
+#define GenerateNegativeResponse(m, where, how) (word = "none")
+static const char *ask(mDNS *m, DNSQuestion *q)
+{
+    const char *word = "asks on";
+@CONDITION@
+exit:
+    return word;
+}
+int main(void)
+{
+    mDNS m = {"box.local."};
+    DNSQuestion all[] = {{kDNSType_AAAA, 0, "box.local."}, {kDNSType_AAAA, 3, "box.local."}, {kDNSType_A, 0, "box.local."}, {kDNSType_AAAA, 0, "other.local."}};
+    for (int k = 0; k < 4; k++) puts(ask(&m, &all[k]));
+    return 0;
+}
+"""
+
 
 class OwnName(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
@@ -101,6 +126,24 @@ class OwnName(unittest.TestCase):
         self.assertLess(
             change.index("     err = SetupInterfaceList(m);"),
             change.index("+    SetupOwnAddresses(m);"),
+        )
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_a_question_for_its_ipv6_address_is_answered_at_once(self) -> None:
+        added = "\n".join(
+            line[1:]
+            for line in NO_SIX.read_text().split("\n@@ ")[1].splitlines()
+            if line.startswith("+")
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            source, program = Path(folder) / "ask.c", Path(folder) / "ask"
+            source.write_text(ASK_C.replace("@CONDITION@", added))
+            subprocess.run(["cc", "-o", program, source], check=True)
+            done = subprocess.run(
+                [program], capture_output=True, text=True, timeout=30, check=True
+            )
+        self.assertEqual(
+            done.stdout.splitlines(), ["none", "none", "asks on", "asks on"]
         )
 
 
