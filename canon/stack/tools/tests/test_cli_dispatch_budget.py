@@ -34,7 +34,7 @@ COMMON = frozenset(
     encodings.aliases encodings.utf_8 enum errno fcntl fnmatch frostline frostline_cliux
     frostline_commands frostline_commands.defaults frostline_commands.host
     frostline_config frostline_core frostline_demand frostline_devices frostline_errors
-    frostline_frame frostline_guard frostline_human frostline_maestro frostline_markers
+    frostline_frame frostline_guard frostline_flow_device frostline_human frostline_maestro frostline_markers
     frostline_open_url frostline_openat frostline_posture frostline_project frostline_type_secret
     frostline_sessions frostline_ui frostline_names frostline_corecall functools genericpath gettext grp hashlib heapq io
     ipaddress itertools json json.decoder json.encoder json.scanner keyword locale lzma

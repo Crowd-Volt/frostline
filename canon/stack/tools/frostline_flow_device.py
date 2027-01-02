@@ -1,10 +1,12 @@
 """Maestro's steps that change the phone around the app: where it is, how it is held, light or dark, the keyboard, the clipboard, permissions,
 and the steps that type something made up. Each is a `frostline device` verb or a typed text; frostline_core runs them."""
 
-import random
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import random
 
 WORDS = {"label", "optional"}
 MADE_UP = (
@@ -169,8 +171,10 @@ def check(
         length(a)
 
 
-def made_up(cmd: str, a: dict[str, Any], pick: random.Random | None = None) -> str:
+def made_up(cmd: str, a: dict[str, Any], pick: "random.Random | None" = None) -> str:
     """the text that inputRandom... types. An address ends on example.com, which belongs to nobody"""
+    import random  # every command reads this file, few make up a text
+
     r, kind = pick or random.SystemRandom(), cmd.removeprefix("inputRandom")
     if kind == "Number":  # no 0 at the front: a number field would drop it
         return r.choice("123456789") + "".join(
