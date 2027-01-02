@@ -2,7 +2,6 @@ package rn
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -52,10 +51,11 @@ func TestTheClockIsNoMovement(t *testing.T) {
 		for i := range 40 { // the minute ends between every two looks
 			looks = append(looks, fmt.Sprintf(`{"ok":true,"labels":[{"label":%q},{"label":"Fern"}]}`, []string{c.now, c.later}[i%2]))
 		}
-		box.put(t, "looks", strings.Join(looks, "\n"))
-		seen := box.env.awaitLabel(t.Context(), &labelAsk{label: "Sign in", given: 0})
-		if rounds := strings.Count(readAll(filepath.Join(box.dir, "still.log")), "\n"); rounds < 5 || rounds > 12 || !seen.early { // 5, on a busy machine 7; 20 and more where the clock is a movement
-			t.Errorf("%q: %d looks at a screen that stands still, want 5 to 12: %+v", c.now, rounds, seen)
+		// Five looks are enough for a screen that stands still. Where the clock is a movement none ever is, and the looks go on to this last one,
+		// which says that more is to come. How long a look takes plays no part, so a busy machine changes nothing.
+		box.put(t, "looks", strings.Join(append(looks, `{"ok":true,"labels":[{"label":"Loading"}]}`), "\n"))
+		if !box.env.stoodStill(t.Context(), &labelAsk{label: "Sign in"}) {
+			t.Errorf("%q and %q: only the clock went on, and the screen did not stand still", c.now, c.later)
 		}
 	}
 }

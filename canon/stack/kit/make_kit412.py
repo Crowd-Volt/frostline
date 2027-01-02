@@ -490,6 +490,7 @@ COMMAND_TOOLS = [
     'frostline_commands/host.py',
     'frostline_commands/input.py',
     'frostline_commands/interactive_specs.py',
+    'frostline_commands/launch_date.py',
     'frostline_commands/launch_specs.py',
     'frostline_commands/lifecycle.py',
     'frostline_commands/observation.py',

@@ -68,6 +68,15 @@ frostline up MyApp --device-type ipad-a16
 frostline up MyApp --appearance dark --language ja --locale ja_JP --timezone Asia/Tokyo --status-bar-941
 ```
 
+**Start on another date.** A trial that ends, the last evening of the year, a card that has expired. The clock runs on from
+there, and animations keep their speed. Files keep the real time, and an https call fails on a date when the server's certificate
+is not valid.
+
+```sh
+frostline up MyApp --date "2027-12-31 23:58"
+frostline up MyApp --date +30d
+```
+
 **Pass launch arguments and secrets to the app.** Secrets come from a file that only you can read (mode 600). The app gets
 them in its environment. They are not on any command line, and not in the logs, the run record or a `report` bundle.
 

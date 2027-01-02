@@ -225,6 +225,11 @@ Flags
   --language LANGUAGE           device language, e.g. fr-FR (kept for later launches)
   --locale LOCALE               region format, e.g. fr_FR (default: from --language)
   --timezone ZONE               time zone, e.g. America/New_York (default: yours)
+  --date DATE                   start the phone on another date: 2027-12-31, "2027-12-31 23:58" in
+                                the phone's time zone, or +3d (m, h, d, w; earlier is --date=-3d).
+                                Its clock runs on from there, for the app, iOS and the status bar.
+                                This launch only; servers and their certificates keep the real
+                                date, so an https call can fail on a date far away
   --status-bar-941              a tidy status bar: 9:41, full bars and battery
   --status-bar-time H:MM        show this time in the status bar, e.g. 9:41
   --auto-allow-alerts           answer permission alerts with Allow (CI)
