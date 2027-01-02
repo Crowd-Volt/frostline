@@ -21,6 +21,14 @@ python3 tapguard.py speed TapGuard.app                               # ms a tap
 python3 tapguard.py safety TapGuard.app out --devices 4 --tries 50   # wrong taps, row by row
 ```
 
+Two more pages ask what the ledger behind this (`runtime/app-runner/press_ledger.h`) costs the app. Each writes one line to the device's log
+(`frostline logs --native --grep tapguard`); compare a device with `FROSTLINE_PRESS_LEDGER=0` in the app's environment:
+
+```sh
+frostline device open-url tapguard://uikit/cost/1   # nanoseconds a call, for the kinds of call it watches
+frostline device open-url tapguard://uikit/leak/1   # are the app's own timers let go when the app lets go of them?
+```
+
 To compare two builds, run both with the same app, rows, tries and devices, in turns, and once more with every CPU busy. A tap that goes wrong only once
 in a hundred is missed by 200 tries in 13 of 100 runs.
 
