@@ -42,6 +42,7 @@ func TestFlowFileReferenceIsRefusedWhereverItHides(t *testing.T) {
 		head + "- addMedia: [/home/alice/x.png]\n",
 		head + "- runFlow: {commands: [{addMedia: {files: [x.png]}}]}\n",
 		head + "- runScript: /home/alice/x.js\n",
+		head + "- assertScreenshot: /home/alice/x.png\n",
 		head + "- runFlow: {commands: [{runFlow: x.yaml}]}\n",
 		"appId: a.b\nonFlowStart:\n  - runFlow: x.yaml\n---\n- back\n",
 		head + "- \"run\\u0046low\": x.yaml\n",

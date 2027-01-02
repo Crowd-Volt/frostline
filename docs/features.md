@@ -485,7 +485,7 @@ Frostline runs a subset of Maestro:
 |---|---|
 | **App** | `launchApp`, `stopApp`, `killApp`, `clearState`, `clearKeychain`, `openLink` |
 | **Touch and type** | `tapOn`, `doubleTapOn`, `longPressOn`, `swipe`, `scroll`, `scrollUntilVisible`, `inputText`, `eraseText`, `pasteText`, `inputRandomText` and the like, `copyTextFrom`, `pressKey`, `back` |
-| **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd` |
+| **Check** | `assertVisible`, `assertNotVisible`, `assertTrue`, `extendedWaitUntil`, `waitForAnimationToEnd`, `assertScreenshot` |
 | **Fold an iPhone Duo** | `devicePosture`, a step of Frostline's own |
 | **Flow control** | `runFlow`, `repeat`, `retry`, `env`, `${...}` values, `runScript`, `evalScript` (JavaScript with `output` and `json()`, in a closed worker: no network, no files) |
 | **Evidence** | `takeScreenshot`, `startRecording`, `stopRecording` |
@@ -494,6 +494,12 @@ Frostline runs a subset of Maestro:
 
 A step finds an element by `text`, `id`, `index`, `point`, its state (`enabled`, `selected`, `checked`, `focused`), its size (`width`, `height`, `tolerance`), or by
 what is near it (`below`, `above`, `leftOf`, `rightOf`, `childOf`, `containsChild`, `containsDescendants`). `css` and `traits` are not supported.
+
+`assertScreenshot` compares the screen with a picture you saved, by Maestro's rule: at least `thresholdPercentage` percent of the pixels
+(95 when you name none) have to be the same. `cropOn` compares one element instead of the whole screen, and `takeScreenshot` takes it too.
+The picture stands beside the flow, as a PNG, JPEG, GIF or BMP file. It has to have the size of the screen or of the element in pixels:
+one from a phone of another size fails the step and is not scaled. One you saved on a Mac can differ in small things like the edges of
+letters, so look at a step that fails before you trust it: the flow's output folder holds the screen, and a picture with what differs in red.
 
 `--dry-run` checks a file without running it, and names anything that is not supported.
 

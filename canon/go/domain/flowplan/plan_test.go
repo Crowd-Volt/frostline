@@ -209,12 +209,13 @@ func FuzzRead(f *testing.F) {
 }
 
 // A double-quoted text reads its YAML escapes, a single-quoted one its doubled quotes: the labels are the texts Maestro matches.
+// An assertScreenshot only looks, so the texts before it still name the state after it.
 func TestQuotedTextsReadTheirEscapes(t *testing.T) {
 	p, err := Read("appId: x\n---\n- launchApp\n" +
 		`- assertVisible: "say \"hi\"\\ there # not a comment"` + "\n" +
 		`- assertVisible: "café\/menu"` + "\n" +
 		`- assertVisible: 'it''s \d+'` + "\n" +
-		"- takeScreenshot: end\n")
+		"- assertScreenshot: saved/end.png\n- takeScreenshot: end\n")
 	if err != nil {
 		t.Fatal(err)
 	}

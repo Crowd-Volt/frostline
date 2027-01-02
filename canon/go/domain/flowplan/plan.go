@@ -239,7 +239,7 @@ func (p *Plan) States() []State {
 }
 
 // quiet are the commands that look and wait without acting: the screen before them is the screen after them.
-var quiet = map[string]bool{"assertVisible": true, "takeScreenshot": true, "waitForAnimationToEnd": true, "assertNotVisible": true,
+var quiet = map[string]bool{"assertVisible": true, "takeScreenshot": true, "assertScreenshot": true, "waitForAnimationToEnd": true, "assertNotVisible": true,
 	"extendedWaitUntil": true}
 
 // asserted are the texts the assertVisible and extendedWaitUntil steps up to step index i-1 assert, back to the last step that
