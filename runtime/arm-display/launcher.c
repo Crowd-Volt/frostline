@@ -798,12 +798,16 @@ static int tcc_job_of(long pid) {
  for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE))return i;
  return -1;
 }
+/* 1 when job slot i runs a program of the sealed runtime's folder (never one from an app's folder) and is neither an app nor an app's extension */
+static int tcc_sealed_job(int i, const char *folder) {
+ if(i<0||daemon_specs[i].ext||daemon_specs[i].top_app)return 0;
+ const char *prog=daemon_specs[i].prog;
+ return strstr(prog,"/cache/runtimes/")&&strstr(prog,folder)&&!strstr(prog,"..");
+}
 /* 1 when job slot i is a runtime checker of service: a tcc_checkers job run from the sealed runtime (never a program from an
  * app's folder), neither an app nor an app's extension */
 static int tcc_checker_of(int i, const char *service) {
- if(i<0||daemon_specs[i].ext||daemon_specs[i].top_app)return 0;
- const char *prog=daemon_specs[i].prog;
- if(!strstr(prog,"/cache/runtimes/")||!strstr(prog,"/RuntimeRoot/System/")||strstr(prog,".."))return 0;
+ if(!tcc_sealed_job(i,"/RuntimeRoot/System/"))return 0;
  for(size_t k=0;k<sizeof(tcc_checkers)/sizeof(tcc_checkers[0]);k++)
   if(!strcmp(tcc_checkers[k].tag,daemon_specs[i].tag)&&tcc_listed(tcc_checkers[k].services,service))return 1;
  return 0;
@@ -832,6 +836,12 @@ __attribute__((visibility("default"))) int cv_job_tcc_allows(long asker, long su
      (tcc_listed(tcc_runtime_ext[k].services,service)||tcc_listed(tcc_runtime_ext[k].services,want)))allowed=1;
  if(!allowed)return 0;
  return asker==subject||tcc_checker_of(tcc_job_of(asker),service);
+}
+/* 1 when pid is XCTest's daemon: a UI test's XCUIApplication.resetAuthorizationStatus(for:) has it ask TCC to forget an answer. The genuine
+ * tccd lets it by its entitlement (com.apple.private.tcc.manager). */
+__attribute__((visibility("default"))) int cv_job_tcc_resets(long pid) {
+ int job=tcc_job_of(pid);
+ return job>=0&&!strcmp(daemon_specs[job].tag,"testmanagerd")&&tcc_sealed_job(job,"/RuntimeRoot/usr/libexec/testmanagerd");
 }
 /* 1 when this launch hosts the genuine tccd (run.py's launchd job com.apple.tccd: its tag is its program's name) */
 __attribute__((visibility("default"))) int cv_tccd_job_hosted(void) {
