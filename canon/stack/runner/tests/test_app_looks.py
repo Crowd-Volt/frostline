@@ -153,6 +153,12 @@ class ALineOfTheSource(unittest.TestCase):
         self.assertIn('vm_read_overwrite(', body(LINE, 'get'))
         self.assertIn('vm_read_overwrite(', body(VALUE, 'get'))
 
+    def test_an_object_is_known_before_it_is_asked(self):
+        """Foundation reads plainly. An object that was given back, or a number that only looks like one, ended the app"""
+        asked = body(VALUE, 'foundations')
+        for check in ('isClassHere(class)', 'malloc_size(', '__NSUnrecognizedTaggedPointer'):
+            self.assertLess(asked.index(check), asked.index('CFGetTypeID('), check)
+
     def test_another_build_is_refused_before_anything_is_changed(self):
         arm = body(LINE, 'arm')
         self.assertLess(arm.index('return named ? @"other-build" : @"no-function"'), arm.index('stubAt('))

@@ -119,12 +119,13 @@ static void quoted(Out *o, NSString *s, BOOL cut) {
     [o->to appendFormat:@"\"%@%@\"", m, cut ? @"..." : @""];
 }
 static BOOL foundations(Out *o, uint64_t object) {      // text, a URL or a number, and only of a class of the system: a subclass in the app would run the app's code
-    uint64_t class = object >> 63 ? 0 : word(object) & 0x0000000ffffffff8ull;
-    if (class) class = (uint64_t)(__bridge void *)object_getClass((__bridge id)(void *)object);
+    BOOL inPointer = object >> 63;      // the value is in the pointer itself, and every other number looks like one
+    uint64_t class = inPointer || word(object) & 0x0000000ffffffff8ull ? (uint64_t)(__bridge void *)object_getClass((__bridge id)(void *)object) : 0;
+    if (inPointer && (!isClassHere(class) || !strcmp(class_getName((__bridge Class)(void *)class), "__NSUnrecognizedTaggedPointer"))) return NO;
     Dl_info d;
     const char *home = NSBundle.mainBundle.bundlePath.UTF8String;
-    if (class && (!isClassHere(class) || (!malloc_size((const void *)object) && !inImage(object)))) return NO;      // it was given back
-    if (class && (!dladdr((void *)class, &d) || (home && !strncmp(d.dli_fname, home, strlen(home))))) return NO;
+    if (!inPointer && (!isClassHere(class) || (!malloc_size((const void *)object) && !inImage(object)))) return NO;      // it was given back
+    if (!inPointer && (!dladdr((void *)class, &d) || (home && !strncmp(d.dli_fname, home, strlen(home))))) return NO;
     CFTypeID is = CFGetTypeID((CFTypeRef)object);
     if (is == CFNumberGetTypeID() || is == CFBooleanGetTypeID()) {
         NSNumber *n = (__bridge NSNumber *)(void *)object;
@@ -291,7 +292,8 @@ static void object(Out *o, uint64_t at, int deep) {
     if (!at) { put(o, @"nil"); return; }
     if (at >> 63) {      // one in the pointer itself: a short text, a number, a date of Foundation's
         if (foundations(o, at)) return;
-        put(o, @(object_getClassName((__bridge id)(void *)at)));
+        Class is = object_getClass((__bridge id)(void *)at);
+        put(o, isClassHere((uint64_t)(__bridge void *)is) ? @(class_getName(is)) : @"(cannot be read)");
         return;
     }
     uint64_t is = word(at) ? (uint64_t)(__bridge void *)object_getClass((__bridge id)(void *)at) : 0;
@@ -399,7 +401,8 @@ static void anything(Out *o, Bytes b, uint64_t type, int deep) {      // `any P`
         SWIFT void (*inError)(const void *, void **, uint64_t *) = dlsym(RTLD_DEFAULT, "swift_getErrorValue");
         uint64_t got[3] = {0};
         void *room = NULL;
-        if (!w[0] || !word(w[0]) || !inError) { put(o, @"(cannot be read)"); return; }
+        uint64_t is = w[0] >> 63 || !word(w[0]) ? 0 : (uint64_t)(__bridge void *)object_getClass((__bridge id)(void *)w[0]);
+        if (!isClassHere(is) || (!malloc_size((const void *)w[0]) && !inImage(w[0])) || !inError) { put(o, @"(cannot be read)"); return; }      // Swift reads it plainly
         ((void (*)(const void *, void **, uint64_t *))inError)((const void *)w[0], &room, got);
         if (known(got[1]) && (isClass(got[1]) || word(got[1]) == WRAPPED)) object(o, word(got[0]), deep);
         else if (known(got[1])) { putName(o, got[1]); put(o, @" "); valueAt(o, got[0], got[1], deep); }
