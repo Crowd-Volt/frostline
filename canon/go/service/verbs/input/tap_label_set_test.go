@@ -1,6 +1,9 @@
 package inputverbs_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -79,5 +82,25 @@ func TestTapSetSaysWhyAControlDidNotGetThere(t *testing.T) {
 		if got.outcome.Code == 0 || len(b.sent) != c.sent {
 			t.Errorf("%v: code %d after %d touches", c.argv, got.outcome.Code, len(b.sent))
 		}
+	}
+}
+
+// Between two touches the control is read again: when that fails, the answer says with what, and not that the control is gone.
+func TestTapSetSaysWhatStoppedItBetweenTwoTouches(t *testing.T) {
+	first := form("30%", 134.5, "0", "8 o’clock", "AM")
+	for says, err := range map[string]error{
+		"the call's time was up":                  fmt.Errorf("observer: %w", context.DeadlineExceeded),
+		"the screen could not be read: no answer": errors.New("no answer"),
+		"it was gone from the screen":             nil,
+	} {
+		b, screens := labelBox(t, first, first[:1])
+		screens.readErr = func(sent int) error {
+			if sent == 0 {
+				return nil
+			}
+			return err
+		}
+		got := b.run("a", "tap", "Volume", "--set", "80%")
+		has(t, got, "'Volume' is 30% after 1 touches, not 80%: "+says)
 	}
 }

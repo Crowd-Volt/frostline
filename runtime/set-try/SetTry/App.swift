@@ -9,6 +9,8 @@ final class Model: ObservableObject {
   @Published var size = "M"
   @Published var due = Date(timeIntervalSince1970: 1_800_000_000)
   @Published var edits = 0
+  @Published var tempo = 30.0
+  @Published var distance = 200.0
 }
 let fruits = ["Apple", "Banana", "Cherry", "Date", "Elderberry", "Fig", "Grape", "Pear", "Quince"]
 
@@ -16,6 +18,18 @@ let fruits = ["Apple", "Banana", "Cherry", "Date", "Elderberry", "Fig", "Grape",
   @StateObject private var m = Model()
   var body: some Scene {
     WindowGroup {
+      if CommandLine.arguments.contains("numbers") { numbers } else { all }
+    }
+  }
+  // two sliders that say their value as the device's region writes it: "12,5 %" in Germany, "1,000" in the United States
+  private var numbers: some View {
+    VStack(spacing: 24) {
+      Text(verbatim: String(format: "tempo %.2f distance %.2f", m.tempo, m.distance))
+      Slider(value: $m.tempo, in: 0...100) { Text("Tempo") }.accessibilityValue((m.tempo / 100).formatted(.percent.precision(.fractionLength(1))))
+      Slider(value: $m.distance, in: 0...2000, step: 50) { Text("Distance") }.accessibilityValue(m.distance.formatted(.number.precision(.fractionLength(0))))
+    }.padding()
+  }
+  private var all: some View {
       VStack(spacing: 8) {
         Text("volume \(m.volume, specifier: "%.3f") stars \(m.stars, specifier: "%.0f") edits \(m.edits)").accessibilityIdentifier("said")
         Text("\(m.fruit) \(m.size) \(m.count) \(m.wifi ? "on" : "off")").accessibilityIdentifier("said2")
@@ -29,6 +43,5 @@ let fruits = ["Apple", "Banana", "Cherry", "Date", "Elderberry", "Fig", "Grape",
         DatePicker("Due", selection: $m.due).datePickerStyle(.compact)
         DatePicker("Wheel", selection: $m.due).datePickerStyle(.wheel).frame(height: 150)
       }.padding()
-    }
   }
 }

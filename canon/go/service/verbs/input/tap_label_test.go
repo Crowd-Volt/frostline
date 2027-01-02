@@ -41,6 +41,8 @@ type labelScreens struct { //nolint:govet // read order
 	// byRead, when set, is the screen by how often the app was looked at, not by the inputs sent.
 	byRead [][]observe.Node
 	reads  int
+	// readErr, when set, is what a read fails with by the inputs sent before it.
+	readErr func(sent int) error
 	// still is how long ago the display last changed; negative: it cannot be told, and the wait for the target's tiles runs.
 	still time.Duration
 	// stillBy, when set, is how long ago it last changed, by how often the label was looked for.
@@ -94,6 +96,11 @@ func (l *labelScreens) screen() ports.Screen {
 
 // Read leaves out what the device's observer does: without all, a view that says nothing of itself.
 func (l *labelScreens) Read(_ context.Context, all bool) (ports.Screen, error) {
+	if l.readErr != nil {
+		if err := l.readErr(l.sent()); err != nil {
+			return ports.Screen{}, err
+		}
+	}
 	screen := l.screen()
 	if !all {
 		screen.Nodes = slices.DeleteFunc(slices.Clone(screen.Nodes), func(n observe.Node) bool { return n.Class == "_UILiquidLensView" })

@@ -359,6 +359,44 @@ func TestWordsThatMeanARow(t *testing.T) {
 	}
 }
 
+// An app writes its numbers as its region does.
+func TestANumberIsReadAsTheAppsRegionWritesIt(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{"1,000": "1000", "1,234,567": "1234567", "12,34,567": "1234567", "1.234.567": "1234567", "-1,000": "-1000", "16, Jan": "16", "1,000.0 km": "1000"} {
+		if !control.Means(text, want) {
+			t.Errorf("%q is not %s", text, want)
+		}
+	}
+	for text, want := range map[string]string{"12,5": "12", "1,000": "1", "0,500": "500", "16.01.2027": "16", "1,2,3": "1", "1,0000": "10000"} {
+		if control.Means(text, want) {
+			t.Errorf("%q is %s", text, want)
+		}
+	}
+
+	comma := func(at float64) string { return strings.Replace(fmt.Sprintf("%.1f %%", at*100), ".", ",", 1) }
+	thousands := func(at float64) string { return fmt.Sprintf("1,%03.0f", at*999) }
+	for _, c := range []struct {
+		show       func(float64) string
+		want, ends string
+	}{{comma, "12,5 %", "12,"}, {comma, "62.5", "62,"}, {thousands, "1,000", "1,000"}, {thousands, "1000", "1,000"}} {
+		p := slider(c.show)
+		if n, err := p.set(t, c.want); err != nil || !strings.HasPrefix(p.look().Value, c.ends) && math.Abs(p.at*100-62.5) > 0.5 {
+			t.Errorf("%s: %q after %d touches, %v", c.want, p.look().Value, n, err)
+		}
+	}
+
+	size := [4]float64{16, 231, 370, 31}
+	still := &phone{c: control.Control{Kind: control.Stepper, Value: "1,000", Frame: size}}
+	if n, err := still.set(t, "1000"); n != 0 || err != nil {
+		t.Errorf("a stepper at 1,000 took %d touches to 1000: %v", n, err)
+	}
+	for _, text := range []string{"5-3", "1,2,3", "12,5x", "5%", "1.", "-", ""} {
+		if _, err := still.set(t, text); !errors.Is(err, control.ErrValue) {
+			t.Errorf("a stepper takes %q: %v", text, err)
+		}
+	}
+}
+
 func TestATreeThatTheAppMadeUpIsNoTrouble(t *testing.T) {
 	t.Parallel()
 	nan := math.NaN()
