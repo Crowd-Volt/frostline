@@ -3,7 +3,8 @@
 
 The app (SetTry/, built with `flb build`) has two sliders, a switch, a stepper, a wheel picker and a date picker, and writes at its top what each has
 told it. So every line is checked twice: by the value in Frostline's answer, and by the app's own words, which Frostline does not make. Then the same
-with a switch of Apple's Settings. Exit 0 when all hold. It starts and ends the device NAME (set-try), and touches no other."""
+with a switch of Apple's Settings, and with two sliders that write their numbers as a region does ("12,5 %", "1,000"). When the call's time
+is up between two touches, the answer says that, and not that the control is gone. Exit 0 when all hold. It starts and ends the device NAME (set-try), and touches no other."""
 
 import argparse
 import json
@@ -86,7 +87,21 @@ def main() -> int:
         script.flush()
         done = subprocess.run(["frostline", "--device", args.device, "run", script.name], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=200)
     check("in a script", done.returncode == 0 and "30%" in done.stdout, out=(done.stdout + done.stderr)[-300:])
+    for most in (1.5, 2.5, 3.5):  # twenty taps take longer
+        phone("tap", "Count", "--set", "0")
+        got = phone("tap", "Count", "--set", "20", "--deadline", str(most))
+        check(f"a deadline of {most} s", got.get("ok") is False and "gone" not in str(got.get("message")) and re.search("time was up|deadline passed", str(got.get("message"))),
+              error=got.get("error"), message=got.get("message"))
     phone("down", "--wait")
+
+    # a slider without steps is brought to half a percent of what was asked
+    for region, label, value, shows, words in (("de_DE", "Tempo", "12,5 %", r"1[23],\d\s%", r"tempo 1[23]\.\d"), ("en_US", "Distance", "1000", "1,000", r"distance 1000\.0"), ("en_US", "Distance", "1,500", "1,500", r"distance 1500\.0")):
+        up = phone("up", args.app, "--minutes", "5", "--locale", region, "--app-arg", "numbers")
+        got = phone("tap", label, "--set", value)
+        says = said()
+        check(f"{label} to {value} in {region}", got.get("ok") and re.fullmatch(shows, (got.get("value") or [""])[0]) and re.search(words, says), touches=got.get("touches"), value=got.get("value"),
+              was=got.get("was"), message=got.get("message") or up.get("message"), app=says)
+        phone("down", "--wait")
 
     up = phone("up", "settings", "--minutes", "5")
     steps = [phone("tap", label, "--scroll", "3") for label in ("Accessibility", "Motion")]
