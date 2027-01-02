@@ -61,6 +61,10 @@ func (p *peopleOutput) show(line []byte) error {
 		return (&refusal.Answer{Message: message, Said: said}).Write(p.out, p.notes, false) //nolint:wrapcheck // the front's own printer
 	case said && p.verb == "up":
 		return nil
+	case said && p.verb == "renders":
+		if lines, isCount := renderLines(line); isCount {
+			line = []byte(lines)
+		}
 	case said && p.verb == "tree":
 		if lines, isTree := treeLines(line); isTree {
 			line = []byte(lines)

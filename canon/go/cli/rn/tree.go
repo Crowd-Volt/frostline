@@ -36,6 +36,11 @@ const (
 //go:embed tree.js
 var treeScript string
 
+// wordsScript stands inside tree.js and renders.js where they name it.
+//
+//go:embed words.js
+var wordsScript string
+
 // reactNode is one component as tree.js writes it, [parent, name, rect, text, id, label, owner, frames], and what is known of its lines.
 type reactNode struct {
 	rect        *[4]float64
@@ -129,24 +134,34 @@ func (f *Front) treePages(ctx context.Context) ([]debuggerPage, error) {
 
 // evaluate has one page work out tree.js with what is asked of it.
 func (f *Front) evaluate(ctx context.Context, socket string, asked map[string]any) (*reactTree, error) {
+	tree := &reactTree{}
+	if err := f.work(ctx, socket, treeScript, asked, tree); err != nil {
+		return nil, err
+	}
+	return tree, nil
+}
+
+// work has one page work out a script of ours with what is asked of it, and reads the JSON that it gives.
+func (f *Front) work(ctx context.Context, socket, script string, asked map[string]any, into any) error {
 	named, err := url.Parse(socket)
 	if err != nil {
-		return nil, fmt.Errorf("rn: %w", err)
+		return fmt.Errorf("rn: %w", err)
 	}
 	words, err := json.Marshal(asked)
 	if err != nil {
-		return nil, fmt.Errorf("rn: %w", err)
+		return fmt.Errorf("rn: %w", err)
 	}
+	script = strings.Replace(strings.TrimSpace(script), "  //words.js\n", wordsScript, 1)
 	ctx, cancel := context.WithTimeout(ctx, treeWait)
 	defer cancel()
 	door, err := f.dialDebugger(ctx, named.RequestURI())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = door.conn.Close() }()
-	_, raw, err := door.ask("Runtime.evaluate", map[string]any{"expression": strings.TrimSpace(treeScript) + "(" + string(words) + ")", "returnByValue": true})
+	_, raw, err := door.ask("Runtime.evaluate", map[string]any{"expression": script + "(" + string(words) + ")", "returnByValue": true})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var said struct {
 		Wrong *struct {
@@ -156,17 +171,16 @@ func (f *Front) evaluate(ctx context.Context, socket string, asked map[string]an
 		Result remote `json:"result"`
 	}
 	if err = json.Unmarshal(raw, &said); err != nil {
-		return nil, fmt.Errorf("rn: the app's debugger: %w", err)
+		return fmt.Errorf("rn: the app's debugger: %w", err)
 	}
 	if said.Wrong != nil {
-		return nil, fmt.Errorf("the app could not read its own tree: %s", treeWord(said.Wrong.Text+" "+errorText(said.Wrong.Thing.Description)))
+		return fmt.Errorf("the app could not read its own tree: %s", treeWord(said.Wrong.Text+" "+errorText(said.Wrong.Thing.Description)))
 	}
 	text, _ := said.Result.Value.(string)
-	tree := &reactTree{}
-	if err = json.Unmarshal([]byte(text), tree); err != nil {
-		return nil, fmt.Errorf("%w: %w", errTreeShape, err)
+	if err = json.Unmarshal([]byte(text), into); err != nil {
+		return fmt.Errorf("%w: %w", errTreeShape, err)
 	}
-	return tree, nil
+	return nil
 }
 
 // readTree is the tree of the newest page that has one, with the project's own lines named, and the page it is of.
@@ -197,13 +211,22 @@ type sourceLine struct {
 
 // nameLines tells of each component which line of the project wrote it, and which file makes it.
 func (s *session) nameLines(ctx context.Context, tree *reactTree) error {
+	lines, err := s.sourceLines(ctx, tree.Stacks)
+	if err == nil {
+		tree.name(lines)
+	}
+	return err
+}
+
+// sourceLines has Metro say of each line of a stack where it is written.
+func (s *session) sourceLines(ctx context.Context, stacks []string) ([]sourceLine, error) {
 	root := s.opts.Project
 	if root == "" {
 		root, _ = metroAt(ctx, s.opts.Port)
 	}
-	lines := make([]sourceLine, len(tree.Stacks))
-	asked, which := make([]jsFrame, 0, len(tree.Stacks)), make([]int, 0, len(tree.Stacks))
-	for i, text := range tree.Stacks {
+	lines := make([]sourceLine, len(stacks))
+	asked, which := make([]jsFrame, 0, len(stacks)), make([]int, 0, len(stacks))
+	for i, text := range stacks {
 		if old, isFile := strings.CutPrefix(text, "= "); isFile { // React 18 says the file itself
 			if parts := strings.Split(strings.Trim(old, "()"), ":"); len(parts) >= 3 {
 				row, _ := strconv.Atoi(parts[len(parts)-2])
@@ -213,7 +236,7 @@ func (s *session) nameLines(ctx context.Context, tree *reactTree) error {
 		}
 		frames, ours := stackFrames(text, s.front.public())
 		if !ours {
-			return errors.New("rn: that page is of another phone")
+			return nil, errors.New("rn: that page is of another phone")
 		}
 		if len(frames) == 1 && bundleOf(frames[0].File) != "" {
 			asked, which = append(asked, frames[0]), append(which, i)
@@ -222,17 +245,16 @@ func (s *session) nameLines(ctx context.Context, tree *reactTree) error {
 	if len(asked) != 0 {
 		named, _, err := s.front.symbolicate(ctx, asked)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(named) != len(asked) {
-			return errors.New("rn: Metro named other lines than it was asked for")
+			return nil, errors.New("rn: Metro named other lines than it was asked for")
 		}
 		for k, i := range which {
 			lines[i] = lineOf(&named[k], root)
 		}
 	}
-	tree.name(lines)
-	return nil
+	return lines, nil
 }
 
 // makers are the packages whose functions make an element for whoever writes JSX.

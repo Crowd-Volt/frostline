@@ -577,6 +577,7 @@ frostline compare --base-app old/MyApp.app --head-app new/MyApp.app --flow home.
 frostline rn up MyApp --forward 3000 --wait-for "Home"
 frostline rn reload --expect "Home"
 frostline rn tree "Sign in"        # the component that draws it, its line, its props and state
+frostline rn renders start         # then do what is slow, then stop: which components render again, and why
 frostline rn down
 ```
 

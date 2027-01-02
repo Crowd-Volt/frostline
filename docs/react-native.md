@@ -131,6 +131,31 @@ It needs the new architecture and an app that takes more than one debugger, and 
 that somebody has open stays open. A screen that another one covers is left out. What a field with `secureTextEntry` holds, and whatever has
 a name like password or token, is told as `<secret>`.
 
+**Why does it render again?** Begin to count, do what is slow, and stop:
+
+```console
+$ frostline --device my-device rn renders start
+$ frostline --device my-device tap "Open"        # and so on
+$ frostline --device my-device rn renders stop
+React drew 12 times
+Row  src/Home.jsx:24  rendered again 942 times, 942 in vain, 38.9 ms
+    nothing of its own changed: what it lies in rendered, 942 times
+Home  src/Home.jsx  rendered again 6 times, 1.2 ms
+    its useState 1 changed (last from true to false), 6 times
+    5736 renders of others came with its changes
+Button  src/Home.jsx:23, made in src/Button.jsx  rendered again 6 times, 0.3 ms
+    prop title changed, 6 times
+    prop onPress is a function that was made anew, 6 times
+components of libraries rendered 4782 times (--all tells of them)
+Row rendered 942 times without a change that shows: React.memo around it would spare that
+```
+
+"In vain" is a render with the same state, the same context and props that hold the same; a function that was made anew counts as the
+same, because nothing can tell what it does. `useState 1` is the first `useState` of the component. The times are those of a
+development build. Without `start` or `stop` it says what was counted so far. A reload ends the counting. It counts what React
+showed: the second call of a component under `StrictMode`, and a render that React threw away, are not in it. While a field
+with `secureTextEntry` is in the app, no text of a state is told.
+
 When another phone has the whole machine, `rn up` is refused at once and says whose it is and until when. `--queue 600` waits in
 line for up to that many seconds instead, and starts by itself.
 
@@ -247,6 +272,7 @@ Docker publishes. On a shared machine, a published port can belong to another ac
 | `frostline rn reload` | reload the JavaScript |
 | `frostline rn devmenu` | open the app's dev menu |
 | `frostline rn tree [TEXT \| X Y]` | which component draws what the screen shows, and the line that wrote it. `--all`: every component of the project |
+| `frostline rn renders [start \| stop]` | which components render again, how often in vain, and why. `--all`: those of libraries too |
 | `frostline rn status` | the running session, or the last launch's run folder |
 | `frostline rn down` | stop the device and wait for its forwards to close |
 | `frostline rn push [APP]` | put the project's JavaScript into a release build and add it, or write it to `--out` |
