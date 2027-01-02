@@ -73,6 +73,8 @@ Otherwise it says what is going on:
 | *Reconnecting* | Nothing comes from your machine. The page keeps trying. |
 | *Slow connection, 3 s behind* | The picture is older than what the device shows. It says so from 2 seconds on, until the picture has caught up. |
 | *Ended* | The device stopped. **Start again** starts the same app under the same name. |
+| *Your machine is full* | There is no room for the app you started. **Make room** lets you choose which device to stop, and the app then starts by itself. Click the words to read what is short. |
+| *Couldn’t start* | The app did not start. Click the words to read why, or **Try again**. |
 
 A bright screen is live. A dimmed one shows the last picture, from before the device was live or after it was.
 

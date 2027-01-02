@@ -76,7 +76,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  as at its own keyboard. Without it no word is corrected; quotes still become curly and "--" a dash
   POST   /v1/devices             {"app", "name"}: start a device on an installed app (`frostline up`)            host token only
   DELETE /v1/d/NAME              stop it (`frostline --device NAME down`)                                          host token only
-  GET    /v1/jobs                the starts and stops of the last hour                                             host token only
+  GET    /v1/jobs                the starts and stops of the last hour; one that failed says why, and the core's word for it as
+                                 "error" ("full": no room for one more device)                                     host token only
   POST   /v1/grants              {"device", "minutes", "drive"?, "exclusive"?} -> {"token", "id"}; drive false: watch only;
                                  exclusive: the device's other grants end first (a take-over's)                 host token only
   DELETE /v1/grants/ID           end a grant (its device's lease goes with it)                                     host token only
@@ -1911,9 +1912,9 @@ class Hub:
 
         def go():
             t = time.monotonic()
-            rc, _, why = self.run(argv, timeout=timeout)
+            rc, reply, why = self.run(argv, timeout=timeout)
             with self.cond:
-                j.update(state='done' if rc == 0 else 'failed', why=why or None, ms=round((time.monotonic() - t) * 1000))
+                j.update(state='done' if rc == 0 else 'failed', why=why or None, error=(reply or {}).get('error') if rc else None, ms=round((time.monotonic() - t) * 1000))
                 self.listing = (0.0, [])
         threading.Thread(target=go, daemon=True).start()
         return j

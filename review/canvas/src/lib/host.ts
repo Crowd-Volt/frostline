@@ -52,10 +52,23 @@ export type LeaseResult = { ok: true } | { ok: false; why: string; message?: str
 export interface Starting {
   name: string
   app: string
+  up: string
   job: string | null
   since: number
+  /** the app of the phone that is stopped first, to make room */
+  stops?: string
+  /** how often a full machine is asked again: what a stopped phone held may take a moment to come back */
+  again?: number
 }
-export type StartEvent = { name: string; app: string; ok: true } | { name: string; app: string; ok: false; why: string }
+/** a start that came to nothing */
+export interface Failed {
+  app: string
+  up: string
+  /** the machine has no room for one more */
+  full: boolean
+  /** the core's own words */
+  why: string
+}
 
 const KEEP_CALLS = 400
 /** how a stream carries a device's pictures (Host.pictures) */
@@ -81,6 +94,7 @@ function withDisplay(x: DeviceRow, names: Map<string, string>): DeviceRow {
 
 const HELD_KEY = 'frostline.held' // sessionStorage: this tab only
 const LEASE_MS = 45_000 // live.py's LEASE_S
+const GONE_MS = 30_000 // a phone that is stopped is off the host's list by then
 
 function heldBefore(): Map<string, string> {
   try {
@@ -151,13 +165,14 @@ export class Host {
   private before = new Map<string, string>()
   private leases = new Map<string, { id: string; since: number; renew: number }>()
   starting: Starting[] = []
+  /** the starts that failed, by the phone's name, until it is started again */
+  failed = new Map<string, Failed>()
   /** devices this page asked to stop, until they leave the list */
   stopping = new Set<string>()
   /** the host's installed apps (host scope; null until loaded, [] when it cannot list them) */
   apps: { up: string; name: string }[] | null = null
   private appsAsked = false
   private jobsTimer = 0
-  private startSubs = new Set<(e: StartEvent) => void>()
 
   /** what the opening asked for before this page's code was there (lib/opening.ts): read once, in place of asking again */
   private opening: Opening | null
@@ -348,29 +363,57 @@ export class Host {
   }
 
   // ---- starting a device ------------------------------------------------------------------------------------------
-  /** POST /v1/devices; the device is "starting" until /v1/devices lists it, or its job fails */
-  async startDevice(app: { up: string; name: string }, name: string): Promise<{ ok: true } | { ok: false; why: string }> {
+  /** POST /v1/devices; the device is "starting" at once, until /v1/devices lists it or its start fails (this.failed).
+   *  stop: this phone goes first, to make room */
+  async startDevice(app: { up: string; name: string }, name: string, stop?: DeviceRow): Promise<void> {
+    const s: Starting = { name, app: app.name, up: app.up, job: null, since: Date.now(), stops: stop && appName(stop) }
+    this.failed.delete(name)
+    this.starting = [...this.starting.filter((x) => x.name !== name), s]
+    this.bump()
+    if (stop) {
+      if (!(await this.gone(stop.name))) return this.couldNot(s, `${appName(stop)} could not be stopped`)
+      s.stops = undefined
+      s.since = Date.now()
+      s.again = 3
+      this.bump()
+    }
+    return this.askFor(s)
+  }
+
+  private async askFor(s: Starting): Promise<void> {
+    if (!this.starting.includes(s)) return
     let r: Response
     try {
       r = await this.authed('/v1/devices', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ app: app.up, name }),
+        body: JSON.stringify({ app: s.up, name: s.name }),
       })
     } catch {
-      return { ok: false, why: 'The host did not answer.' }
+      return this.couldNot(s, 'Your machine did not answer')
     }
     const j = await r.json().catch(() => ({}))
-    if (!r.ok) return { ok: false, why: j.message || j.error || `The host said ${r.status}.` }
-    this.starting = [...this.starting, { name, app: app.name, job: j.id || null, since: Date.now() }]
-    this.bump()
+    if (!r.ok) return this.couldNot(s, j.message || j.error || `Your machine said ${r.status}`)
+    s.job = j.id || null
     this.pollJobs()
-    return { ok: true }
   }
 
-  onStart(fn: (e: StartEvent) => void): () => void {
-    this.startSubs.add(fn)
-    return () => this.startSubs.delete(fn)
+  private couldNot(s: Starting, why: string, full = false) {
+    this.starting = this.starting.filter((x) => x !== s)
+    this.failed.set(s.name, { app: s.app, up: s.up, full, why })
+    this.bump()
+  }
+
+  /** stop a phone and wait until the host no longer lists it */
+  private async gone(name: string): Promise<boolean> {
+    if (!(await this.stop(name))) return false
+    for (const since = Date.now(); Date.now() - since < GONE_MS; ) {
+      await new Promise((f) => setTimeout(f, 500))
+      await this.refresh()
+      if (this.status === 'ok' && !this.devices.some((d) => d.name === name)) return true
+    }
+    this.stopping.delete(name)
+    return false
   }
 
   private pollJobs() {
@@ -378,7 +421,7 @@ export class Host {
     const tick = async () => {
       this.jobsTimer = 0
       if (!this.starting.length) return
-      let jobs: { id: string; state: string; why?: string }[] = []
+      let jobs: { id: string; state: string; why?: string; error?: string }[] = []
       try {
         const r = await this.authed('/v1/jobs', { cache: 'no-store' })
         if (r.ok) jobs = (await r.json()).jobs || []
@@ -387,14 +430,21 @@ export class Host {
       }
       await this.refresh()
       const still: Starting[] = []
+      const failed: [Starting, string, boolean][] = []
       for (const s of this.starting) {
         const job = s.job ? jobs.find((x) => x.id === s.job) : undefined
         const listed = this.devices.some((d) => d.name === s.name)
-        if (job?.state === 'failed') this.startSubs.forEach((f) => f({ name: s.name, app: s.app, ok: false, why: job.why || 'it failed to start' }))
-        else if (listed && job?.state !== 'running') this.startSubs.forEach((f) => f({ name: s.name, app: s.app, ok: true }))
+        if (job?.state === 'failed' && job.error === 'full' && s.again) {
+          s.again--
+          s.job = null
+          still.push(s)
+          setTimeout(() => this.askFor(s), 2000)
+        } else if (job?.state === 'failed') failed.push([s, job.why || 'It gave no reason', job.error === 'full'])
+        else if (listed && job?.state !== 'running') continue
         else still.push(s)
       }
       this.starting = still
+      for (const f of failed) this.couldNot(...f)
       this.bump()
       if (still.length) this.jobsTimer = window.setTimeout(tick, 1500)
     }

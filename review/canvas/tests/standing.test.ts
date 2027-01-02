@@ -91,3 +91,12 @@ test('a slow connection is said when it lasts, and until the picture has caught 
   for (const ms of [300, 1400, 2300, 1600, 3100, 4300, 3200, 1000, 900, 1500]) said.push(lag(ms, said.at(-1) ?? 0))
   assert.deepEqual(said, [0, 0, 2, 2, 2, 4, 4, 1, 0, 0])
 })
+
+test('a start that came to nothing says so, and what can be done', () => {
+  const none = { device: undefined, others: 2 }
+  const at = (o: Partial<Facts>) => { const s = standing(facts({ ...none, ...o })); return [s.says, s.does] }
+  assert.deepEqual(at({ failed: { full: true } }), ['Your machine is full', 'room'])
+  assert.deepEqual(at({ failed: { full: true }, others: 0 }), ['Your machine is full', 'again'], 'no phone here can go')
+  assert.deepEqual(at({ failed: { full: false } }), ['Couldn’t start', 'again'])
+  assert.deepEqual(at({ starting: 100, stops: 'Settings' }), ['Stopping Settings', undefined])
+})
