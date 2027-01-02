@@ -12174,8 +12174,8 @@ COMMAND_KEYS = {
     'pressKey': {'key', 'hold', 'label', 'optional'},   # hold: a Frostline extension (L4-0155)
     'back': {'label', 'optional'},
     'scroll': {'label', 'optional'},
-    'scrollUntilVisible': {'element', 'direction', 'timeout', 'speed', 'visibilityPercentage', 'centerElement', 'label', 'optional'},
-    'swipe': {'direction', 'start', 'end', 'duration', 'from', 'label', 'optional'},
+    'scrollUntilVisible': {'element', 'direction', 'timeout', 'speed', 'visibilityPercentage', 'centerElement', 'waitToSettleTimeoutMs', 'label', 'optional'},
+    'swipe': {'direction', 'start', 'end', 'duration', 'from', 'waitToSettleTimeoutMs', 'label', 'optional'},
     'assertVisible': SELECTOR_KEYS,
     'assertNotVisible': SELECTOR_KEYS,
     'waitForAnimationToEnd': {'timeout', 'label', 'optional'},
@@ -12547,6 +12547,11 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                     if not 0 < millis < float('inf'):
                         raise FlowSpecError('%s: extendedWaitUntil appearWithin must be a positive duration' % where)
             arg = dict(arg, **{k: _selector(cmd, arg[k], where)})
+        if cmd in ('swipe', 'scrollUntilVisible') and isinstance(arg, dict) and '${' not in str(arg.get('waitToSettleTimeoutMs')):
+            try:
+                settle_limit(arg, 0.0)
+            except StepFailed as error:
+                raise FlowSpecError(f'{where}: {cmd} {error}') from error
         if cmd == 'swipe':
             if not isinstance(arg, dict) or not ({'direction'} & set(arg) or {'start', 'end'} <= set(arg)):
                 raise FlowSpecError('%s: swipe needs direction, or start and end' % where)
@@ -13577,6 +13582,16 @@ def _send_flow_taps(s: dict[str, Any], arg: dict[str, Any], x: float, y: float) 
     send_plan(s, once * times, timeout=10 + times * (2 * FLOW_TAP_HOLD_MS + apart) / 1000.0)
 
 
+def settle_limit(a: dict[str, Any], usual: float) -> float:
+    """how many seconds a step waits at most for the screen to come to rest: its `waitToSettleTimeoutMs`, at most 30 s as in Maestro, else USUAL"""
+    asked = a.get('waitToSettleTimeoutMs')
+    if asked is None:
+        return usual
+    if isinstance(asked, bool) or not str(asked).isdigit():
+        raise StepFailed(f'waitToSettleTimeoutMs takes a whole number of ms, not {asked!r}')
+    return min(int(asked), 30_000) / 1000.0
+
+
 def flow_settle(s: "LegacySession", ms: int = 500, timeout: float = 3.0, *, evidence: "dict[str, Any] | None" = None,
                 trace: bool = False, clock: "FlowClock | None" = None,
                 frame: "collections.abc.Callable[[LegacySession], tuple[bytes | None, dict[str, Any]]] | None" = None,
@@ -14596,7 +14611,7 @@ def _flow_step(s, st, out_dir, state):
                     raise StepFailed('swipe from: no visible element matches %s' % flow_diagnostic(state, a['from']))
                 origin = nd['c']
             v = flow_swipe(s, str(a['direction']).upper(), duration, origin)
-        flow_settle(s)
+        flow_settle(s, timeout=settle_limit(a, 3.0))
         return {'swipe': v}
     if cmd == 'scrollUntilVisible':
         sw, sh = screen_size(s)
@@ -14618,7 +14633,7 @@ def _flow_step(s, st, out_dir, state):
                     x = sw / 2.0
                     y0 = min(max(sh / 2.0 + dy / 2.0, 60), sh - 60)
                     send_plan(s, plan_swipe(x, y0, x, min(max(y0 - dy, 60), sh - 60), 600), timeout=12)
-                    flow_settle(s, 400, 2.0)
+                    flow_settle(s, 400, settle_limit(a, 2.0))
                     out['centered'] = round(dy)
                 return out
             if time.time() >= deadline:
@@ -14626,7 +14641,7 @@ def _flow_step(s, st, out_dir, state):
                     flow_diagnostic(state, a['element']), swipes, missed and f', but it may have been passed: {missed}'))
             flow_swipe(s, swipe_dir, duration)
             swipes += 1
-            flow_settle(s, 400, 2.0)
+            flow_settle(s, 400, settle_limit(a, 2.0))
     if cmd == 'waitForAnimationToEnd':
         timeout, evidence = float(a.get('timeout', 15000)) / 1000.0, {}
         # flow-speed r1/r2: the previous step's settled end, only when it was a settled HID tap in this app generation
