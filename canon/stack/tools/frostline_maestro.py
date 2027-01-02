@@ -519,6 +519,15 @@ def evaluate(expr, env, scope_extra=None):
 
 
 def truthy(v):
+    """Whether a condition holds (`when: true:`, assertTrue). A text is read as Maestro reads it: -e X=false is the text "false", and that is no yes"""
+    if isinstance(v, str):
+        word = v.strip()
+        if word.lower() in ('', 'false') or word in ('undefined', 'null'):
+            return False
+        try:
+            return float(word) != 0
+        except ValueError:
+            return True
     return _truthy(v)
 
 

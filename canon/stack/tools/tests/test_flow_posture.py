@@ -45,7 +45,12 @@ class Parse(unittest.TestCase):
                 self.assertEqual(parse(arg)["cmd"], "devicePosture")
 
     def test_another_word_is_refused_before_the_flow_runs(self) -> None:
-        for arg in ("flat", None, {"motion": True}, {"state": "open", "motion": "yes"}):
+        for arg in (
+            "flat",
+            None,
+            {"motion": True},
+            {"state": "open", "motion": "maybe"},
+        ):
             with (
                 self.subTest(arg=arg),
                 self.assertRaisesRegex(F.FlowSpecError, "devicePosture"),
