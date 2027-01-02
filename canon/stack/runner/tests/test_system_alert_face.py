@@ -25,6 +25,11 @@ MAC = {
         'purple': ((66, 40, 114), (46, 27, 81)),
     },
 }
+# the outer pixel of the platter's bright edge over the same pages
+EDGE = {
+    'light': {'black': (239, 239, 239), 'grey 102': (247, 247, 247), 'grey 204': (253, 253, 253), 'yellow': (255, 252, 72), 'purple': (251, 229, 255), 'red': (255, 220, 220)},
+    'dark': {'black': (54, 54, 54), 'grey 67': (87, 87, 87), 'grey 133': (116, 116, 116), 'yellow': (157, 106, 0), 'purple': (112, 57, 209)},
+}
 PROGRAM = r'''
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +37,7 @@ PROGRAM = r'''
 typedef signed char BOOL;
 %s
 int main(int argc, char **argv) {
-    sa_matrix f = sa_face_matrix(!strcmp(argv[1], "dark")); float c[5] = {0, 0, 0, 1, 1}; if (argc != 5) return 2;
+    sa_matrix f = sa_face_matrix(!strcmp(argv[1], "dark"), argc == 6); float c[5] = {0, 0, 0, 1, 1}; if (argc < 5) return 2;
     for (int i = 0; i < 3; i++) c[i] = atof(argv[i + 2]) / 255;
     for (int r = 0; r < 4; r++) { float v = 0; for (int k = 0; k < 5; k++) v += f.m[r * 5 + k] * c[k]; printf("%%g ", (v < 0 ? 0 : v > 1 ? 1 : v) * 255); }
     return 0;
@@ -46,7 +51,7 @@ class SystemAlertFace(unittest.TestCase):
         cls.text = SOURCE.read_text()
 
     def test_the_platters_colour_is_the_macs_over_every_page(self):
-        cut = re.search(r'^typedef struct \{ float bias, luma, chroma; \} sa_face;.*?^static sa_matrix sa_face_matrix\(BOOL dark\) \{.*?^\}', self.text, re.M | re.S)
+        cut = re.search(r'^typedef struct \{ float bias, luma, chroma; \} sa_face;.*?^static sa_matrix sa_face_matrix\(BOOL dark, BOOL edge\) \{.*?^\}', self.text, re.M | re.S)
         self.assertIsNotNone(cut, 'the platter has no colour matrix')
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'a.c').write_text(PROGRAM % cut.group(0))
@@ -58,6 +63,14 @@ class SystemAlertFace(unittest.TestCase):
                         self.assertEqual(got[3], 255)   # the platter hides the page
                         for g, m in zip(got, mac):
                             self.assertLessEqual(abs(g - m), 3, f'{got[:3]} and the Mac {mac}')
+            for look, pages in EDGE.items():
+                for name, mac in pages.items():
+                    with self.subTest(f'edge, {look}, {name}'):
+                        card = subprocess.run([d + '/a', look, *map(str, MAC[look][name][0])], check=True, capture_output=True, text=True).stdout.split()[:3]   # the edge lies over the card
+                        got = [float(x) for x in subprocess.run([d + '/a', look, *map(str, card), 'edge'], check=True, capture_output=True, text=True).stdout.split()]
+                        if look == 'dark': got = [max(0, x - .047 * 255) if x < 255 else x for x in got]   # the lift that the phone takes away again
+                        for g, m in zip(got, mac):
+                            self.assertLessEqual(abs(g - m), 8, f'{got[:3]} and the Mac {mac}')
 
     def test_the_text_has_the_screens_own_pixels(self):
         body = re.search(r'^static CATextLayer \*sa_text_layer\(.*?^\}', self.text, re.M | re.S).group(0)

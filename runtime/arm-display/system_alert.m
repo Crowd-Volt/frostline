@@ -298,11 +298,23 @@ static id sa_filter(NSString *type, NSDictionary *values) {
 typedef struct { float bias, luma, chroma; } sa_face;
 #define SA_FACE_LIGHT {0.710f, 0.290f, 0.760f}
 #define SA_FACE_DARK {0.063f, 0.353f, 0.732f}
+/* the platter's bright edge over the same pages: the same rule, lighter and with more of the page's colour. It is one point wide and fades inwards: of the
+ * three pixels the outer one is this colour, the next 0.74 of it over the platter's own, the last 0.46 (the same on all four sides, in both looks) */
+#define SA_EDGE_LIGHT {0.956f, 0.078f, 1.120f}
+#define SA_EDGE_DARK {0.219f, 0.440f, 2.033f}
+#define SA_EDGE_DARK_LIFT 0.047f   /* in dark the phone draws the edge 10 to 13 of 255 darker than this rule says, over black, grey, white and yellow alike (MEASURED; the cause is not known) */
+static const float sa_edge_fade[3] = {1, 0.74f, 0.46f};
 typedef struct { float m[20]; } sa_matrix;   /* CAColorMatrix: rows r g b a, columns r g b a bias */
-static sa_matrix sa_face_matrix(BOOL dark) {
+static sa_matrix sa_face_matrix(BOOL dark, BOOL edge) {
     static const float w[3] = {0.2126f, 0.7152f, 0.0722f};
-    static const sa_face faces[2] = {SA_FACE_LIGHT, SA_FACE_DARK};
-    const sa_face a = faces[dark ? 1 : 0];
+    static const sa_face faces[4] = {SA_FACE_LIGHT, SA_FACE_DARK, SA_EDGE_LIGHT, SA_EDGE_DARK};
+    const sa_face own = faces[dark ? 1 : 0];
+    sa_face a = own;
+    if (edge) {   /* the edge lies over the platter, so its glass sees the platter's colour and not the page's: the rule over the page, put in terms of that */
+        const sa_face e = faces[dark ? 3 : 2];
+        a = (sa_face){e.bias - e.luma / own.luma * own.bias, e.luma / own.luma, e.chroma / own.chroma};
+        if (dark) a.bias += SA_EDGE_DARK_LIFT;
+    }
     sa_matrix f = {{0}};
     for (int i = 0; i < 3; i++) {
         for (int k = 0; k < 3; k++) f.m[i * 5 + k] = (a.luma - a.chroma) * w[k] + (i == k ? a.chroma : 0);
@@ -325,7 +337,7 @@ static CALayer *sa_shadow(CGRect plat, CGFloat radius, BOOL dark) {
     CGPathRelease(ring); CGPathRelease(shape);
     return s;
 }
-static CALayer *sa_glass_backdrop(BOOL dark) {
+static CALayer *sa_glass_backdrop(BOOL dark, BOOL edge) {
     const char *on = getenv("LINUX_DISPLAY_ALERT_GLASS");
     Class bc = NSClassFromString(@"CABackdropLayer");
     if ((on && !strcmp(on, "0")) || !bc) return nil;
@@ -333,7 +345,7 @@ static CALayer *sa_glass_backdrop(BOOL dark) {
     CALayer *b = [bc layer];
     id blur = sa_filter(@"gaussianBlur", @{@"inputRadius": @(SA_BLUR_PT), @"inputNormalizeEdges": @YES}),
        color = nil;
-    sa_matrix face = sa_face_matrix(dark);
+    sa_matrix face = sa_face_matrix(dark, edge);
     color = sa_filter(@"colorMatrix", @{@"inputColorMatrix": [NSValue valueWithBytes:&face objCType:"{CAColorMatrix=ffffffffffffffffffff}"]});
     if (!blur || !color) return nil;
     b.filters = @[blur, color];
@@ -341,6 +353,18 @@ static CALayer *sa_glass_backdrop(BOOL dark) {
     b.frame = CGRectMake(0, 0, 1, 1);
     [g addSublayer:b];
     return g;
+}
+/* what the bright edge keeps of its own glass: three rings, each a third of a point */
+static CALayer *sa_edge_mask(CGRect r, CGFloat radius) {
+    CALayer *m = [CALayer layer]; m.frame = r;
+    for (int i = 0; i < 3; i++) {
+        CGFloat a = i / 3.0, b = (i + 1) / 3.0;
+        CGMutablePathRef ring = CGPathCreateMutable();
+        CGPathAddRoundedRect(ring, NULL, CGRectInset(r, a, a), radius - a, radius - a); CGPathAddRoundedRect(ring, NULL, CGRectInset(r, b, b), radius - b, radius - b);
+        CAShapeLayer *s = [CAShapeLayer layer]; s.frame = r; s.contentsScale = fl_screen_is_pad() ? 2 : 3; s.fillRule = kCAFillRuleEvenOdd; s.fillColor = sa_rgba(0, 0, 0, sa_edge_fade[i]);
+        s.path = ring; [m addSublayer:s]; CGPathRelease(ring);
+    }
+    return m;
 }
 
 /* Builds the alert in the overlay with iOS 26's SpringBoard alert metrics (lab 2 t117; was a 300 pt platter with centred
@@ -382,8 +406,9 @@ static void sa_draw(void) {
      * The render server's classic backdrop path, which DisplayHost's CPU renderer composites (as glass_shim.m does for
      * UIGlassEffect): a backdrop sampling the screen beneath at half resolution, a gaussianBlur, then one colour
      * matrix (sa_face_matrix). LINUX_DISPLAY_ALERT_GLASS=0 = the opaque platter, as before. */
-    CALayer *glass = sa_glass_backdrop(dark);
+    CALayer *glass = sa_glass_backdrop(dark, NO), *edge = glass ? sa_glass_backdrop(dark, YES) : nil;
     if (glass) { plat.backgroundColor = NULL; [plat addSublayer:glass]; }
+    if (edge) [plat addSublayer:edge];
     CALayer *content = [CALayer layer];
     CGFloat base = sa_cur.icon ? 20 + icon + 42.33 : 37.33;   /* the first text baseline */
     CGRect tf = CGRectZero, mf = CGRectZero;
@@ -425,6 +450,7 @@ static void sa_draw(void) {
     plat.frame = pf; content.frame = plat.bounds;
     for (CALayer *l in plat.sublayers) if (l != content) {   /* lab 2 t119: the glass layers */
         l.frame = plat.bounds; for (CALayer *c in l.sublayers) c.frame = l.bounds; }
+    edge.mask = sa_edge_mask(plat.bounds, plat.cornerRadius);
     for (int i = 0; i < sa_cur.nbuttons; i++) {
         CALayer *b = [CALayer layer]; b.frame = local[i]; b.cornerRadius = bh / 2;
         b.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.11) : sa_rgba(0, 0, 0, 0.12);
