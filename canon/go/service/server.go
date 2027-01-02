@@ -97,8 +97,8 @@ type Request struct {
 	// device's turn. What it returns is carried by the next call on the device that looks at the screen (tails.go). Nil in a
 	// call the server did not make (tests): the settle then ends inside the call.
 	Track func(run func(ctx context.Context) *Tail)
-	// StandAside says that this launch only waits now for something outside its device (`up --queue`, in line for the machine), so the
-	// device's other calls run meanwhile. Before the launch goes on it calls back and waits for the channel (turn.standAside). Nil in a
+	// StandAside says that this launch only waits now for something outside its device (`up --queue`, in line for the machine) or for a flow
+	// whose steps are calls on it (`up --state`), so the device's other calls run meanwhile. Before the launch goes on it calls back and waits for the channel (turn.standAside). Nil in a
 	// call the server did not make.
 	StandAside func() (back func() <-chan struct{})
 	// Calls returns the rows of a device's calls from now on, as the call log keeps them (`live` sends them beside its frames),
