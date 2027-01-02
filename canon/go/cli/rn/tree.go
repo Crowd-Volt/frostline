@@ -144,6 +144,7 @@ func (f *Front) evaluate(ctx context.Context, socket string, asked map[string]an
 		return nil, err
 	}
 	defer func() { _ = door.conn.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = door.conn.Close() })() // also for an app that never stops talking of other things
 	_, raw, err := door.ask("Runtime.evaluate", map[string]any{"expression": strings.TrimSpace(treeScript) + "(" + string(words) + ")", "returnByValue": true})
 	if err != nil {
 		return nil, err
