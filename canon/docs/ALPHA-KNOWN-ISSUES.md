@@ -116,6 +116,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   `-[MPSGraphDeviceDescriptor initWithMPSGraphDevice:]`: the framework adds an architecture that the simulator's Metal does not name.
   Apple's simulator on a Mac ends the app in the same place
   ([1](https://github.com/pytorch/executorch/issues/11655), [2](https://github.com/pytorch/executorch/issues/14832)), so Frostline leaves it.
+- **A library written in Go that the app opens only after its start** (with `dlopen`, as some plug-ins do) ends the app. One that the app is
+  linked with works, also from Go 1.26 and 1.27. `up` and `autopsy` say which library it was.
 - **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam. Turn it on
   before the app opens its camera screen: a screen that was already open (for example one Expo Go reopens at launch)
   sees the camera the next time the app opens it.

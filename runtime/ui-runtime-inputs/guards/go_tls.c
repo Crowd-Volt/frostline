@@ -10,7 +10,7 @@
 // For every image dyld adds (the add-image notifier runs before the image's initializers, which start Go):
 //   1. cheap reject: carries __go_buildinfo with Go's magic; not a system image (/System, /usr, a runtime root or the
 //      runtime additions);
-//   2. Go's pclntab (1.18+ header) gives the Go text range and function names; every TPIDRRO read in that range must be
+//   2. Go's pclntab (1.18+ header; from 1.26 with the module data) gives the Go text range and function names; every TPIDRRO read in that range must be
 //      `mrs xN, TPIDRRO_EL0` immediately followed by `and xN, xN, #0xfffffffffffffff8`, inside runtime.rt0_go,
 //      runtime.load_g, runtime.save_g or runtime.tlsinit; any other TPIDRRO read refuses the whole image (unchanged);
 //   3. each site's word becomes `b island`; the island is
@@ -102,6 +102,17 @@ static const uint8_t *go_section(const struct mach_header_64 *h, const char *con
   for (; *segs; segs++) { const uint8_t *p = getsectiondata(h, *segs, sect, size); if (p) return p; }
   return NULL;
 }
+// Go 1.26 and later leave pclntab's textStart 0 (it took a relocation: Go's src/runtime/symtab.go, pcHeader) and keep the address
+// only in the module data, a section of its own since then: word 0 is the address of pclntab, word 22 is text (pcHeader, six
+// slices, findfunctab, minpc, maxpc come before it; read in Go 1.26.5 and 1.27.5). dyld has bound both by the time an image is announced.
+// 0 = not this image's module data.
+#define GO_MODULE_TEXT 22
+static uintptr_t go_module_text(const uint8_t *mod, unsigned long size, const uint8_t *pcl) {
+  uint64_t w[GO_MODULE_TEXT + 1];
+  if (!mod || size < sizeof w) return 0;
+  memcpy(w, mod, sizeof w);
+  return w[0] == (uintptr_t)pcl ? (uintptr_t)w[GO_MODULE_TEXT] : 0;
+}
 static int go_allowed(const char *name) {
   return !strcmp(name, "runtime.rt0_go") || !strcmp(name, "runtime.load_g") || !strcmp(name, "runtime.save_g") ||
          !strcmp(name, "runtime.tlsinit");
@@ -131,6 +142,7 @@ static void go_image(const struct mach_header *mh, intptr_t slide) {
   const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
   pthread_mutex_lock(&go_lock);
   static const char *const pcl_segs[] = {"__DATA_CONST", "__TEXT", "__DATA", NULL};
+  static const char *const mod_segs[] = {"__DATA", "__DATA_CONST", NULL};
   unsigned long psz = 0, tsz = 0; const uint8_t *pcl = go_section(h, pcl_segs, "__gopclntab", &psz);
   const uint8_t *text = getsectiondata(h, "__TEXT", "__text", &tsz);
   const char *why = NULL;
@@ -143,8 +155,10 @@ static void go_image(const struct mach_header *mh, intptr_t slide) {
       uint64_t hdr[8]; memcpy(hdr, pcl + 8, sizeof hdr);
       nfunc = hdr[0]; fno = hdr[3]; plo = hdr[7];
       uintptr_t ts = (uintptr_t)text, te = ts + tsz, start = hdr[2];
+      unsigned long msz = 0; const uint8_t *mod = start ? NULL : go_section(h, mod_segs, "__go_module", &msz);
+      if (!start) start = go_module_text(mod, msz, pcl);
       if (!(start >= ts && start < te)) start += slide;
-      if (!(start >= ts && start < te)) why = "pclntab textStart outside __text";
+      if (!(start >= ts && start < te)) why = hdr[2] ? "pclntab textStart outside __text" : "no Go text start in pclntab or __go_module";
       // review 4.35 F7: every offset is untrusted; compared by subtraction so nothing wraps
       else if (nfunc == 0 || nfunc > (1u << 24) || plo > psz || nfunc + 1 > (psz - plo) / 8 || fno >= psz) why = "pclntab functab bounds";
       else {

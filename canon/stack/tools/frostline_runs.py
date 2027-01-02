@@ -922,7 +922,8 @@ def exit_words(exit_: dict) -> str:
         return f"{detail}: {ERR.own_check_text(exit_['own_check'])}"
     if exit_.get('killed_by') == 'render-watchdog':   # SEC-2571 N2: the watchdog's line is in the app's log too; keep its abort
         return f"{detail}: {watchdog_text(exit_['watchdog'])}{'; ' + aborted_text(reason, also=True) if reason else ''}"
-    if by := exit_.get('ended_by_ios'):   # Apple's rule for scenes (frostline_ios_end): the reason, and app_ended says what the app lacks
+    # Apple's rule for scenes (frostline_ios_end), or a Go library that the phone left alone (frostline_go_ended); app_ended says what to do
+    if by := exit_.get('ended_by_ios') or exit_.get('go_refused'):
         return f"{detail}: {by['why']}"
     return detail + (': ' + aborted_text(reason) if reason else '')
 
@@ -935,7 +936,7 @@ def app_ended(pid: int, exit_: dict, when: str = 'while the session stayed up') 
         return {'why': 'app-exited', 'killed_by': 'render-watchdog', 'pid': pid, 'app_exit': exit_, 'what': what, 'next': WATCHDOG_NEXT}
     if exit_.get('killed_by') == OWN_CHECK:
         return {'why': 'app-exited', 'killed_by': OWN_CHECK, 'pid': pid, 'app_exit': exit_, 'what': what, 'next': OWN_CHECK_NEXT}
-    if by := exit_.get('ended_by_ios'):
+    if by := exit_.get('ended_by_ios') or exit_.get('go_refused'):
         return {'why': 'app-exited', 'pid': pid, 'app_exit': exit_, 'what': what, 'next': ERR.Step(*by.get('up', ()), hint=by['hint'])}
     return {'why': 'app-exited', 'pid': pid, 'what': what,
             'app_exit': exit_,

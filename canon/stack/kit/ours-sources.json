@@ -5,15 +5,15 @@
  },
  "libFrostlineNoMetalMap.dylib": {
   "pin": "20d20709b9ec6f8d800451d5e0631973ef726718c314839c417561cbe8405809",
-  "sources": "ecaba667cf063370bb1966e4a0970904c3d81273f42fed9e06966f321c4c6dae"
+  "sources": "b7b32a5b690147c7363248a3a11a2e6f70a314a2602818be7a8c9ca70ec00577"
  },
  "libFrostlineSecuritydInitGuard.dylib": {
   "pin": "b761b3a4d3420ac1b4c29baebf1754c06abfc8a3cc0ba9f3116ca5ecc5fdcc91",
-  "sources": "cf71b655e3217181ec8da904801dac3bfe0d737eccbdebd823bc100702e1aef4"
+  "sources": "fa8eb26b3923ec0507de67d161b36de44e097ea55c6e7ae4850770fc70dbf46d"
  },
  "libFrostlineTLS19.dylib": {
-  "pin": "3e1133d0dffefc8c51e7fbbffa59d1419ee1f4d13526c716291ae732bf6af9cb",
-  "sources": "11e0c90116c6859a0a192a52189fa3eff786c67952006919e06fccc62e71fca5"
+  "pin": "e27fc8b5f8800d2ab70e098bd017c0fd4dc202f15da26f5533bbdbc9c53d4162",
+  "sources": "071fcb6dcb93af4e2d4042d670bf8b466ad9c7166b68c0caa449941988fad74a"
  },
  "libnetwork.dylib": {
   "pin": "1d105c1d86a90762224f7a728ee85aa05635f55ead73dbf1aa65750b4dfc9caa",

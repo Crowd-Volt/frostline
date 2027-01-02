@@ -167,6 +167,16 @@ func TestAnAppThatIOSEndedIsToldWithApplesReason(t *testing.T) {
 	}
 }
 
+// An app that ended in a Go library which the phone left alone: autopsy gives the reason that `up` gave.
+func TestAnAppWithAGoLibraryThatWasLeftAloneIsToldSo(t *testing.T) {
+	t.Parallel()
+	by := NewObj("why", "Gosum is written in Go, and this kit does not know how it was built", "hint", "update")
+	out := autopsyOf("a line of the app\n", NewObj("state", "ready", "ui", false, "app_exit", NewObj("pid", int64(41), "exit_signal", "SIGSEGV", "go_refused", by)))
+	if got := out.Obj("verdict").Str("summary"); !strings.HasSuffix(got, " "+by.Str("why")+".") {
+		t.Errorf("%q", got)
+	}
+}
+
 // A phone in use has hundreds of raw bootstrap requests in its frames folder. They are no logs: with them on the list its autopsy
 // never said "ok", only that something was not read, and an app's log could be what was left out.
 func TestTheRawBootstrapRequestsAreNoLogs(t *testing.T) {

@@ -5939,7 +5939,18 @@ def _how_app_ended(s: dict, pid: int, app_run: object) -> dict:
         exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid, s))
     except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
         exit_ = {'pid': pid, 'read_error': type(e).__name__}
-    return dict(with_ios_reason(s, pid, app_run, exit_), verified=True)
+    return dict(with_go_reason(app_run, with_ios_reason(s, pid, app_run, exit_)), verified=True)
+
+
+def with_go_reason(app_run: object, exit_: dict) -> dict:
+    """EXIT_, with why (`go_refused`) where the app ended in a Go library that the phone could not prepare and said nothing of its own"""
+    import frostline_go_ended as FGE
+    import frostline_runs as FRU
+    if exit_.get('exit_signal') != 'SIGSEGV' or exit_.get('abort_reason') or not exit_.get('fault_at'):
+        return exit_
+    log = FRU.read_guest_file(Path(str(app_run)) / 'stderr.log', 4 << 20, tail=True) or b''
+    by = FGE.reason(log.decode('utf-8', 'replace'), exit_['fault_at'])
+    return {**exit_, 'go_refused': by} if by else exit_
 
 
 def with_ios_reason(s: dict, pid: int, app_run: object, exit_: dict) -> dict:

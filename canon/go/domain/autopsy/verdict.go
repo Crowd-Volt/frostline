@@ -678,8 +678,10 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		v.update("summary", v.verdict.Str("summary")+" "+sampledText(in.sampled, in.sampledDropped))
 	}
 
-	if by := in.sess.Obj("app_exit").Obj("ended_by_ios"); by != nil { // Apple's own rule, in the words of `up`
-		v.update("summary", v.verdict.Str("summary")+" "+by.Str("why")+".")
+	for _, key := range []string{"ended_by_ios", "go_refused"} { // Apple's own rule, or a Go library the phone left alone, in the words of `up`
+		if by := in.sess.Obj("app_exit").Obj(key); by != nil {
+			v.update("summary", v.verdict.Str("summary")+" "+by.Str("why")+".")
+		}
 	}
 	if text := ev.setAsideText(); text != "" {
 		v.verdict.Set("summary", v.verdict.Str("summary")+" "+text)

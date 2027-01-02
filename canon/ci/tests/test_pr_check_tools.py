@@ -130,6 +130,10 @@ class Tools(unittest.TestCase):
             def host_name(self):
                 return 'linux-arm64'
 
+            def install(self, cache, name, url, digest, archive_root):
+                built.append((name, url, digest, archive_root))
+                return cache / name
+
             def install_nilaway(self, cache, host, env):
                 built.append(('nilaway', cache, host, env['PATH'].split(os.pathsep)[0]))
                 return Path('/cache/nilaway-x/nilaway')
@@ -186,6 +190,15 @@ class Tools(unittest.TestCase):
                            (['test_pr_check_tools'], False)):   # (this file names it, and asks for none)
             env, _built = self.provided([TOOLS.CI_SUITE], files)
             self.assertEqual('FROSTLINE_TEST_NILAWAY' in env, has, files)
+
+    def test_the_newest_go_comes_with_the_one_test_that_asks_for_it(self):
+        name = f'go{TOOLS.NEWEST_GO}-linux-arm64'
+        for files, has in ((None, True), (['test_go_tls_guard'], True), ({TOOLS.GUARD_SUITE: ['test_go_tls_guard']}, True), (['test_tls_guard'], False)):
+            env, built = self.provided([TOOLS.GUARD_SUITE], files)
+            self.assertEqual(env.get('FROSTLINE_TEST_NEWEST_GO'), f'/cache/{name}/bin' if has else None, files)
+            self.assertEqual(built, [(name, f'https://go.dev/dl/{name.replace("-", ".", 1)}.tar.gz', TOOLS.NEWEST_GO_SUMS['linux-arm64'], 'go')] * has)
+        self.assertNotIn('FROSTLINE_TEST_NEWEST_GO', self.provided([TOOLS.CI_SUITE])[0])
+        self.assertEqual(set(TOOLS.NEWEST_GO_SUMS), set(TOOLS.go_gate().CHECKSUMS))   # every machine that the Go gate knows
 
     def test_upstream_indium_comes_with_a_run_of_the_stack_tools_suite_only(self):
         """canon/stack/kit/ours_sources.py's check (in canon/stack/tools) applies the Indium patch series to it"""

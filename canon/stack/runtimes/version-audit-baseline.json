@@ -1727,6 +1727,12 @@
     "digest": "c956b0b5f354e9cbcc1d1d8f46c6ec21374a37136a57cb161244799a7506aad6"
    }
   },
+  "runtime/ui-runtime-inputs/test_go_tls_guard.py": {
+   "offset": {
+    "count": 2,
+    "digest": "3292907a9fc77ab3ea88c9c23d964968b85749616a1fd4d893cae8542049049e"
+   }
+  },
   "runtime/ui-runtime-inputs/test_own_cache.py": {
    "offset": {
     "count": 1,
