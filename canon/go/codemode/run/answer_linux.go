@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"frostline/codemode/runjson"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
@@ -92,8 +92,8 @@ func lastWords(printed string) (own, died string) {
 }
 
 var (
-	stackFrame = regexp.MustCompile(`^\s+at .*(?:<run>:(\d+)(?::\d+)?\)?|\(native\))$`) // forEach and map are frames of the worker's own, between two of the script's
-	messageAt  = regexp.MustCompile(` at <run>:(\d+)(?::\d+)?$`)
+	stackFrame = lazyre.New(`^\s+at .*(?:<run>:(\d+)(?::\d+)?\)?|\(native\))$`) // forEach and map are frames of the worker's own, between two of the script's
+	messageAt  = lazyre.New(` at <run>:(\d+)(?::\d+)?$`)
 )
 
 // eachCallback begins the script that fl.each makes of a callback, and eachCallLines are the lines it puts behind the callback

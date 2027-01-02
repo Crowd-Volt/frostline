@@ -9,11 +9,11 @@ package runpolicy
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
 	"frostline/codemode/runjson"
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 )
 
@@ -24,12 +24,12 @@ const MCPAuthEnv = "FROSTLINE_MCP_RUN_AUTH"
 const PipeEnv = "FROSTLINE_SERVE_PIPE"
 
 var (
-	devicePattern  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)                                      //nolint:gochecknoglobals // a compiled constant
-	wordPattern    = regexp.MustCompile(`^[A-Za-z0-9._:,@+%=#() -]{1,200}$`)                                    //nolint:gochecknoglobals // a compiled constant
-	appNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$`) //nolint:gochecknoglobals // a compiled constant
-	runNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)                                  //nolint:gochecknoglobals // a compiled constant
-	tokenName      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)                                    //nolint:gochecknoglobals // a compiled constant
-	tokenHash      = regexp.MustCompile(`^[a-f0-9]{64}$`)                                                       //nolint:gochecknoglobals // a compiled constant
+	devicePattern  = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)                                      //nolint:gochecknoglobals // a compiled constant
+	wordPattern    = lazyre.New(`^[A-Za-z0-9._:,@+%=#() -]{1,200}$`)                                    //nolint:gochecknoglobals // a compiled constant
+	appNamePattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$`) //nolint:gochecknoglobals // a compiled constant
+	runNamePattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)                                  //nolint:gochecknoglobals // a compiled constant
+	tokenName      = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)                                    //nolint:gochecknoglobals // a compiled constant
+	tokenHash      = lazyre.New(`^[a-f0-9]{64}$`)                                                       //nolint:gochecknoglobals // a compiled constant
 )
 
 // IsDevice is DEVICE.fullmatch: a device name.

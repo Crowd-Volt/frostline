@@ -19,7 +19,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +26,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"frostline/domain/lazyre"
 )
 
 // Env names the caller's session.
@@ -102,7 +103,7 @@ const (
 	KindMCP Kind = "mcp"
 )
 
-var idPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,13}$`)
+var idPattern = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,13}$`)
 
 // Error is a refusal the caller can act on; its text is shown as is.
 type Error struct{ message string }
@@ -368,7 +369,7 @@ func IsSessionDevice(device string) bool { return strings.HasPrefix(device, devi
 
 // deviceNote is the sentence a session's MCP server adds to its instructions: the one place a front on another machine learns
 // which device the box gave the session.
-var deviceNote = regexp.MustCompile(`Agent session ([0-9A-Za-z][0-9A-Za-z-]{0,13}) uses device ([0-9A-Za-z][0-9A-Za-z-]{0,39})\. Reconnect with`)
+var deviceNote = lazyre.New(`Agent session ([0-9A-Za-z][0-9A-Za-z-]{0,13}) uses device ([0-9A-Za-z][0-9A-Za-z-]{0,39})\. Reconnect with`)
 
 // DeviceNote says which device a session uses and how to reconnect to it.
 func DeviceNote(id ID, device string) string {
@@ -388,7 +389,7 @@ func ParseDeviceNote(instructions string) (id ID, device string, found bool) {
 // reads too. A session id in one scope is another session than the same id in another.
 const ScopeEnv = "FROSTLINE_SESSION_SCOPE"
 
-var scopePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
+var scopePattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
 
 // Store is the caller's session folder.
 type Store struct {
@@ -832,7 +833,7 @@ func (s *Store) claims() (func(), error) { return s.in(s.base).Lock(claimsLock) 
 // and one file serves every device name.
 const claimsLock ID = "_claims"
 
-var namedDevice = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)
+var namedDevice = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)
 
 // Owners are the agent sessions that own device: the session an a-ID device is named for, and each session whose record names
 // the device (the one its end stops, or the one its connection named). A device no session owns has none. unreadableID records own nothing.

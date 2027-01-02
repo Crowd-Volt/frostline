@@ -9,13 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/internal/lockwait"
 )
 
@@ -33,7 +33,7 @@ var ErrFiles = errors.New("lforward: forward files")
 type Store struct{ Root string }
 
 // NameRE is what a context or device name must match to be part of a file name here: the context store's own rule.
-var NameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+var NameRE = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 // safeName keeps a name inside the forward folder whatever it holds (callers validate it with NameRE as well).
 func safeName(name string) string {

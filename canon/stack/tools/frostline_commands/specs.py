@@ -599,6 +599,20 @@ class FlowArgs:
         metavar="FILE",
         help="a suite: the Maestro workspace config whose flows: globs and includeTags/excludeTags choose the flows (default FOLDER/config.yaml; without one, the folder's top-level flows)",
     )
+    include_tags: tuple[str, ...] | None = flag(
+        None,
+        "--include-tags",
+        action="append",
+        metavar="TAGS",
+        help="a suite: only flows with one of these tags (TAG,TAG; repeat it for more), added to the config's includeTags",
+    )
+    exclude_tags: tuple[str, ...] | None = flag(
+        None,
+        "--exclude-tags",
+        action="append",
+        metavar="TAGS",
+        help="a suite: no flow with one of these tags (TAG,TAG; repeat it for more), added to the config's excludeTags",
+    )
     pin: tuple[str, ...] | None = flag(
         None,
         "--pin",

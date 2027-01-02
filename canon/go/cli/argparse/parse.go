@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/schema"
 )
@@ -161,7 +162,7 @@ type optional struct {
 	attached bool
 }
 
-var negative = regexp.MustCompile(`^-(?:\d+|\d*\.\d+)$`)
+var negative = lazyre.New(`^-(?:\d+|\d*\.\d+)$`)
 
 func option(token string, g *schema.Grammar) (optional, []string, bool) {
 	if token == "-" || !strings.HasPrefix(token, "-") {

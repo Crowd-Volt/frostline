@@ -2,11 +2,12 @@ package schema
 
 import (
 	"errors"
-	"regexp"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
-var launchEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var launchEnvName = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // loaderEnvPrefix is mldr's reserved variable prefix, case-sensitive like its strncmp; exec --env refuses it too.
 const loaderEnvPrefix = "__mldr_"

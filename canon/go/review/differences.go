@@ -3,8 +3,9 @@ package review
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
+
+	"frostline/domain/lazyre"
 )
 
 // cover is something drawn differently for a reason of its own, which may show through or over something else.
@@ -194,7 +195,7 @@ func (c *pair) elements() []move {
 }
 
 // writes is a class that draws words.
-var writes = regexp.MustCompile(`Label|Text|Paragraph`) //nolint:gochecknoglobals // a constant pattern
+var writes = lazyre.New(`Label|Text|Paragraph`) //nolint:gochecknoglobals // a constant pattern
 
 // resized is whether a width or a height is another one. Less than a point is rounding, but not of something that is thin itself.
 func resized(was, is float64) bool {

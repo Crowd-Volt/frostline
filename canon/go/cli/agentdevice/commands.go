@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // supported is every command slice 1 serves; any other command (and every method but agent_device.command and the lease
@@ -337,10 +338,10 @@ func cmdCapabilities(ctx context.Context, a *Adapter, _ *session, _ *commandPara
 }
 
 // appNamePattern is an app name `open` accepts: a catalog name, display name or bundle id, never a path, URL or option.
-var appNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$`)
+var appNamePattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$`)
 
 // bundleIDPattern is the bundle id passed to `up`.
-var bundleIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$`)
+var bundleIDPattern = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$`)
 
 // openName checks an `open` positional before anything runs: a path, URL, `..` or option-like word is refused.
 func openName(positionals []string) (string, *rpcError) {

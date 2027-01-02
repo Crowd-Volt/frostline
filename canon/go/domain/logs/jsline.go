@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/observe"
 	"frostline/domain/redact"
 )
@@ -39,7 +40,7 @@ const (
 	fileTail     = 120
 )
 
-var methodName = regexp.MustCompile(`^[A-Z]{1,16}$`)
+var methodName = lazyre.New(`^[A-Z]{1,16}$`)
 
 // Row is one console row as it was written, with the keys a line shows.
 type Row struct {

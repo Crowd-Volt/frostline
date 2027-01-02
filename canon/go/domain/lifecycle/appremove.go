@@ -1,16 +1,16 @@
 package lifecycle
 
 import (
-	"regexp"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/observe"
 )
 
 // The rules of `frostline app remove` that need no host: which registry app a name means. They are
 // frostline_human.resolve_registry_app and _resolve_in, which `up`, `relaunch` and `remove` share.
 
-var nonAlnum = regexp.MustCompile(`[^0-9a-z]+`)
+var nonAlnum = lazyre.New(`[^0-9a-z]+`)
 
 // Norm is frostline_human.norm: the name case-folded as str.casefold does (sharp s is ss, the fi ligature fi; REVIEW-1785 B2),
 // then everything but ASCII letters and digits left out.

@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sync"
 	"syscall"
@@ -21,6 +20,7 @@ import (
 
 	"frostline/api/https"
 	"frostline/api/wire"
+	"frostline/domain/lazyre"
 	"frostline/ports"
 )
 
@@ -51,9 +51,9 @@ var (
 	// ErrNoToken reports a revoke of a name the store does not hold.
 	ErrNoToken = errors.New("serve: no such token")
 
-	tokenName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-	tokenText = regexp.MustCompile(`^flt_[A-Za-z0-9_-]{43}$`)
-	deviceRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	tokenName = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	tokenText = lazyre.New(`^flt_[A-Za-z0-9_-]{43}$`)
+	deviceRe  = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 )
 
 // TokenInfo is a token without its secret: what the member sees in token ls and what a grant is built from.

@@ -1,10 +1,11 @@
 package runverbs
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"frostline/domain/lazyre"
 )
 
 // nextMax is the most code points of a hint a script reads; a longer one is dropped. Our longest, for a device that another agent session
@@ -13,12 +14,12 @@ const nextMax = 400
 
 // hostPathPattern is frostline_run._HOST_PATH with Python's Unicode \s and \w: a path that starts at the root, the home
 // folder or a relative step, or one of the box's well-known top folders.
-var hostPathPattern = regexp.MustCompile( //nolint:gochecknoglobals // a compiled constant
+var hostPathPattern = lazyre.New( //nolint:gochecknoglobals // a compiled constant
 	"(?:^|[\\t-\\r\\x{1C}-\\x{20}\\x{85}\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}=(\"'`:,])(?:~|\\.{1,2})?/[\\p{L}\\p{N}_.@%+~-]" +
 		"|/(?:home|root|etc|var|tmp|opt|usr|Users|mnt|srv|run|proc|dev|Volumes|private)/")
 
 // sudoPattern is the word sudo in any case (Python's re.IGNORECASE: ſ is an s); the word boundaries are checked apart.
-var sudoPattern = regexp.MustCompile(`(?i)sudo`) //nolint:gochecknoglobals // a compiled constant
+var sudoPattern = lazyre.New(`(?i)sudo`) //nolint:gochecknoglobals // a compiled constant
 
 // safeNext is frostline_run.safe_next: VALUE as a hint a script may read, or false. Control, format (BiDi) and line-separator
 // characters are removed, runs of space folded; a hint longer than nextMax, one naming a host path, or (for a member) an admin-only
