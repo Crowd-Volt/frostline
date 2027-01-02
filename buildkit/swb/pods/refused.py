@@ -42,6 +42,9 @@ def advice(folder, said):
         if 'expo' in ((read_json(app / 'package.json') or {}).get('dependencies') or ()):
             return 'There is no Xcode project in %s. `npx expo prebuild --platform ios --clean` in %s deletes that folder and makes it anew, with one' % (folder, app)
         return 'There is no Xcode project in %s. %s' % (folder, not_there.do_as_they_say(not_there.top_of(folder), ['xcodeproj', 'xcodegen']))
+    podfile = Path(folder) / 'Podfile'
+    if '[!] The Podfile does not contain any dependencies.' in said and podfile.is_file() and not podfile.read_text(errors='replace').strip() and (Path(folder).parent / 'pubspec.yaml').is_file():
+        return "%s is empty, so no plug-in of Flutter gets into the app. Delete it: the next build writes Flutter's own" % podfile
     if WRONG.search(said):
         return 'The Podfile itself is wrong there, and CocoaPods refuses it on a Mac too. Mend that line, then build again'
     target, locked = NO_TARGET.search(said), LOCKED.search(said)

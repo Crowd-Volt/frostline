@@ -35,6 +35,7 @@ OLD_DART = re.compile(r'The current Dart SDK version is (\d+\.\d+\.\d+)\S*\n(?:.
 NO_FILE = re.compile(r"Error when reading '([^']+\.dart)': No such file or directory")
 NO_ARM64 = re.compile(r'^(.*\bEXCLUDED_ARCHS\[sdk=iphonesimulator\*\]=.*?) arm64\b', re.M)
 NO_FLAVOR = re.compile(r'\breportFlavorNotFoundAndExit\b|\bspecify a --flavor option\b')
+NO_PLUGIN = re.compile(r"/GeneratedPluginRegistrant\.(?:m|swift):\d+:\d+: error: (?:module '\w+' not found|no such module '\w+'|'[^'\n]+' file not found)")
 NO_ASSET = re.compile(r'No file or variants found for asset: (\S+?)\.?(?:\\n|\s|$)')
 OWN_ERROR = re.compile(r'^ *(?:.*: )?lib/\S+\.dart:\d+:\d+: Error: ', re.M)
 
@@ -117,6 +118,10 @@ class App:
         gone = NO_FILE.findall(log)
         if any(Path(one).name == 'firebase_options.dart' for one in gone):
             return '%s belongs to a Firebase project, and the one of the author is not in the repository. `flutterfire configure` makes the file for a project of yours' % gone[0]
+        podfile = self.ios / 'Podfile'
+        if NO_PLUGIN.search(said) and podfile.is_file() and 'flutter' not in podfile.read_text(errors='replace').lower():
+            return ("%s does not install Flutter's plug-ins, so Xcode stops here too. If nothing in it is yours, delete it: the next build writes Flutter's own. Else take the lines with "
+                    'flutter_root, podhelper and flutter_install_all_ios_pods out of the Podfile of a new app (`flutter create`)' % podfile)
         text = not_there.missing(self.root, [self.root / one for one in gone + NO_ASSET.findall(said)])
         if text or not OWN_ERROR.search(said):
             return text

@@ -192,6 +192,15 @@ class Refused(Case):
     def advice(self, said=SAID):
         return load('swb/pods/refused.py').advice(self.dir / 'ios', said)
 
+    def test_an_empty_podfile_in_a_flutter_app(self):
+        said = '[!] Could not automatically select an Xcode workspace.\n\n[!] The Podfile does not contain any dependencies.\n'
+        podfile = self.file('ios/Podfile', '\n')
+        self.assertIsNone(self.advice(said), 'not an app of Flutter')
+        self.file('pubspec.yaml', 'name: app\n')
+        self.assertRegex(self.advice(said), r"^\S+/ios/Podfile is empty, so no plug-in of Flutter gets into the app\. Delete it: the next build writes Flutter's own$")
+        podfile.write_text("target 'Runner' do\nend\n")
+        self.assertIsNone(self.advice(said))
+
     def test_the_ios_that_a_pod_needs(self):
         spec = self.dir / 'ios/.symlinks/plugins/work_one/ios/work_one.podspec'
         for line, wants in (("s.platform = :ios, '14.0'", '14.0'), ('s.ios.deployment_target = "15.1"', '15.1')):

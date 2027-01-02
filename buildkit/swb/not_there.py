@@ -10,7 +10,9 @@ from xml.etree import ElementTree
 
 FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
 FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
-                       r"|Unable to open base configuration reference file '([^']+)'")
+                       r"|Unable to open base configuration reference file '([^']+)'"
+                       r"|error: No such file or directory: '(/[^'\n]+)'|error: Run custom shell script '[^'\n]*': (/[^\n]+?) \(No such file or directory\)")
+RUSTS_FILE = re.compile(r"\berror: couldn't read `([^`\n]+)`: No such file or directory")
 KOTLINS_LIBRARY = re.compile(r"Could not find '([^'/]+\.a)' binary in neither of \[(/[^\]]+)\]")
 NO_HEADER = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '([^'\n]+\.(?:h|hpp))' file not found", re.M)
 NO_SYMBOL = re.compile(r'ld64\.lld: error: undefined symbol: ([A-Za-z]\w*)$', re.M)      # a name in C: those of Swift, C++ and Objective-C have other signs in them
@@ -193,6 +195,13 @@ def package_gone(folder, said, log):
 def gone_files(folder, said, log):
     return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)]
                    + ['%s/%s' % (places.split(',')[0], name) for name, places in KOTLINS_LIBRARY.findall(said)], log)
+
+
+def gone_in_rust(folder, said, log):
+    """The compiler of Rust names a file as its crate does"""
+    names = RUSTS_FILE.findall(said)
+    crates = [one.parent for one in files(top_of(folder), 6, lambda one: one.name == 'Cargo.toml')] if names else []
+    return missing(folder, [path for name in names for path in (crate / name for crate in crates) if path.parent.is_dir()], log)
 
 
 def no_header(folder, said, log):
