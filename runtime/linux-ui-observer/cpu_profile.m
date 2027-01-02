@@ -28,6 +28,8 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "linux_time.h"
+
 enum {
     DEEP = 256,          // callers of one look
     KNOWN = 1024,        // threads
@@ -43,16 +45,7 @@ enum {
 #define ADDRESS ((1ull << 47) - 1)     // of a pointer, the bits that are its place: the rest is a signature
 
 // ---------- Linux, without the app's libraries
-enum { L_OPENAT = 56, L_CLOSE = 57, L_GETDENTS64 = 61, L_PREAD64 = 67, L_NANOSLEEP = 101, L_CLOCK_GETTIME = 113, L_GETPID = 172, L_GETTID = 178, L_PROCESS_VM_READV = 270 };
-static long linux_call(long number, long a, long b, long c, long d) {
-    register long x8 __asm__("x8") = number;
-    register long x0 __asm__("x0") = a;
-    register long x1 __asm__("x1") = b;
-    register long x2 __asm__("x2") = c;
-    register long x3 __asm__("x3") = d;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory", "cc");
-    return x0;
-}
+enum { L_OPENAT = 56, L_CLOSE = 57, L_GETDENTS64 = 61, L_PREAD64 = 67, L_GETPID = 172, L_GETTID = 178, L_PROCESS_VM_READV = 270 };
 /* LENGTH bytes at FROM, wherever that is: how many could be read, or less than 0. Nothing faults. */
 static long read_here(long pid, uintptr_t from, void *into, size_t length) {
     struct { uintptr_t base; size_t length; } here = {(uintptr_t)into, length}, there = {from, length};
@@ -66,22 +59,7 @@ static long read_here(long pid, uintptr_t from, void *into, size_t length) {
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory", "cc");
     return x0;
 }
-typedef struct { int64_t s, ns; } LinuxTime;
-static double host_ms(void) {
-    LinuxTime t = {0};
-    linux_call(L_CLOCK_GETTIME, 1, (long)&t, 0, 0);
-    return t.s * 1e3 + t.ns / 1e6;
-}
-static double cpu_ms(void) {
-    LinuxTime t = {0};
-    linux_call(L_CLOCK_GETTIME, 2 /* CLOCK_PROCESS_CPUTIME_ID */, (long)&t, 0, 0);
-    return t.s * 1e3 + t.ns / 1e6;
-}
-static void host_sleep(double ms) {
-    if (ms <= 0) return;
-    LinuxTime t = {(int64_t)(ms / 1e3), (int64_t)((ms - (int64_t)(ms / 1e3) * 1e3) * 1e6)};
-    linux_call(L_NANOSLEEP, (long)&t, 0, 0, 0);
-}
+static double cpu_ms(void) { return linux_ms(2 /* CLOCK_PROCESS_CPUTIME_ID */); }
 static int open_read(const char *path) { return (int)linux_call(L_OPENAT, -100, (long)path, 02000000 /* O_CLOEXEC */, 0); }
 
 // ---------- the app's threads, as Linux and as Mach know them: a thread's pthread number is its Linux number

@@ -9,6 +9,9 @@ one odd place each (a packed cache, a closure that waits, a thread's own memory,
   who            an object in a dictionary: the way leads up to the global that holds it
   rounds         a page that a timer still holds: one more after each round, not called lost, and the function that made it
   hurry          ten looks while some hundred threads a second begin and end: the app goes on, and nothing of it is called lost that was not before
+  stop alone     `stop` without a `start` is refused, and the app did not stand still for it
+  held clock     while `frame freeze` holds the app's clock a look answers, and `frame step` and `frame resume` still work
+  large          blocks that take longer than an app may stand still: the look is given up, and the app, which closes them at once, goes on
   the app        ten looks more, then ten taps, all answered; how long it stood still at a look
 Exit 0 when all hold. It starts and ends the device NAME (memory-try), and touches no other."""
 
@@ -16,6 +19,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 
 # button, how often it is tapped, the type it loses, the properties its ring goes through
 PLANTED = (
@@ -109,9 +113,24 @@ def main() -> int:
         phone("tap", "Hurry")
         check("hurry", all(got.get("ok") for got in looks) and not new, new=new, stood_still_ms=[got.get("stood_still_ms") for got in looks])
 
+        alone = phone("device", "memory", "stop")
+        check("stop alone", alone.get("error") == "not-found", error=alone.get("error"), message=alone.get("message"))
+
+        frozen, began = phone("frame", "freeze"), time.monotonic()
+        looked, took = phone("device", "memory"), time.monotonic() - began
+        step, resumed = phone("frame", "step", "3"), phone("frame", "resume")
+        check("held clock", frozen.get("ok") and looked.get("ok") and took < 20 and step.get("ok") and resumed.get("ok") and phone("tap", "Given").get("ok"),
+              seconds=round(took, 1), stood=looked.get("stood_still_ms"), said=[x.get("message") for x in (frozen, looked, step, resumed)])
+
         stood = [memory().get("stood_still_ms") for _ in range(10)]
         answered = sum(bool(phone("tap", ("Ring", "Given")[n % 2]).get("ok")) for n in range(10))
         check("the app", answered == 10, answered=answered, stood_still_ms=stood)
+
+        made, began = phone("tap", "Large"), time.monotonic()      # the last: on a build with the fault the app is gone after it
+        given_up, took = phone("device", "memory"), time.monotonic() - began
+        after = phone("tap", "Given")
+        check("large", made.get("ok") and given_up.get("error") == "timeout" and after.get("ok"), seconds=round(took, 1), error=given_up.get("error"),
+              message=given_up.get("message"), then=after.get("message"))
     finally:
         phone("down", "--wait", "--no-refill")
     print("RESULT", "right" if not wrong else "wrong: " + ", ".join(wrong))

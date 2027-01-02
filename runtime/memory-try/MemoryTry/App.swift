@@ -153,6 +153,32 @@ final class Pictures: NSObject {
 }
 @MainActor var pictures: Pictures?
 
+// 5. Three blocks so large that the walk through them takes longer than an app may stand still. 3 GB each by address, the same 16 MB behind all of it. As
+// soon as the app runs again after such a look it closes them, as another app would give them back
+nonisolated(unsafe) var large: [UnsafeMutableRawPointer] = []
+func makeLarge() {
+  let size = 3 << 30, piece = 16 << 20, name = NSTemporaryDirectory() + "large", file = open(name, O_RDWR | O_CREAT, 0o600)
+  unlink(name)
+  ftruncate(file, off_t(piece))
+  for _ in 0..<3 {
+    let at = malloc(size)!
+    for offset in stride(from: 0, to: size, by: piece) { mmap(at + offset, piece, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file, 0) }
+    large.append(at)
+  }
+  for i in 0..<(piece / 8) { (large[0] + i * 8).storeBytes(of: UInt(bitPattern: large[i % 3]) &+ UInt(i * 8), as: UInt.self) }
+  close(file)
+  Thread.detachNewThread {
+    var last = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+    while true {
+      usleep(1000)
+      let now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      if now - last > 5_000_000_000 { break }
+      last = now
+    }
+    large.forEach { mprotect($0, size, PROT_NONE) }
+  }
+}
+
 final class Count: ObservableObject { @Published var made = 0 }
 
 @main struct Try: App {
@@ -180,6 +206,10 @@ final class Count: ObservableObject { @Published var made = 0 }
         Button("Hurry") {
           hurry.toggle()
           if hurry { shortThreads() }
+          count.made += 1
+        }
+        Button("Large") {
+          makeLarge()
           count.made += 1
         }
         Button("Odd") {

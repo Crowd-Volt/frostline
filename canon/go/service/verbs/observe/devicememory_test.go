@@ -26,7 +26,7 @@ func TestMemoryAsksTheAppAndKeepsNothingOfIt(t *testing.T) {
 	for args, asked := range map[string][]string{
 		`{}`:                          {"memory-look "},
 		`{"change":"start"}`:          {"memory-note ", "memory-look "},
-		`{"change":"stop"}`:           {"memory-look ", "memory-end "},
+		`{"change":"stop"}`:           {`memory-look {"rounds":true}`, "memory-end "},
 		`{"who":["Page","Demo.Row"]}`: {`memory-look {"who":["Page","Demo.Row"]}`},
 	} {
 		device := looksAtMemory("")
@@ -52,6 +52,10 @@ func TestMemoryRefusals(t *testing.T) {
 		if got := newRig(looksAtMemory(status)).serve(t, "device memory", `{}`); got.str("error") != want {
 			t.Errorf("%s: %s", status, got.stdout)
 		}
+	}
+	none := looksAtMemory("not-running")
+	if got := newRig(none).serve(t, "device memory", `{"change":"stop"}`); got.str("error") != "not-found" || !slices.Equal(none.asked, []string{`memory-look {"rounds":true}`}) {
+		t.Errorf("stop without a start: %s asked %q", got.stdout, none.asked)
 	}
 	tested, gone := looksAtMemory(""), looksAtMemory("")
 	tested.session, gone.exited = ports.URLSession{UnderTest: true}, true

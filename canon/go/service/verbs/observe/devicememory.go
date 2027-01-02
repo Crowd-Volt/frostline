@@ -57,9 +57,16 @@ func (v *Verbs) memory(ctx context.Context, c *service.Request) (service.Reply, 
 			return r.failed(f), nil
 		}
 	}
-	argument := ""
+	asks := map[string]any{}
 	if len(args.Who) != 0 {
-		argument = string(encode(map[string]any{"who": args.Who}))
+		asks["who"] = args.Who
+	}
+	if word == "stop" { // without rounds the app says so and does not stand still for a look
+		asks["rounds"] = true
+	}
+	argument := ""
+	if len(asks) != 0 {
+		argument = string(encode(asks))
 	}
 	raw, f := memorySay(ctx, device, "memory-look", argument, memoryAskWait)
 	if f != nil {

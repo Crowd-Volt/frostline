@@ -28,6 +28,8 @@
 #include <stdatomic.h>
 #include <sys/mman.h>
 
+#include "linux_time.h"
+
 NSString *fl_plain_name(const char *symbol);                   // cpu_profile.m: a Swift symbol as it was written
 NSString *fl_function_name(uint64_t p, BOOL *apps);            // cpu_profile.m: the function that holds an address, and whether it is the app's
 
@@ -82,7 +84,6 @@ static struct {
     BOOL twice;
 } *was;
 static uint32_t wases;
-static double msNow(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e6; }
 
 static struct {
     void *at;
@@ -220,6 +221,11 @@ static BOOL whole(uint64_t p, uint64_t n) {
     uint32_t b = blockAt(p);
     return b && blocks[b - 1].at == p && n <= blocks[b - 1].size;
 }
+// Once the app goes on, what we read can be gone within HANDS_OFF_MS, and one block may be larger than we get through in that time. So whoever goes
+// through a block asks again at every MB of it
+static BOOL over(void);
+static inline BOOL overAt(const void *p) { return !((uint64_t)p & 0xfffff) && over(); } // for a walk in steps of 1 or 8 bytes
+static inline BOOL overNow(uint64_t turn) { return !(turn & 0x7fff) && over(); }
 static BOOL readWeak(
     void) {
         // 64 tables of 64 bytes: a lock, the counts, then {entries, how many, mask, farthest}. An entry: the object and up to four variables, or a
@@ -233,11 +239,12 @@ static BOOL readWeak(
         if (!e) continue;
         if (mask > 1 << 24 || !whole(e, (mask + 1) * 40)) return NO;
         for (uint64_t k = 0; k <= mask; k++) {
+            if (overNow(k)) return NO;
             const uint64_t *w = (const uint64_t *)(e + k * 40);
             if (!w[0]) continue;
             if ((w[2] & 3) == 2) {
                 if (w[3] > 1 << 24 || !whole(w[1], (w[3] + 1) * 8)) continue;
-                for (uint64_t j = 0; j <= w[3]; j++) addSlot(-((uint64_t *)w[1])[j]);
+                for (uint64_t j = 0; j <= w[3] && !overNow(j); j++) addSlot(-((uint64_t *)w[1])[j]);
             } else
                 for (int j = 1; j < 5; j++) addSlot(-w[j]);
         }
@@ -280,7 +287,6 @@ static inline uint64_t attachedAt(uint32_t i, uint32_t k) {
     const uint64_t *w = (const uint64_t *)(blocks[i].at + k * 24);
     return !w[0] || w[0] >= ~0ull << 13 || !(w[1] & 0xff) || w[1] > 0x1ffff ? 0 : w[2];
 }
-static BOOL over(void);
 static void follow(void) {
     static uint32_t turn;
     while (nexts < tops) {
@@ -290,7 +296,7 @@ static void follow(void) {
         }
         uint32_t i = todo[nexts++];
         if (flag[i] & OWNED) {
-            for (uint32_t k = 0; k < blocks[i].size / 24; k++) {
+            for (uint32_t k = 0; k < blocks[i].size / 24 && !overNow(k); k++) {
                 uint32_t b = blockAt(attachedAt(i, k));
                 if (b) reach(b - 1, blocks[i].at + k * 24 + 16);
             }
@@ -298,7 +304,7 @@ static void follow(void) {
         }
         uint64_t *w = (uint64_t *)blocks[i].at, *e = (uint64_t *)(endOf(i) & ~7ull);
         if (flag[i] & SIDE) w++; // a weak reference holds the side table, not the object
-        for (; w < e; w++) {
+        for (; w < e && !overAt(w); w++) {
             uint32_t b = blockAt(*w);
             if (b && !(flag[b - 1] & REACHED) && !(weakKnown && isWeak((uint64_t)w))) reach(b - 1, (uint64_t)w);
         }
@@ -307,7 +313,7 @@ static void follow(void) {
     }
 }
 static void from(uint64_t a, uint64_t e, uint64_t away) {
-    for (uint64_t *w = (uint64_t *)((a + 7) & ~7ull); w + 1 <= (uint64_t *)e; w++) {
+    for (uint64_t *w = (uint64_t *)((a + 7) & ~7ull); w + 1 <= (uint64_t *)e && !overAt(w); w++) {
         uint32_t b = blockAt(*w);
         if (b && !(flag[b - 1] & REACHED) && !(weakKnown && isWeak((uint64_t)w + away))) reach(b - 1, (uint64_t)w + away);
     }
@@ -371,7 +377,7 @@ static void openOwners(void) { // before anything is followed: the table itself 
     ownersMany = blocks[b - 1].size / 32;
     flag[b - 1] |= REACHED | PACKED;
     ledBy[b - 1] = ownersAt;
-    for (uint64_t i = 0; i < ownersMany; i++) {
+    for (uint64_t i = 0; i < ownersMany && !overNow(i); i++) {
         const uint64_t *w = (const uint64_t *)(t + i * 32);
         uint32_t o = w[0] > 2 ? blockAt(w[1]) : 0;
         if (o && blocks[o - 1].at == w[1]) flag[o - 1] |= OWNED | PACKED;
@@ -380,7 +386,7 @@ static void openOwners(void) { // before anything is followed: the table itself 
 static BOOL goOwners(void) {
     if (!ownersTable) return NO;
     BOOL more = NO;
-    for (uint64_t i = 0; i < ownersMany; i++) {
+    for (uint64_t i = 0; i < ownersMany && !overNow(i); i++) {
         const uint64_t *w = (const uint64_t *)(ownersTable + i * 32);
         if (w[0] <= 2) continue;
         uint32_t b = blockAt(w[1]);
@@ -410,6 +416,7 @@ static void packed(void) {
             const uint64_t *w = (const uint64_t *)blocks[i].at, *e = w + blocks[i].size / 8 - 1;
             uint64_t x = *w;
             for (; w < e; w++) {
+                if (overAt(w)) return;
                 uint64_t y = w[1];
                 if (!(x >> 8 | y << 8)) {
                     x = y;
@@ -515,7 +522,7 @@ static void findWork(void) {
     static int mark;
     static uint64_t at[MANY];
     if (workAt) return;
-    double a = msNow();
+    double a = host_ms();
     uint64_t *r = (uint64_t *)piece;
     int n = 0;
     dispatch_queue_t q = dispatch_queue_create("frostline.memory", NULL);
@@ -535,7 +542,7 @@ static void findWork(void) {
     for (int i = 0; i < n; i++) given += copied(at[i], 64) && !r[0] && r[5] == (uint64_t)&mark;
     if (n) workAt = at[0];
     zeroIsDone = given > 0;
-    doneMs = zeroIsDone ? msNow() - a : -1;
+    doneMs = zeroIsDone ? host_ms() - a : -1;
 }
 static BOOL readable(uint64_t p, size_t n);
 static BOOL isWork(Region *g) {
@@ -547,6 +554,7 @@ static void findKept(uint64_t from) {
     uint64_t there;
     for (int i = 0; i < stacks; i++)
         for (uint64_t at = stack[i].self & ~7ull, e = at + 0x1000; stack[i].self && at < e; at += 8) {
+            if (over()) return;
             if ((!(at & 4095) || at == (stack[i].self & ~7ull)) &&
                 (!readable(at, 8) || pread(mapFile, &there, 8, (at >> 12) * 8) != 8 || !(there >> 62)))
                 break; // the thread may have ended since
@@ -659,18 +667,18 @@ static void letGo(void) {
 static BOOL over(void) { return atomic_load_explicit(&stand, memory_order_relaxed) == OVER; }
 static void *guard(void *port) {
     *(_Atomic thread_t *)port = mach_thread_self();
-    while (atomic_load(&stand) == NOTHING) usleep(200);
-    double from1 = msNow();
+    while (atomic_load(&stand) == NOTHING) host_sleep(.2);
+    double from1 = host_ms();
     while (atomic_load(&stand) == STANDS) {
-        if (msNow() - from1 > LONGEST_MS) {
+        if (host_ms() - from1 > LONGEST_MS) {
             int x = STANDS;
             if (atomic_compare_exchange_strong(&stand, &x, OVER)) {
-                for (from1 = msNow(); over() && msNow() - from1 < HANDS_OFF_MS;) usleep(200);
+                for (from1 = host_ms(); over() && host_ms() - from1 < HANDS_OFF_MS;) host_sleep(.2);
                 letGo();
             }
             break;
         }
-        usleep(5000);
+        host_sleep(5);
     }
     return NULL;
 }
@@ -825,16 +833,16 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     atomic_store(&all0n, 0);
     atomic_store(&stand, NOTHING);
     BOOL watched = !pthread_create(&w1, NULL, guard, (void *)&watcher);
-    while (watched && !atomic_load(&watcher)) usleep(200);
+    while (watched && !atomic_load(&watcher)) host_sleep(.2);
     thread_t watch = watcher;
     readStacks();
-    double a = msNow();
+    double a = host_ms();
     atomic_store(&stand, STANDS);
     for (unsigned i = 0; i < zones; i++) {
         malloc_zone_t *q = (malloc_zone_t *)z[i];
         if (q->introspect && q->introspect->force_lock) q->introspect->force_lock(q);
     }
-    double b = msNow();
+    double b = host_ms();
     r.lockMs = b - a;
     for (BOOL born = YES; born && !over(); asks++) { // one that still ran may have made another: until a list has nobody new in it
         if (asks == ROUNDS || task_threads(mach_task_self(), &list[asks], &listed[asks])) {
@@ -858,7 +866,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     }
     if (over()) letGo();
     r.threads = nt;
-    a = msNow();
+    a = host_ms();
     r.stopMs = a - b;
     for (unsigned i = 0; i < zones; i++) {
         malloc_zone_t *q = (malloc_zone_t *)z[i];
@@ -871,7 +879,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
         malloc_zone_t *q = (malloc_zone_t *)z[i];
         if (q->introspect && q->introspect->force_unlock) q->introspect->force_unlock(q);
     } // from here on nothing of ours is held: whatever becomes of us, the guard can let the app go on
-    b = msNow();
+    b = host_ms();
     r.listMs = b - a;
     if (over()) goto out;
     sortBlocks();
@@ -921,7 +929,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     } // the symbol is the table, or says where it is
     r.weak = weakKnown ? slots : 0;
     if (over()) goto out;
-    a = msNow();
+    a = host_ms();
     r.sortMs = a - b;
     // Where a program can start from: the threads' registers and stacks as far as they are in use, then all memory that can be written and is neither
     // the allocator's nor ours
@@ -980,7 +988,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     r.unread = unread;
     r.scannedBytes -= skipped;
     r.skipped = skipped;
-    b = msNow();
+    b = host_ms();
     r.rootMs = b - a;
     follow();
     do {
@@ -989,7 +997,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
     } while (!over() && goOwners());
     r.between = between;
     if (over()) goto out;
-    a = msNow();
+    a = host_ms();
     r.followMs = a - b;
     for (uint32_t i = 0; i < wases; i++) {
         uint32_t x = blockAt(was[i].at);
@@ -1021,7 +1029,7 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
             if (mark0[k] == 0x400) mark0[k] = 0x400 | (*(uint64_t *)(m - 16) & 0x7fffffffffffull) << 12;
         } // Swift's closures and boxes: 0x400, and the function that ends them
         if (flag[i] & OWNED) {
-            for (uint32_t q = 0; q < blocks[i].size / 24 && edges < EDGES; q++) {
+            for (uint32_t q = 0; q < blocks[i].size / 24 && edges < EDGES && !overNow(q); q++) {
                 uint64_t v = attachedAt(i, q);
                 uint32_t x = blockAt(v);
                 if (x && todo[x - 1] != UINT32_MAX)
@@ -1029,7 +1037,8 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
             }
             continue;
         }
-        for (uint32_t o = flag[i] & SIDE ? 8 : 0, step = blocks[i].class || flag[i] & (SIDE | POOL) ? 8 : 1; o + 8 <= blocks[i].size && edges < EDGES;
+        for (uint32_t o = flag[i] & SIDE ? 8 : 0, step = blocks[i].class || flag[i] & (SIDE | POOL) ? 8 : 1; o + 8 <= blocks[i].size && edges < EDGES &&
+             !overAt((char *)w + o);
              o += step) {
             uint64_t v;
             memcpy(&v, (char *)w + o, 8);
@@ -1040,13 +1049,13 @@ static Report look(uint64_t myStack, uint32_t *classCount, uint64_t *classBytes)
                 edge[edges++] = (Edge){k, k, o, (uint32_t)((v & 0x7fffffffffffull) - blocks[i].at)};
         }
     }
-    for (uint64_t i = 0; ownersTable && i < ownersMany && edges < EDGES; i++) {
+    for (uint64_t i = 0; ownersTable && i < ownersMany && edges < EDGES && !overNow(i); i++) {
         const uint64_t *w = (const uint64_t *)(ownersTable + i * 32);
         if (w[0] <= 2) continue;
         uint32_t o = blockAt(-w[0]), b1 = blockAt(w[1]);
         if (o && b1 && todo[o - 1] != UINT32_MAX && todo[b1 - 1] != UINT32_MAX) edge[edges++] = (Edge){todo[o - 1], todo[b1 - 1], ATTACHED, 0};
     }
-    b = msNow();
+    b = host_ms();
     r.lostMs = b - a;
 out:
     r.over = atomic_exchange(&stand, NOTHING + 3) == OVER;
@@ -1278,7 +1287,7 @@ static void answer(uint64_t myStack, NSArray *who, NSMutableDictionary *result) 
     Report r = {0};
     double stood = 0;
     for (int turn = 0; turn < 2 && !r.over; turn++) {
-        if (turn) usleep(500000);
+        if (turn) host_sleep(500);
         memset(pages, 0, PAGES * sizeof *pages);
         memset(count, 0, (nc + 1) * sizeof *count);
         memset(bytes, 0, (nc + 1) * sizeof *bytes);
@@ -1398,7 +1407,7 @@ static void answer(uint64_t myStack, NSArray *who, NSMutableDictionary *result) 
 }
 
 /* The host's commands, off the main thread, one at a time (the lock).
- *   memory-look JSON    two looks; {"who": [type, ...]} asks for the holders of these types
+ *   memory-look JSON    two looks; {"who": [type, ...]} asks for the holders of these types; with {"rounds": true} only while rounds are counted
  *   memory-note         from here on each look is a round, and the app notes where each block is made
  *   memory-end          ends that */
 void fl_memory_command(NSString *verb, NSString *argument, NSMutableDictionary *result) {
@@ -1414,10 +1423,16 @@ void fl_memory_command(NSString *verb, NSString *argument, NSMutableDictionary *
         stopNoting();
     } else {
         NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[argument dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data options:0 error:NULL];
+        if (![o isKindOfClass:NSDictionary.class]) o = nil;
+        if (o[@"rounds"] && !rounds) {      // the last look of rounds that nobody counts: the app does not stand still for it
+            result[@"status"] = @"not-running";
+            pthread_mutex_unlock(&one);
+            return;
+        }
         mapFile = open("/Volumes/SystemRoot/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
         regionFile = open("/Volumes/SystemRoot/proc/self/maps", O_RDONLY | O_CLOEXEC);
         if (!ready()) result[@"status"] = @"no-memory";
-        else @autoreleasepool { answer((uint64_t)__builtin_frame_address(0), [o isKindOfClass:NSDictionary.class] ? o[@"who"] : nil, result); }
+        else @autoreleasepool { answer((uint64_t)__builtin_frame_address(0), o[@"who"], result); }
         if (mapFile >= 0) close(mapFile);
         if (regionFile >= 0) close(regionFile);
         mapFile = regionFile = -1;
