@@ -5,9 +5,10 @@ require 'open3'
 # A Mac's tar takes the names of files as patterns, and it keeps quiet about what a Mac wrote into an archive beside the files. Expo asks /usr/bin/tar for
 # '*.xcframework/Info.plist', and reads what tar prints as a part of the file. GNU tar needs --wildcards for the one and two words for the other. The second word
 # also leaves out the ._NAME files with a Mac's own data: with one of them beside its only folder, a pod was unpacked in the wrong place and installed empty.
+# All of them stand in TAR_OPTIONS too, for the tar that a Makefile or a script of a pod starts, as that of media_kit does.
 module BuildkitTar
   WITH_VALUE = 'bCfgHKLNTVX'.freeze                     # the letters of GNU tar's options that take the next word
-  QUIET = ['--warning=no-unknown-keyword', '--exclude=._*'].freeze
+  AS_ON_A_MAC = ['--wildcards', '--warning=no-unknown-keyword', '--exclude=._*'].freeze
 
   def self.words(all)
     env, command = all.partition { |one| one.is_a?(Hash) }
@@ -17,7 +18,7 @@ module BuildkitTar
     env + [first, '--wildcards'] + rest
   end
 end
-ENV['TAR_OPTIONS'] = [ENV['TAR_OPTIONS'], *BuildkitTar::QUIET.reject { |one| ENV['TAR_OPTIONS'].to_s.split.include?(one) }].compact.join(' ')
+ENV['TAR_OPTIONS'] = [ENV['TAR_OPTIONS'], *BuildkitTar::AS_ON_A_MAC.reject { |one| ENV['TAR_OPTIONS'].to_s.split.include?(one) }].compact.join(' ')
 Open3.singleton_class.prepend(Module.new do
   %i[capture2e capture2 capture3 popen3 popen2 popen2e].each { |name| define_method(name) { |*all, **more, &block| super(*BuildkitTar.words(all), **more, &block) } }
 end)
