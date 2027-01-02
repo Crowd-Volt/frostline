@@ -307,8 +307,17 @@ class Ruby(Case):
             puts [Dir.children('out'), Dir.children('out/Pod-1'), said, status.success?, Dir.glob('one/**/*.plist')].to_json''')
         self.assertEqual(found, [['Pod-1'], ['a.xcframework'], '', True, ['one/Pod-1/a.xcframework/Info.plist']])
 
+    def test_a_pattern_that_a_makefile_of_a_pod_gives_to_tar(self):
+        for name in ('lib-1/one/a.h', 'lib-1/one/b.c', 'lib-1/two/c.h'):
+            self.file(name, 'x')
+        with tarfile.open(self.dir / 'lib.tgz', 'w:gz') as made:
+            made.add(self.dir / 'lib-1', 'lib-1')
+        self.file('Makefile', "all:\n\tmkdir out\n\ttar -xf lib.tgz --strip-components 2 -C out/ 'lib-*/one/*.h'\n\ttar -czf new.tgz out\n\ttar -tzf new.tgz\n")
+        found = self.ruby("said = `make -s`; puts [$?.success?, Dir.children('out'), said.split].to_json")
+        self.assertEqual(found, [True, ['a.h'], ['out/', 'out/a.h']])
+
     def test_options_for_tar_that_were_there(self):
-        self.assertEqual(self.ruby('puts ENV["TAR_OPTIONS"].to_json', TAR_OPTIONS='--exclude A --exclude B'), '--exclude A --exclude B --warning=no-unknown-keyword --exclude=._*')
+        self.assertEqual(self.ruby('puts ENV["TAR_OPTIONS"].to_json', TAR_OPTIONS='--exclude A --exclude B'), '--exclude A --exclude B --wildcards --warning=no-unknown-keyword --exclude=._*')
 
     def test_what_older_podfiles_ask_of_ruby(self):
         self.assertEqual(self.ruby('puts [File.exists?("."), Dir.exists?("nothing"), Object.new =~ /x/, "x" =~ /x/].to_json'), [True, False, None, 0])
