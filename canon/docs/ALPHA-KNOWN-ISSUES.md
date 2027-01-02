@@ -65,7 +65,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   (INSTALL-CONTRACT.md §1f in the source repository). An encrypted build, such as an App Store download, is refused.
 - **An app that stays without a window of its own** (for example a game engine started without a game) shows a black screen, as on
   Apple's simulator. `frostline up` answers after about 15 s, with `ready_by` `no-window` and the reason. `look` shows the black screen, and the
-  app's own screen once it opens a window. Until `up` has answered, `look` says that the start is not done yet; `logs` answers.
+  app's own screen once it opens a window. A script that wants the app's own first picture looks at `ready_by`. Until `up` has answered,
+  `look` says that the start is not done yet; `logs` answers.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, step it: `frostline frame freeze`, the input, `frostline frame step 60 --out DIR`.
 - **The first device of its kind shows grey squares in Settings in place of the icons for about ten seconds** (its iOS, screen, language, and
