@@ -301,14 +301,25 @@ static uint64_t begins(const Image *g, uint64_t p) {
     }
     return best;
 }
-static NSString *plain(const char *symbol) {
+NSString *fl_plain_name(const char *symbol) {
     static char *(*demangle)(const char *, size_t, char *, size_t *, uint32_t);
     static dispatch_once_t once;
     dispatch_once(&once, ^{ demangle = dlsym(RTLD_DEFAULT, "swift_demangle"); });
-    char *swift = demangle && (!strncmp(symbol, "$s", 2) || !strncmp(symbol, "$S", 2)) ? demangle(symbol, strlen(symbol), NULL, NULL, 0) : NULL;
+    char *swift = demangle && (!strncmp(symbol, "$s", 2) || !strncmp(symbol, "$S", 2) || !strncmp(symbol, "_T", 2)) ? demangle(symbol, strlen(symbol), NULL, NULL, 0) : NULL;
     NSString *name = @(swift ?: symbol);
     free(swift);
     return name ?: @"?";
+}
+
+/* the same for app_memory.m, one address at a time */
+NSString *fl_function_name(uint64_t p, BOOL *apps) {
+    Dl_info d = {0};
+    if (!dladdr((void *)p, &d) || !d.dli_fbase) return @"?";
+    *apps = [@(d.dli_fname ?: "") hasPrefix:NSBundle.mainBundle.bundlePath];
+    Image g = image_of(d.dli_fbase);
+    uint64_t real = begins(&g, p);
+    if (real && real != (uint64_t)d.dli_saddr) return [NSString stringWithFormat:@"function at 0x%llx", real - (uint64_t)d.dli_fbase];
+    return d.dli_sname ? fl_plain_name(d.dli_sname) : @"?";
 }
 
 /* the function that holds an address: its number in the answer's list */
@@ -323,7 +334,7 @@ static NSNumber *function_at(uint64_t p) {
     const struct mach_header_64 *h = d.dli_fbase;
     NSNumber *library = @-1;
     uint64_t start = (uint64_t)d.dli_saddr;
-    NSString *name = d.dli_sname ? plain(d.dli_sname) : nil;
+    NSString *name = d.dli_sname ? fl_plain_name(d.dli_sname) : nil;
     if (h && h->magic == MH_MAGIC_64) {
         NSString *path = @(d.dli_fname ?: "?");
         BOOL apps = [path hasPrefix:NSBundle.mainBundle.bundlePath];

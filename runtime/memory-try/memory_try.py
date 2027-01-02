@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""memory_try.py MemoryTry.app [--device NAME]: does `device memory` tell the truth? On a machine with Frostline.
+
+The app (MemoryTry/, built with `flb build`) has a button for each way to lose an object, and one that makes 19 kinds of objects which are held in
+one odd place each (a packed cache, a closure that waits, a thread's own memory, ...). Checked, each with a line and a word:
+  nothing        a fresh app has lost nothing of its own
+  planted        nine kinds in the right number, and the ring of five of them by the names of its properties
+  odd            none of the 19 kinds is called lost, and all are there
+  who            an object in a dictionary: the way leads up to the global that holds it
+  rounds         a page that a timer still holds: one more after each round, not called lost, and the function that made it
+  the app        ten looks more, then ten taps, all answered; how long it stood still at a look
+Exit 0 when all hold. It starts and ends the device NAME (memory-try), and touches no other."""
+
+import argparse
+import json
+import subprocess
+import sys
+
+# button, how often it is tapped, the type it loses, the properties its ring goes through
+PLANTED = (
+    ("Ring", 3, "RingLeft", {"right", "left"}),
+    ("Closure", 2, "SelfHolder", {"action"}),
+    ("Combine", 2, "Subscriber", set()),
+    ("Controller", 1, "LostPage", {"helper", "delegate"}),
+    ("View", 2, "LostView", set()),
+    ("Given", 4, "GivenAway", set()),
+    ("Watched", 1, "WatchedRing", {"me"}),
+    ("Watched", 0, "WatchedPage", {"me"}),
+)
+ODD = set(
+    "Delegate InEnum Indirect Associated InMap InBlock InTask OnStack InTimer Cached ThreadLocal InRawMemory InThreadDictionary InAny InCache InScript InSource InGroup InSuspended".split()
+)
+wrong = []
+
+
+def check(what: str, holds: object, **seen: object) -> None:
+    print(("right  " if holds else "WRONG  ") + what, json.dumps(seen)[:900], flush=True)
+    if not holds:
+        wrong.append(what)
+
+
+def main() -> int:
+    ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("app")
+    ask.add_argument("--device", default="memory-try")
+    args = ask.parse_args()
+
+    def phone(*words: str) -> dict:
+        done = subprocess.run(["frostline", "--device", args.device, *words, "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=200)
+        try:
+            return json.loads(done.stdout.strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            return {"ok": False, "message": (done.stdout + done.stderr)[-400:]}
+
+    def memory(*words: str) -> dict:
+        got = phone("device", "memory", *words)
+        if not got.get("ok"):
+            check("device memory " + " ".join(words), False, message=got.get("message"))
+        return got
+
+    def named(got: dict, kind: str) -> list[dict]:
+        return [x for x in got.get("lost") or [] if kind == x["type"] or kind in (x.get("with") or {})]
+
+    try:
+        up = phone("up", args.app, "--minutes", "15")
+        check("the app is up", up.get("ok"), message=up.get("message"))
+        first = memory()
+        check("nothing", first.get("ok") and not first["lost"], lost=first.get("lost"), bytes=first.get("bytes"), blocks=first.get("blocks"), stood=first.get("stood_still_ms"), notes=first.get("notes"))
+
+        for button, times, _, _ in PLANTED:
+            for _ in range(times):
+                phone("tap", button)
+        planted = memory()
+        for button, _, kind, through in PLANTED:
+            count = next(n for b, n, _, _ in PLANTED if b == button)
+            found = named(planted, kind)
+            ring = {step.split(".")[-1] for x in found for step in x.get("ring") or []}
+            check("planted: " + kind, sum(x["count"] for x in found) == count and through <= ring, want=count, found=found)
+        known = {kind for _, _, kind, _ in PLANTED} | {"RingRight", "LostHelper"}
+        strange = [x["type"] for x in planted.get("lost") or [] if not ({x["type"], *(x.get("with") or {})} & known)]
+        check("planted: nothing else of the app is called lost", not strange, strange=strange)
+
+        phone("tap", "Odd")
+        odd = memory()
+        lost = {t for x in odd.get("lost") or [] for t in (x["type"], *(x.get("with") or {})) if t.startswith("Odd")}
+        there = {x["type"].removeprefix("Odd") for x in odd.get("own") or []}
+        check("odd", lost == {"OddAssigned"} and there >= ODD, called_lost=sorted(lost), missing=sorted(ODD - there))
+
+        who = memory("--who", "OddCached")
+        ways = who.get("holders") or []
+        check("who", ways and "cache" in ways[0]["begins"], holders=ways)
+
+        memory("start")
+        for n in range(4):
+            phone("tap", "Page")
+            last = memory(*(("stop",) if n == 3 else ()))
+        stayed = {x["type"]: x for x in last.get("stayed") or []}
+        page = stayed.get("ClosedPage") or {}
+        check("rounds", page.get("counts") == [0, 1, 2, 3, 4] and any("ClosedPage" in f or "body" in f for f in page.get("made") or []) and not named(last, "ClosedPage"),
+              stayed=stayed, rounds=last.get("rounds"))
+
+        stood = [memory().get("stood_still_ms") for _ in range(10)]
+        answered = sum(bool(phone("tap", ("Ring", "Given")[n % 2]).get("ok")) for n in range(10))
+        check("the app", answered == 10, answered=answered, stood_still_ms=stood)
+    finally:
+        phone("down", "--wait", "--no-refill")
+    print("RESULT", "right" if not wrong else "wrong: " + ", ".join(wrong))
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

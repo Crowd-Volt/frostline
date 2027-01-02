@@ -124,3 +124,13 @@ func labels(rest string) string {
 	add(rest[from:])
 	return out.String()
 }
+
+// Types is a demangled type's name without the names of module and of the system's largest modules.
+func Types(name, module string) string {
+	for _, m := range []string{module, "Swift", "SwiftUI", "Foundation", "Combine", "__C"} {
+		if m != "" {
+			name = dropModule(name, m)
+		}
+	}
+	return name
+}

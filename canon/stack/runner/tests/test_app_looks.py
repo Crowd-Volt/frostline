@@ -1,10 +1,10 @@
-"""`device profile`: the piece that looks at the app's threads from inside (runtime/linux-ui-observer/cpu_profile.m).
+"""`device profile` and `device memory`: the two pieces that look at the app from inside (runtime/linux-ui-observer/cpu_profile.m, app_memory.m).
 
-1. Reach: no socket, nothing written, no log.
-2. Nobody asked: it has no constructor, and only its command starts a thread.
-3. While a thread of the app stands still there is no allocation, no lock and no Objective-C: the stopped thread may hold any of them.
-4. Wiring: run.py builds it into the observer; text_input.m sends it its commands off the main thread.
-On a machine with Frostline: runtime/profile-try, an app with known work."""
+1. Reach: no socket, nothing written, no log; app_memory.m opens two lists of its own process, which Linux keeps, and nothing else.
+2. Nobody asked: neither has a constructor, and only their command starts a thread or hooks the allocator.
+3. While the app's threads stand still there is no allocation, no lock and no Objective-C: a stopped thread may hold any of them.
+4. Wiring: run.py builds both into the observer; text_input.m sends them their commands off the main thread.
+On a machine with Frostline: runtime/profile-try and runtime/memory-try, apps with known work and known losses."""
 
 import re
 import unittest
@@ -12,7 +12,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 OBSERVER = REPO / 'runtime' / 'linux-ui-observer'
-PROFILE = (OBSERVER / 'cpu_profile.m').read_text()
+PROFILE, MEMORY = ((OBSERVER / name).read_text() for name in ('cpu_profile.m', 'app_memory.m'))
 TEXT_INPUT = (REPO / 'runtime' / 'app-runner' / 'text_input.m').read_text()
 RUN = (REPO / 'runtime' / 'app-runner' / 'run.py').read_text()
 ALLOCATES = re.compile(r'\b(malloc|calloc|realloc|free|strdup|printf|NSLog|dispatch_\w+|pthread_mutex_lock|os_unfair_lock_lock)\(|@"|@\[|@\{|\[[A-Za-z_]+ [a-z]')
@@ -32,33 +32,63 @@ def body(source: str, name: str) -> str:
 
 class Reach(unittest.TestCase):
     def test_nothing_leaves_the_app(self):
-        for call in (r'socket\(', r'connect\(', r'fopen\(', 'writeToFile', 'writeToURL', 'NSLog', r'f?printf\(', 'os_log', r'\bp?write\('):
-            self.assertNotRegex(PROFILE, r'\b' + call, call)
+        for source in (PROFILE, MEMORY):
+            for call in (r'socket\(', r'connect\(', r'fopen\(', 'writeToFile', 'writeToURL', 'NSLog', r'f?printf\(', 'os_log', r'\bp?write\('):
+                self.assertNotRegex(source, r'\b' + call, call)
+
+    def test_memory_opens_two_lists_of_its_own_process(self):
+        self.assertEqual(sorted(re.findall(r'\bopen\("([^"]*)", ([^)]*)\)', MEMORY)),
+                         [(f'/Volumes/SystemRoot/proc/self/{name}', 'O_RDONLY | O_CLOEXEC') for name in ('maps', 'pagemap')])
 
     def test_nobody_asked(self):
-        self.assertNotIn('constructor', PROFILE)
-        self.assertNotRegex(PROFILE, r'\+\s*\(void\)\s*load\b')
+        for source in (PROFILE, MEMORY):
+            self.assertNotIn('constructor', source)
+            self.assertNotRegex(source, r'\+\s*\(void\)\s*load\b')
         self.assertEqual(PROFILE.count('pthread_create('), 1)
         self.assertIn('pthread_create(', body(PROFILE, 'fl_profile_command'))
+        self.assertIn('*hook = logger', body(MEMORY, 'startNoting'))
+        self.assertEqual(MEMORY.count('startNoting()'), 1)
+        self.assertIn('startNoting()', body(MEMORY, 'fl_memory_command'))
 
 
-class WhileAThreadStands(unittest.TestCase):
-    def test_no_allocation_no_lock_no_objective_c(self):
+class WhileTheThreadsStand(unittest.TestCase):
+    def test_the_profiler_stops_a_thread_without_an_allocation(self):
         look = body(PROFILE, 'look_at')
         stands = look[look.index('thread_suspend') : look.index('thread_resume')]
         self.assertNotRegex(stands, ALLOCATES)
         self.assertNotRegex(stands.split('\n', 1)[1], r'\breturn\b')      # every way out lets the thread go
 
+    def test_memory_follows_without_an_allocation(self):
+        for name in ('record', 'sortBlocks', 'indexBlocks', 'blockAt', 'readWeak', 'follow', 'openOwners', 'goOwners', 'packed', 'fromWritten', 'fromMemory',
+                     'findKept', 'fromWork', 'fromLinux', 'readRegions', 'fromPart', 'fromBetween', 'letGo', 'guard'):
+            self.assertNotRegex(body(MEMORY, name), ALLOCATES, name)
+        look = body(MEMORY, 'look')
+        stands = look[look.index('thread_suspend') : look.index('letGo();\n    r.standMs')]
+        self.assertNotRegex(stands, ALLOCATES)
+
+    def test_the_allocators_locks_are_given_back_before_the_long_part(self):
+        look = body(MEMORY, 'look')
+        self.assertLess(look.index('force_lock(q)'), look.index('thread_suspend'))      # a stopped thread would keep them
+        self.assertLess(look.index('enumerator(mach_task_self()'), look.index('force_unlock(q)'))
+        self.assertLess(look.index('force_unlock(q)'), look.index('follow()'))
+
+    def test_the_app_goes_on_whatever_becomes_of_the_look(self):
+        guard = body(MEMORY, 'guard')
+        self.assertIn('LONGEST_MS', guard)
+        self.assertIn('letGo()', guard)
+
 
 class Wiring(unittest.TestCase):
     def test_a_truth_value_is_sent_as_one(self):
         """a comparison is an int in C, and the core refused the whole answer for the 0 that came out (the first try on a phone)"""
-        self.assertNotRegex(PROFILE, r'@\([^@;]*(?:[<>]=?|==|!=|&&|\|\|)[^@;]*\)[,}]')
+        for source in (PROFILE, MEMORY):
+            self.assertNotRegex(source, r'@\([^@;?]*(?:[<>]=?|==|!=|&&|\|\|)[^@;?]*\)[,}]')
 
     def test_built_and_called(self):
-        self.assertEqual(RUN.count("'cpu_profile.m')"), 1)
-        self.assertRegex(TEXT_INPUT, r'hasPrefix:@"net-"\] \|\| \[verb hasPrefix:@"profile-"\]')
-        self.assertIn('fl_profile_command)(verb', TEXT_INPUT)
+        for name, call in (('cpu_profile.m', 'fl_profile_command'), ('app_memory.m', 'fl_memory_command')):
+            self.assertEqual(RUN.count(f"'{name}')"), 1)
+            self.assertIn(call, TEXT_INPUT)
+        self.assertRegex(TEXT_INPUT, r'hasPrefix:@"profile-"\] \|\| \[verb hasPrefix:@"memory-"\]\)')
 
 
 if __name__ == '__main__':

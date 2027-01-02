@@ -268,7 +268,7 @@ func profileHuman(reply *object) string {
 	return strings.Join(lines, "\n")
 }
 
-// profileNatives is `device profile`.
+// profileNatives are `device profile` and `device memory`.
 func (v *Verbs) profileNatives() []service.Native {
-	return []service.Native{{Name: "device profile", Handle: v.cpuProfile, Repeat: service.Converges}}
+	return []service.Native{{Name: "device profile", Handle: v.cpuProfile, Repeat: service.Converges}, {Name: "device memory", Handle: v.memory, Repeat: service.Converges}}
 }
