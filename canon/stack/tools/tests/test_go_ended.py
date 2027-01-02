@@ -1,5 +1,6 @@
 """An app that ends in a Go library which the phone left alone: `up` says so, and what to do (frostline_go_ended)."""
 
+import os
 import sys
 import tempfile
 import unittest
@@ -7,8 +8,10 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent)]
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(TOOLS), str(TOOLS / "tests")]
+os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))  # no kit is needed
+
 import frostline_core as F  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
 import frostline_go_ended as G  # noqa: E402
