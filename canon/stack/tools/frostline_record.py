@@ -49,6 +49,7 @@ from collections.abc import Callable, Collection, Generator
 from pathlib import Path
 from typing import IO, Any
 
+import frostline_audio as FA
 import frostline_openat as OA  # SEC-H2: frames/ is below a guest write root: written and removed by descriptor
 import frostline_runs as FRU  # and read as guest files: no link (nor a swapped frames/), a FIFO never blocks, bounded
 
@@ -69,6 +70,7 @@ VIDEO_COLOUR_TAGS = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_prima
 # A take's video is MP4 (QuickTime, browsers, Slack). A --native take is encoded while it runs into VIDEO_UNFINISHED, fragmented and
 # flushed every second so a killed encoder leaves a video that plays, and ends by remuxing that into VIDEO without re-encoding.
 VIDEO, VIDEO_UNFINISHED = 'video.mp4', 'video.unfinished.mp4'
+TAKE_WAV = 'audio.wav'   # the take's own seconds of sound, until they are in the video
 MP4_FINAL = ['-video_track_timescale', '1000', '-movflags', '+faststart+write_colr']
 MP4_LIVE = MP4_FINAL[:3] + ['+frag_keyframe+empty_moov+default_base_moof+write_colr', '-frag_duration', '1000000', '-flush_packets', '1']
 
@@ -1103,7 +1105,7 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def _write_video(argv, out, redact):
+def write_video(argv, out, redact) -> str | None:
     """ffmpeg ARGV (all but its output) into OUT/video.mp4, whole or not at all: None, or why not"""
     part = Path(out) / 'video.writing.mp4'
     try:
@@ -1115,14 +1117,45 @@ def _write_video(argv, out, redact):
         part.unlink(missing_ok=True)
 
 
-def finish_video(out, redact=lambda value: value):
-    """remux VIDEO_UNFINISHED into video.mp4; if that fails it stays and is the take's video. Returns the summary's video fields."""
-    why = _write_video([ffmpeg() or 'ffmpeg', '-v', 'error', '-y', '-i', VIDEO_UNFINISHED, '-c', 'copy'] + MP4_FINAL, out, redact)
+def _sound(out: str | Path, audio_dir: str | Path, t0_ns: int, seconds: float) -> tuple[list[str], list[str], dict[str, Any]]:
+    """ffmpeg's arguments for the app's sound beside a video whose t=0 is T0_NS of the device's clock and that lasts SECONDS: (the input,
+    the map, what the summary says). The capture's epoch is on the same CLOCK_MONOTONIC (under --time-scale both are app time), so nothing
+    is resampled or retimed; only the take's own seconds are copied out of a capture that can be an hour long."""
+    try:
+        m = FA.meta(audio_dir)
+        rate = int(m.get('rate') or 48000)
+        off = (int(m['epoch']['monotonic_ns']) - t0_ns) / 1e9   # audio frame 0 at this video time
+        cp = FA.copy(audio_dir, Path(out) / TAKE_WAV, max(0, round(-off * rate)), max(0, math.ceil((seconds - max(0.0, off)) * rate)))
+    except (LookupError, ValueError, TypeError, OSError) as e:
+        return [], [], {'track': None, 'why': 'audio not muxed: %s' % e}
+    if not cp['frames']:
+        return [], [], {'track': None, 'why': 'the phone kept no sound of this take'}
+    late = '[1:a]adelay=%d:all=1[a]' % max(0, round(off * 1000))
+    return (['-i', TAKE_WAV], ['-filter_complex', late, '-map', '0:v', '-map', '[a]', '-c:a', 'aac'],
+            {'track': 'aac', 'offset_s': round(off, 6), 'wav_s': cp['seconds'], 'clock': 'device CLOCK_MONOTONIC'})
+
+
+def finish_video(out, redact=lambda value: value, sound: tuple[str | Path, int, float] | None = None):
+    """remux VIDEO_UNFINISHED into video.mp4; if that fails it stays and is the take's video. SOUND (the capture's folder, the device time
+    of the video's start, seconds) puts the app's sound in; a sound that does not go in never costs the video. Returns the summary's video
+    fields."""
+    def remux(ain: Collection[str] = (), amap: Collection[str] = ()) -> str | None:
+        return write_video([ffmpeg() or 'ffmpeg', '-v', 'error', '-y', '-i', VIDEO_UNFINISHED, *ain, *amap, '-c:v', 'copy'] + MP4_FINAL, out, redact)
+    said, why = {}, None
+    if sound:
+        ain, amap, audio = _sound(out, *sound)
+        why = remux(ain, amap) if ain else None
+        if why:
+            audio = {'track': None, 'why': 'audio not muxed: %s' % why}
+        said = {'audio': redact(audio)}
+        (Path(out) / TAKE_WAV).unlink(missing_ok=True)
+    if not said.get('audio', {}).get('track'):
+        why = remux()
     if why is None:
         (Path(out) / VIDEO_UNFINISHED).unlink(missing_ok=True)
-        return {'video': str(Path(out) / VIDEO), 'encode_status': 'ok'}
+        return {'video': str(Path(out) / VIDEO), 'encode_status': 'ok', **said}
     why = 'the MP4 could not be finished; the recording is in %s (%s)' % (VIDEO_UNFINISHED, why)
-    return {'video': str(Path(out) / VIDEO_UNFINISHED), 'encode_status': 'unfinished', 'why': why}
+    return {'video': str(Path(out) / VIDEO_UNFINISHED), 'encode_status': 'unfinished', 'why': why, **said}
 
 
 def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
@@ -1139,30 +1172,20 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
     audio, ain, amap = None, [], []
     if audio_dir:
         try:
-            import frostline_audio as FA
-            m = FA.meta(audio_dir)
             fj = json.loads((Path(out) / 'frames.json').read_text())
             rows = fj['frames']
-            epoch = int(m['epoch']['monotonic_ns'])
-            t0 = int(fj.get('origin_ns') or rows[0]['present_ns'])   # L4-0231: the video's t=0 is the recording's start
             ts = [float(r['t_ms']) for r in rows]
             dur = (fj['window_ms'] if fj.get('window_ms') else ts[-1] + ((ts[-1] - ts[-2]) if len(ts) > 1 else 16.667)) / 1000.0
-            off = (epoch - t0) / 1e9   # audio frame 0 at this video time
-            cp = FA.copy(audio_dir, Path(out) / 'audio.wav')
-            af = ('adelay=%d:all=1,' % round(off * 1000)) if off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS,' % -off)
-            af += 'atrim=end=%.6f' % dur
-            ain = ['-i', 'audio.wav']
-            amap = ['-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:a', 'aac']
-            audio = {'track': 'aac', 'offset_s': round(off, 6), 'wav_s': cp.get('seconds'), 'clock': 'device CLOCK_MONOTONIC'}
-        except (LookupError, KeyError, IndexError, ValueError, TypeError, OSError) as e:
+            t0 = int(fj.get('origin_ns') or rows[0]['present_ns'])   # L4-0231: the video's t=0 is the recording's start
+            ain, amap, audio = _sound(out, audio_dir, t0, dur)
+        except (LookupError, ValueError, TypeError, OSError) as e:
             audio = {'track': None, 'why': 'audio not muxed: %s' % e}
-            ain, amap = [], []
     # -bf 0: B-frames cut a variable-rate MP4's last hold (3.0 s played as 2.5). -level: x264 reads framerate 1000 as fps, 6.x
     argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', concat] + ain + vf + amap + [
         '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-bf', '0', '-level:v', '5.2', '-pix_fmt', 'yuv420p'] + VIDEO_COLOUR_TAGS + MP4_FINAL
-    why = _write_video(argv, out, redact)
+    why = write_video(argv, out, redact)
     if audio_dir:
-        (Path(out) / 'audio.wav').unlink(missing_ok=True)
+        (Path(out) / TAKE_WAV).unlink(missing_ok=True)
     res = {'video': str(Path(out) / VIDEO) if why is None else None, 'upscaled': k > 1, 'video_scale': native * k,
            'encode_status': 'complete' if why is None else 'failed', 'why': why}
     if audio_dir:
@@ -1613,6 +1636,7 @@ class FrameStream:
         self._last_kept_ns = None
         self._ok_seen = 0
         self.t_first = self.t_last = None
+        self._zero, self._lag = None, []   # host ns at which the first frame was with the encoder; per frame: from its present to there
 
     # ------------------------------------------------------------------ lifecycle
     def start(self, first_bgra=None):
@@ -1747,6 +1771,7 @@ class FrameStream:
                     if self._first_bgra:   # the screen as it was when the take began: video frame 0
                         self.proc.stdin.write(self._first_bgra)
                         self._first_bgra = None
+                        self._zero = time.monotonic_ns()
                     self.t_first = time.monotonic()
                 fd = getattr(self, '_rawfd', None)
                 if fd is None or fd < 0:
@@ -1764,6 +1789,9 @@ class FrameStream:
                         time.sleep(min(wait, 1.0))
                 self.proc.stdin.write(data)
                 self.proc.stdin.flush()
+                wrote = time.monotonic_ns()
+                self._zero = self._zero or wrote
+                self._lag.append(int(row[1]) - (wrote - self._zero) // self.ts_n)
                 self.kept_rows.append(row)
                 self.t_last = time.monotonic()
                 if self.release and not punch_hole(fd, j * frame, frame):
@@ -1773,6 +1801,11 @@ class FrameStream:
                 with self.cv:
                     self.pending.clear()
                 return
+
+    def video_zero_ns(self) -> int | None:
+        """the device time of the live video's t=0. The video has each frame at the moment the encoder read it, so every frame says where
+        that was; the middle one is right also when a few were late. None without a frame"""
+        return sorted(self._lag)[len(self._lag) // 2] if self._lag else None
 
     def _close_encoder(self):
         if self.proc is None:
@@ -1840,6 +1873,7 @@ class NativeRecorder(_LiveClock):
                  authorize=lambda: None, control_out=None, clock: "Callable[[], tuple[str, Any]] | None" = None,
                  conditions: "Callable[[], dict[str, Any] | None] | None" = None):
         self.watchdog, self.conditions = watchdog, conditions
+        self.video_zero_ns: int | None = None   # the device time of the finished live video's t=0
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -2293,7 +2327,10 @@ class NativeRecorder(_LiveClock):
             summary['pixel_format'] = ('x264 %s crf %d, %s' % (FAST_VIDEO['preset'], FAST_VIDEO['crf'], FAST_VIDEO['pix_fmt'])
                                        if streamed.mode == 'fast' else 'png rgb (lossless, one file per frame)')
             if streamed.mode == 'fast' and (out / VIDEO_UNFINISHED).exists():
-                summary.update(finish_video(out, self.redact), video_live=True)
+                zero = self.video_zero_ns = streamed.video_zero_ns()
+                heard = FA.find(self.fr) if zero and self.clock_known else None
+                sound = (heard, zero, window_ms / 1e3 - (zero - origin) / 1e9) if heard and zero is not None and origin is not None else None
+                summary.update(finish_video(out, self.redact, sound), video_live=True)
             (out / 'frames.json').write_text(json.dumps(dict(self.redact(summary), frames=frames, origin_ns=origin)))
         if frames and not self.raw and not (streamed is not None and streamed.w and streamed.mode == 'fast'):
             lines = ['ffconcat version 1.0']

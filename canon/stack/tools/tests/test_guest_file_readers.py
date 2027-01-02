@@ -1025,6 +1025,11 @@ RAW_READ_ALLOWED = {
         "os.open(Path(record_dir) / 'result.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
     ): "O_NOFOLLOW|O_NONBLOCK, and the record's folder is the app run, whose own entry the guest cannot swap",
     (
+        "frostline_commands/capture.py",
+        "_record",
+        "(out / 'frames.json').read_text()",
+    ): "the recorder's own output folder",
+    (
         "frostline_record.py",
         "run",
         "open(self.out / 'frames.raw', 'wb')",

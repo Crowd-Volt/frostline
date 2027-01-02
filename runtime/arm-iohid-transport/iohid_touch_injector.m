@@ -27,6 +27,7 @@
 #include <objc/runtime.h>
 #include "../arm-display/screen_geometry.h"
 #include "plan_claim.h"
+#include "touch_log.h"
 #include "iohid_ring.h"
 #include "person_keys.h"
 
@@ -580,6 +581,12 @@ static int read_plan(int plan, struct cv_plan *out) {
     return 0;
 }
 
+/* a touch that reached the app, for a recording that draws the fingers. The question whether one runs is one probe that reads no folder */
+static void touch_seen(unsigned finger, int phase, double x, double y) {
+    if (plan_dirfd >= 0 && cv_plan_present(plan_sys, plan_dirfd, FL_TOUCH_LOG) != 1) return;
+    fl_touch_log(CV_PLAN_DIR "/" FL_TOUCH_LOG, finger, phase, x, y);
+}
+
 __attribute__((unused)) static void sleep_ms(uint32_t ms) {
     if (!ms) return;
     if (ms >= 1000) sleep(ms / 1000);
@@ -780,7 +787,8 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                 if(!error){
                     synth_multi=NO;
                     for(uint32_t k=0;k<n;++k){uint32_t sl=f[k].slot;
-                        synth_finger[sl].on=f[k].phase!=2;synth_finger[sl].x=rx[k];synth_finger[sl].y=ry[k];synth_multi|=synth_finger[sl].on;}
+                        synth_finger[sl].on=f[k].phase!=2;synth_finger[sl].x=rx[k];synth_finger[sl].y=ry[k];synth_multi|=synth_finger[sl].on;
+                        touch_seen(sl,(int)f[k].phase,rx[k],ry[k]);}
                     synth_touching=synth_multi;
                     if(rows<256)fprintf(stderr,"frostline-synth-input multitouch fingers=%u downs=%u active=%d\n",n,downs,(int)synth_multi);
                 }
@@ -866,6 +874,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             if(!error){input_activity();error=cv_iohid_transport_publish(route.transport,event,&audit,generation,&result);}
             if(!error&&result.ring_result)error=EIO;
             if(!error&&type==11)synth_touching=phase!=2;
+            if(!error&&type==11)touch_seen(0,phase,synth_finger[0].x,synth_finger[0].y);
         }
     done:
         if(!synth_touching)synth_touching_since=0;else if(!synth_touching_since)synth_touching_since=ticks;
@@ -1263,6 +1272,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             fingers.multi = 1;
             for (uint32_t j = 0; j < n; ++j) {
                 fingers.at[f[j].slot] = f[j];
+                touch_seen(f[j].slot, (int)f[j].phase, plan->steps[k + 1 + j].x, plan->steps[k + 1 + j].y);
                 if (f[j].phase == 2) fingers.on &= ~(1u << f[j].slot); else fingers.on |= 1u << f[j].slot;
             }
             end->sent = (uint32_t)++published; ++moves;
@@ -1319,6 +1329,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         if (phase >= 0 && (!error || phase == 2)) {   /* a lift that did not go through may be a whole plan: its finger went down in one before */
             fingers.multi = 0; fingers.on = !error && phase == 2 ? 0 : fingers.on || phase != 1;
             fingers.at[0] = (struct cv_finger){tx, ty, 0, (uint32_t)phase, edge};
+            touch_seen(0, phase, s->x, s->y);
         }
         if (s->kind == CV_STEP_KEY_DOWN && !error) key_is(&keys, fl_key_page(s->arg), s->reserved, 1);   /* the page alone: an owed key goes up with it */
         if (s->kind == CV_STEP_KEY_UP) key_is(&keys, fl_key_page(s->arg), s->reserved, error != 0);

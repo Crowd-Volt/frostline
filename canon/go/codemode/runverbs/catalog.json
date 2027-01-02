@@ -1255,6 +1255,7 @@
     "--strip": "F",
     "--strip-count": "N:200",
     "--strip-every": "N",
+    "--touches": "F",
     "--video": "F"
    },
    "min_pos": 1,

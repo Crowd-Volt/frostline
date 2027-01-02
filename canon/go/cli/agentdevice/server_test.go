@@ -255,8 +255,8 @@ func TestCheckedRouteNeedsProtocolHeader(t *testing.T) {
 // refusedCommands are agent-device commands slice 1 does not serve; with supported they make the table every command
 // name is checked against.
 var refusedCommands = []string{"install", "reinstall", "install_from_source", "apps", "boot", "push", "record", "logs", "network", "perf",
-	"trace", "longpress", "swipe", "pinch", "alert", "settings", "clipboard", "keyboard", "batch", "replay", "runtime", "find", "get", "is",
-	"wait", "appstate", "react-devtools", "upload", "diagnostics", "release_materialized_paths", "", "../open", "OPEN"}
+	"trace", "pinch", "app-switcher", "batch", "replay", "runtime",
+	"react-devtools", "upload", "diagnostics", "release_materialized_paths", "", "../open", "OPEN"}
 
 func TestEveryCommandOutsideSupportedIsRefusedWithoutACoreCall(t *testing.T) {
 	for _, name := range supported {
@@ -288,13 +288,13 @@ func TestEveryCommandOutsideSupportedIsRefusedWithoutACoreCall(t *testing.T) {
 
 func TestOpenRefusesPathsAndOptionsWithoutACoreCall(t *testing.T) {
 	r := newRig(t, nil)
-	for _, name := range []string{"./Foo.app", "/tmp/x", "../", "..", "a/../b", "--help", "-x", "Foo.app", "https://example.com", "x:y", " Hello", ""} {
+	for _, name := range []string{"./Foo.app", "/tmp/x", "../", "..", "a/../b", "--help", "-x", "Foo.app", "file:///etc/passwd", "FILE:///etc/passwd", "myapp://a b", "x:y", " Hello", ""} {
 		if a := r.command(t, "open", []string{name}, nil); a.code() != codeInvalidArgs {
 			t.Fatalf("open %q: %+v, want INVALID_ARGS", name, a.Error)
 		}
 	}
-	if a := r.command(t, "open", []string{"Hello", "myapp://x"}, nil); a.code() != codeInvalidArgs {
-		t.Fatalf("open with a URL: %+v", a.Error)
+	if a := r.command(t, "open", []string{"Hello", "file:///x"}, nil); a.code() != codeInvalidArgs {
+		t.Fatalf("open with a file link: %+v", a.Error)
 	}
 	if calls := r.core.Calls(); len(calls) != 0 {
 		t.Fatalf("refused opens reached the core: %v", calls)
