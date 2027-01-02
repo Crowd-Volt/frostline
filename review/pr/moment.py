@@ -169,7 +169,7 @@ def moments(f: Flow, aside: list[dict], marks: dict, known: memory.Known | None,
             kind, end = 'place', True
             says = '%sthe new version goes to %s. The old one goes to %s.' % (does, side['after']['title'] if side['after'] else '?', side['before']['title'] if side['before'] else '?')
         elif here and stop['side'] == 'before':
-            kind, end, says = 'only_new', True, 'The old version cannot get further than “%s”. The new one goes on.' % (label(stop['step']) or 'the start')
+            kind, end, says = 'only_new', True, ('The old version ends by itself at “%s”. The new one goes on.' if stop['why'] == 'crash' else 'The old version cannot get further than “%s”. The new one goes on.') % (label(stop['step']) or 'the start')
         elif here and not any(KIND[d['kind']] in ('crash', 'error', 'dead') for d in found) and (lacks := f.missed(at, found)):
             strong.sort(key=lambda d: d['kind'] != 'gone')
             kind, end, says = 'gone', True, '“%s” is gone.' % label(lacks)

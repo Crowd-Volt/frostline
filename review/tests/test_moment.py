@@ -89,6 +89,11 @@ class Moment(Folder):
         self.assertEqual((got['changes'], [x['what'] for x in got['sometimes']]), ([], ['“In cart”: It looks different.']))
         self.assertEqual(self.one({**a, 'ran': [[], [], ['p0']]}, marks=MARKS, title='fix: the In cart badge never blanks')['sometimes'], [])
 
+    def test_the_old_version_that_ends_is_said_to_end(self) -> None:
+        a = shop(stopped={'side': 'before', 'step': 'openUrl shop:///week', 'why': 'crash', 'says': 'it exited', 'screen': 1, 'on_screen': []})
+        a['screens'][2]['before'] = None
+        self.assertEqual(self.one(a)['changes'][0]['says'], 'The old version ends by itself at “openUrl shop:///week”. The new one goes on.')
+
     def test_a_name_that_did_not_fit_is_not_one_that_never_ran(self) -> None:
         got = self.one({**shop(difference()), 'ran': [['x1', 'x2', '...'], [], []]}, marks=MARKS)
         self.assertEqual((got['state'], got['reached']['known'], len(got['changes'])), ('changed', False, 1))

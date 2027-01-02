@@ -554,9 +554,9 @@ func (p *phone) play(ctx context.Context, steps *Steps, size [2]float64, how pla
 }
 
 var (
-	inTheScript = regexp.MustCompile(`\s+at <run>:\d+(:\d+)?\s*$`)                        //nolint:gochecknoglobals // a constant pattern
-	lineOfOurs  = regexp.MustCompile(`^Line \d+( \([^)]*\))? failed( after step \d+)?: `) //nolint:gochecknoglobals // a constant pattern
-	ofThePhone  = regexp.MustCompile(`^(\d{1,2}:\d\d(\s?[AP]M)?|Cellular|Wi-Fi)?$`)       //nolint:gochecknoglobals // a constant pattern
+	inTheScript = regexp.MustCompile(`\s+at <run>:\d+(:\d+)?\s*$`)                               //nolint:gochecknoglobals // a constant pattern
+	lineOfOurs  = regexp.MustCompile(`^(Line|Step) \d+( \([^)]*\))? failed( after step \d+)?: `) //nolint:gochecknoglobals // a constant pattern
+	ofThePhone  = regexp.MustCompile(`^(\d{1,2}:\d\d(\s?[AP]M)?|Cellular|Wi-Fi)?$`)              //nolint:gochecknoglobals // a constant pattern
 )
 
 // stoppedAt is why the steps stopped, and the words that stood on the screen then. Where in Frostline's own script that was helps nobody.
