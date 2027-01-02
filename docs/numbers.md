@@ -39,6 +39,8 @@ memory are the whole VM's, without the page cache.
 - **New device to the app's UI** (`up`, the host already warm, on the command's clock): 2.1 s median of 5 (2.1 to 2.2 s),
   with the started device that a one-person machine keeps ready. While the table filled the machine: 3.2 s median of 46, and
   6 of them took 10 to 55 s.
+- **A start right after 24 devices stopped tapping** took 45.3, 1.4 and 85.6 s on 0.6.1, and 13.8, 1.6 and 13.0 s with the change that
+  came after it: a device that has done nothing for 10 s no longer counts as busy (2027-01-02, the same machine, three starts each).
 - Every tap here goes to the same button, over and over. That is the slow case of this release: taps on two buttons in turn are quicker.
 - Not comparable line by line with 0.1.0 below: that was another sample app, and its memory column counts the page cache.
 

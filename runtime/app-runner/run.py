@@ -5319,11 +5319,13 @@ class TimePage:
         if not enabled or not guard.is_file():
             raise SystemExit('a live or pinned time page requires the Landlock guest launcher')
 
-    def __init__(self, path, n, h_mono, h_real, slice_ns=100000000, *, core_supports_live_time=None):
+    def __init__(self, path, n, h_mono, h_real, slice_ns=100000000, *, a_real=None, core_supports_live_time=None):
+        """a_real: the device's wall clock at h_real, when it is not the host's (--start-date). Both slots get it: the boot slot is
+        what the device reads its boot time from, and libc's CLOCK_MONOTONIC is the wall clock less that."""
         self.core_supports_live_time = core_supports_live_time
         self.path, self.n, self.slice = Path(path), int(n), int(slice_ns)
         self.hm = self.am = int(h_mono)
-        self.hr = self.ar = int(h_real)
+        self.hr, self.ar = int(h_real), int(h_real if a_real is None else a_real)
         self.seq = 0
         # the slice the page asks for; when the step slice last replaced the rest slice; when the clock was last touched
         self.page_slice = self.REST_NS if self.n == 1 else self.slice
@@ -8001,6 +8003,8 @@ def launch_parser(config):
     ap.add_argument('--device-locale', help='lab 4 t92: the device region format (global AppleLocale, e.g. en_US); paired with --device-language.')
     ap.add_argument('--device-locale-force', action='store_true', help='lab 4 t92: write --device-language/--device-locale even when '
                     'the device already has a language (frostline up --language/--locale; Settings > Language & Region otherwise).')
+    ap.add_argument('--start-date', type=int, help='the second since 1970 at which the calendar of the device starts (frostline up --date): '
+                    'its CLOCK_REALTIME runs on from there, its CLOCK_MONOTONIC and Mach time are as ever. Needs the time page')
     ap.add_argument('--device-timezone', help='lab 5 r11: the device time zone (a name of the host zone database, e.g. '
                     'America/New_York): /etc/localtime and /usr/share/zoneinfo in the device, where an Apple simulator device '
                     'reads its Mac\'s zone. Absent: no zone files, the device is on UTC.')
@@ -11004,6 +11008,8 @@ def main(config=DEFAULT_CONFIG):
                                         'sha256': sha(args.device_profile), 'env': profiles.env(device_profile),
                                         'unmeasured': device_profile.get('unmeasured', [])}   # inferred, not Mac-measured: provisional
         page_path = workspace.output_root() / 'protected' / 'time-pages' / (run.name + '.page')
+        if getattr(args, 'start_date', None) is not None:
+            args.time_scale_live = True   # another date is a first segment of the time page; the static epochs have one date for both sides
         asked_live = bool(getattr(args, 'time_scale_live', False))
         if getattr(args, 'frame_step_box_off', False) and not getattr(args, 'frame_step_ready', False):
             frame_step_off(record, control, frame_step_core_refusal(core) or FRAME_STEP_BOX_OFF)
@@ -11036,7 +11042,8 @@ def main(config=DEFAULT_CONFIG):
                     (control / 'frostline-time-page.unsupported').touch()
                 def make_page():
                     return TimePage(page_path, args.time_scale, int(ts_env['FROSTLINE_TIME_EPOCH_NS']),
-                                    int(ts_env['FROSTLINE_TIME_EPOCH_REAL_NS']), core_supports_live_time=core_supports_live_time)
+                                    int(ts_env['FROSTLINE_TIME_EPOCH_REAL_NS']), core_supports_live_time=core_supports_live_time,
+                                    a_real=None if getattr(args, 'start_date', None) is None else args.start_date * 10**9)
 
                 # review of #1136 (P1 1, P2 5): the control page is the runner's, next to the time page (every device process
                 # finds it at $FROSTLINE_TIME_PAGE.step); FROSTLINE_GLASS_HINT_GRID=0 is its grid-off flag. Page, control page

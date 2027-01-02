@@ -19,6 +19,10 @@ const CostEvery = time.Minute
 // costMinGap is the shortest span a sample is taken over: a tick that comes early (a core restart, a test) waits for the next.
 const costMinGap = 30 * time.Second
 
+// quietFor is how long a device whose last minute was active must have done nothing to count as idle before its next minute is measured. An
+// agent's pauses between two calls are mostly shorter, so a device that is worked with keeps its place in the demand.
+const quietFor = 10 * time.Second
+
 var (
 	costBundleRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
 	costBuildRE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -48,12 +52,34 @@ type CostTracker struct {
 
 // costMark is what the tracker holds of one unit between ticks.
 type costMark struct {
-	at     time.Time
-	minute *load.Minute
-	key    load.Key
-	used   float64
-	waited float64
-	keyed  bool
+	// quiet is where the device's present quiet stretch began, and seen the last look at its use: from its last minute's end on, by every
+	// ask for the load (stillActive).
+	quiet, seen useAt
+	at          time.Time
+	minute      *load.Minute
+	key         load.Key
+	used        float64
+	waited      float64
+	keyed       bool
+}
+
+// useAt is the CPU time a unit had used at a moment, in microseconds.
+type useAt struct {
+	at   time.Time
+	used float64
+}
+
+// stillActive says whether a device that was active in its last minute still counts so, from what it used since. It is asked with every
+// reading of the load: a look that finds it at work begins the quiet stretch anew.
+func (m *costMark) stillActive(now time.Time, used float64) bool {
+	gap := now.Sub(m.seen.at).Seconds()
+	if used < m.seen.used || (gap > 0 && (used-m.seen.used)/1e6/gap >= load.ActiveCores) {
+		m.quiet = useAt{now, used}
+	}
+	if gap > 0 {
+		m.seen = useAt{now, used}
+	}
+	return now.Sub(m.quiet.at) < quietFor
 }
 
 // costSession is what the tracker reads of a session record.
@@ -154,6 +180,8 @@ func (t *CostTracker) sample(s *costSession, now time.Time, building bool) (load
 	obs := load.Observation{Cores: usedCores + waitCores, Active: usedCores >= load.ActiveCores, AnonBytes: unitAnon(dir), Sleeps: s.Idle > 0}
 	m.minute = &load.Minute{Asked: round2(obs.Cores), Used: round2(usedCores), Active: obs.Active}
 	m.at, m.used, m.waited = now, used, waited
+	m.quiet = useAt{now, used}
+	m.seen = m.quiet
 	return obs, m.key, true
 }
 
@@ -185,15 +213,35 @@ func (t *CostTracker) learn(ctx context.Context, key load.Key, obs load.Observat
 	_ = t.Book.SaveAppCost(ctx, key, own.Observe(obs))
 }
 
+// used reads the CPU time a unit has used, in microseconds.
+func (t *CostTracker) used(unit string) (float64, bool) {
+	stat, err := readCapped(filepath.Join((&LoadReader{Roots: t.Roots, UID: t.UID}).unitDir(unit), "cpu.stat"), loadFileLimit)
+	if err != nil {
+		return 0, false
+	}
+	return keyed(string(stat), "usage_usec")
+}
+
 // Annotate adds what the tracker knows to a load sample's device units: the app key, the prediction for one active device
-// of that key, and the unit's last minute.
+// of that key, and the unit's last minute. A device that has been quiet since that minute for quietFor reads idle: a minute is up to a
+// minute old, and a start would wait in line for work that is over.
 func (t *CostTracker) Annotate(ctx context.Context, s *load.Sample) {
+	now := t.now()
 	t.mu.Lock()
 	marks := map[string]costMark{}
 	for i := range s.Units {
-		if m := t.marks[s.Units[i].Name]; m != nil {
-			marks[s.Units[i].Name] = *m
+		m := t.marks[s.Units[i].Name]
+		if m == nil {
+			continue
 		}
+		told := *m
+		if m.minute != nil && m.minute.Active {
+			if used, ok := t.used(s.Units[i].Name); ok && !m.stillActive(now, used) {
+				quiet := *m.minute
+				quiet.Active, told.minute = false, &quiet
+			}
+		}
+		marks[s.Units[i].Name] = told
 	}
 	t.mu.Unlock()
 	books := map[string][]load.KeptCost{}
