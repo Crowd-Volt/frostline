@@ -71,7 +71,7 @@ Otherwise it says what is going on:
 | A question, with an orange dot | The agent asked for a person (`frostline device ask`). |
 | *You have control* | You took the device from an agent. Give it back from here, with a note if you like. |
 | *Reconnecting* | Nothing comes from your machine. The page keeps trying. |
-| *Slow connection, 3 s behind* | The picture is older than what the device shows. |
+| *Slow connection, 3 s behind* | The picture is older than what the device shows. It says so from 2 seconds on, until the picture has caught up. |
 | *Ended* | The device stopped. **Start again** starts the same app under the same name. |
 | *Your machine is full* | There is no room for the app you started. **Make room** lets you choose which device to stop, and the app then starts by itself. Click the words to read what is short. |
 | *Couldn’t start* | The app did not start. Click the words to read why, or **Try again**. |
@@ -159,4 +159,4 @@ drawn, and for a second and a half after each touch, it asks for every picture a
 - A link that works over the public internet. Use ssh or a tailnet.
 - `--drawn` over a slow or lossy link (another country, a phone hotspot). CanvasKit, about 3 MB, and the screen's own images
   come over the same link as the pictures, so the first drawn screen can take a minute or more. Pictures show in the
-  meantime. When the page is more than a second behind the device, it says so on the screen.
+  meantime. When the page is two seconds or more behind the device, the line says so.

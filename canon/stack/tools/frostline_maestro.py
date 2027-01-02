@@ -628,3 +628,51 @@ def redact_values(value, secrets):
                 return '<redacted>'
         return value
     return visit(value)
+
+
+# Maestro's words for `launchApp: permissions` -> the services of `device privacy`. Those that a phone here has no answer to keep are told, not refused:
+# Maestro too sets what the system has and passes over the rest.
+PERMISSION_SERVICES = {
+    **{name: name for name in ('calendar', 'camera', 'contacts', 'microphone', 'motion', 'notifications', 'photos', 'reminders', 'siri', 'speech')},
+    'medialibrary': 'media-library', 'usertracking': 'tracking', 'location': 'location'}
+PERMISSION_CHANGES = {'allow': 'grant', 'yes': 'grant', 'deny': 'revoke', 'no': 'revoke', 'unset': 'reset'}
+LOCATION_CHANGES = {'always': ('grant', 'location-always'), 'inuse': ('grant', 'location'), 'never': ('revoke', 'location')}
+
+
+def permission_changes(asked: object, cleared: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
+    """`launchApp: permissions` ASKED as (the changes of `device privacy` in their order, the names a phone here keeps no answer for).
+    CLEARED: the app starts with no data, and what is not named is asked again. Raises ValueError with the reason."""
+    if not isinstance(asked, dict):
+        raise ValueError('permissions is a map, for example {camera: deny}')
+    changes, left = [], []
+    for name, value in sorted(asked.items(), key=lambda row: str(row[0]).lower() != 'all'):   # what has a name of its own wins over all
+        key, word = str(name).lower(), ('allow' if value is True else 'deny' if value is False else str(value).lower())
+        if key == 'location' and word in LOCATION_CHANGES:
+            changes.append(LOCATION_CHANGES[word])
+        elif word not in PERMISSION_CHANGES:
+            raise ValueError(f"permissions: {name} takes allow, deny or unset{' (or always, inuse, never)' if key == 'location' else ''}, not {value!r}")
+        elif key == 'all':
+            changes.append((PERMISSION_CHANGES[word], 'all'))
+            if word == 'allow':
+                changes.append(LOCATION_CHANGES['always'])
+        elif key in PERMISSION_SERVICES:
+            changes.append(LOCATION_CHANGES['always'] if (key, word) == ('location', 'allow') else (PERMISSION_CHANGES[word], PERMISSION_SERVICES[key]))
+        else:
+            left.append(str(name))
+    if cleared and changes and 'all' not in [service for _, service in changes]:
+        changes.insert(0, ('reset', 'all'))
+    return changes, left
+
+
+def launch_arguments(asked: object) -> list[str]:
+    """`launchApp: arguments` as Maestro gives them to an app on iOS: the key with a dash before it, then the value; a true or false keeps its
+    key as written. Raises ValueError with the reason."""
+    if not isinstance(asked, dict):
+        raise ValueError('arguments is a map, for example {isTest: "1"}')
+    words = []
+    for key, value in asked.items():
+        truth = isinstance(value, bool)
+        words += [str(key) if truth or str(key).startswith('-') else f'-{key}', str(value).lower() if truth else str(value)]
+    if any(set(word) & set('\0\t\r\n') for word in words):
+        raise ValueError('arguments cannot hold a line break or a tab')
+    return words

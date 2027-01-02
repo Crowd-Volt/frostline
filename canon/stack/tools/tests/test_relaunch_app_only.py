@@ -400,6 +400,19 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
         self.assertEqual((self.d / "counter-plan").read_text(), "7")
         self.assertFalse((self.d / "counter-text").exists())
 
+    def test_an_app_with_arguments_of_its_own_never_lends_them(self) -> None:
+        """the display host starts an app replaced alone with the arguments of the one before"""
+        host = mock.Mock(_device_host=lambda _: True)
+        for session, words in (({}, ["-a", "1"]), ({"start_arguments": True}, [])):
+            why = app_only.why_not(
+                host,
+                session,
+                argparse.Namespace(clear_state=False, app_arguments=words),
+                self.frames,
+                OLD,
+            )
+            self.assertIn("arguments", why or "")
+
     def test_a_device_that_restarts_after_all_is_followed(self) -> None:
         child = self.start()
         self.taken(child)

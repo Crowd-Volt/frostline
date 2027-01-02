@@ -245,8 +245,8 @@ class LiveTests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.headers, e.read()
 
-    def records(self, query, until, token='h' * 32, timeout=10.0):
-        """read the stream's records until until(records) is true; it fails when that does not come in time"""
+    def records(self, query, until, token='h' * 32, timeout=10.0, beats=False):
+        """read the stream's records until until(records) is true; it fails when that does not come in time. beats: its beats as well"""
         req = urllib.request.Request(self.base + '/v1/stream?d=' + query, headers={'Authorization': 'Bearer ' + token})
         got = []
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -254,7 +254,8 @@ class LiveTests(unittest.TestCase):
             while time.monotonic() < end and not until(got):
                 head = json.loads(r.readline())
                 body = r.read(head['bytes']) if head.get('bytes') else b''
-                got.append((head, body))
+                if beats or 'at' not in head:
+                    got.append((head, body))
         self.assertTrue(until(got), 'not in %.0f s: %s' % (timeout, [h for h, _ in got][-6:]))
         return got
 
@@ -470,19 +471,35 @@ class LiveTests(unittest.TestCase):
         scene_on(self, drawn=True)
         self.assertIs(json.loads(self.call('GET', '/v1/devices')[2])['drawn'], True)
 
-    def test_a_drawn_stream_says_when_it_was_written(self):
+    def test_a_stream_says_when_it_was_written(self):
+        """so a page on a slow link knows how far behind its pictures are, whether it draws the device or shows pictures of it"""
         beats = lambda got: [h['at'] for h, _ in got if 'at' in h]   # noqa: E731
-        scene_on(self, drawn=True)
-        at = beats(self.records('alpha:frames', lambda got: len(beats(got)) == 3))
-        for a, b in zip(at, at[1:]):
-            self.assertLess(abs(b - a - 1000 * live.BEAT_S), 400)
-        self.assertLess(at[0], 5000)     # counted from the stream's own start, not the machine's
-        scene_on(self)
-        t = time.monotonic()
-        with mock.patch.object(live, 'PING_S', 0.4):     # the ping ends the wait: at its 10 s it came in the moment the reader gave up
-            got = self.records('alpha:frames', lambda _: time.monotonic() - t > 1.2)
-        self.assertTrue([h for h, _ in got if 'ping' in h])
-        self.assertEqual(beats(got), [])
+        for drawn in (True, False):
+            scene_on(self, drawn=drawn)
+            at = beats(self.records('alpha:frames', lambda got: len(beats(got)) == 3, beats=True))
+            for a, b in zip(at, at[1:]):
+                self.assertLess(abs(b - a - 1000 * live.BEAT_S), 400)
+            self.assertLess(at[0], 5000)     # counted from the stream's own start, not the machine's
+
+    def test_a_beat_comes_behind_the_record_that_was_on_its_way(self):
+        """the time a picture took over the link is part of how old it is: said before the picture, the page would never know of it"""
+        with mock.patch.object(live, 'BEAT_S', 0.0):      # with every record
+            heads = [h for h, _ in self.records('alpha:frames', lambda got: any('frame' in h for h, _ in got[:-1]), beats=True)]
+        self.assertIn('at', heads[0])                     # the first before anything: what the link takes for next to nothing
+        frame = next(i for i, h in enumerate(heads) if 'frame' in h)
+        self.assertIn('at', heads[frame + 1])
+
+    def test_the_kernel_holds_little_of_a_stream_that_the_link_has_not_taken(self):
+        """a reader that stops for a while and then goes on finds the newest picture soon, not megabytes of old ones"""
+        held = []
+        was = socket.socket.setsockopt
+
+        def setsockopt(sock, *what):
+            held.append(what)
+            return was(sock, *what)
+        with mock.patch.object(socket.socket, 'setsockopt', setsockopt):
+            self.records('alpha:frames', lambda got: got)
+        self.assertIn((socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, live.UNSENT_MOST), held)
 
     def test_a_frostline_with_the_first_form_alone_is_asked_for_that(self):
         scene_on(self, drawn=True)

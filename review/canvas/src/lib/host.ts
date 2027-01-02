@@ -78,7 +78,7 @@ export type Pictures = 'all' | 'slow' | 'none'
  *  could reach the renderer through them */
 export const probing = typeof location !== 'undefined' && new URLSearchParams(location.hash.slice(1)).get('probe') === '1'
 
-const BEAT_MS = 500 // live.py's BEAT_S: with --drawn the stream says this often when it was written
+const BEAT_MS = 500 // live.py's BEAT_S: the stream says this often when it was written
 const REST_MS = 20_000 // a hidden page keeps its streams this long: a look at another tab costs nothing
 
 const ASK_MS = 6000 // the device list takes a fifth of a second here; over the farthest link a few trips more
@@ -141,7 +141,7 @@ export class Host {
   /** the devices whose scene has begun on this stream, and whether a tile came after that: it needs the scene from its start */
   private sceneFed = new Set<string>()
   private anew = false
-  /** the stream's beats (--drawn): the quickest one's way, how much longer the last one took, and when it came */
+  /** the stream's beats: the quickest one's way, how much longer the last one took, and when it came */
   private beat: { least: number; lag: number; heard: number } | null = null
   /** what the link says of drawing: scene=1, scene=0, or nothing, and then the server says it (`frostline view --drawn`) */
   private readonly sceneWord = new URLSearchParams(location.hash.slice(1)).get('scene')

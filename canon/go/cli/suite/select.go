@@ -33,6 +33,7 @@ const (
 // Config is the part of a Maestro workspace config a suite reads: which flows run.
 type Config struct {
 	Flows, IncludeTags, ExcludeTags []string
+	Ordered                         bool // it has an executionOrder, which a suite does not keep
 }
 
 // Select is the suite's flows as Maestro picks them: the files matching the config's flows: globs (default `*`: the folder's
@@ -48,6 +49,10 @@ func Select(o *Options) ([]Flow, error) {
 			cfg.Flows = read.Flows
 		}
 		cfg.IncludeTags, cfg.ExcludeTags = read.IncludeTags, read.ExcludeTags
+		if read.Ordered {
+			o.Notes = append(o.Notes, filepath.Base(o.Config)+": executionOrder is not kept. The flows run on every device at once, the longest first; "+
+				"--pin GLOB runs the flows it names one after another on one device")
+		}
 	}
 	for _, glob := range append(slices.Clone(cfg.Flows), o.Pins...) {
 		if _, err := path.Match(strings.ReplaceAll(glob, "**", "*"), ""); err != nil || strings.HasPrefix(glob, "/") || slices.Contains(strings.Split(glob, "/"), "..") {
@@ -187,7 +192,8 @@ func readConfig(file string) (Config, error) {
 		return Config{}, fmt.Errorf("read the suite config %s: %w", file, err)
 	}
 	keys := topLevel(text)
-	return Config{Flows: keys["flows"], IncludeTags: keys["includeTags"], ExcludeTags: keys["excludeTags"]}, nil
+	_, ordered := keys["executionOrder"]
+	return Config{Flows: keys["flows"], IncludeTags: keys["includeTags"], ExcludeTags: keys["excludeTags"], Ordered: ordered}, nil
 }
 
 // header is a flow's name and tags, from the YAML document before its `---` line.

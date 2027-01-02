@@ -8,7 +8,7 @@ import { copyText } from '../lib/copy'
 import { useKeyboard, useWatch, type Viewport } from '../lib/hooks'
 import type { Host } from '../lib/host'
 import { inHand, LINE, PANEL, PANEL_GAP, stage } from '../lib/layout'
-import { type Does, standing } from '../lib/standing'
+import { type Does, lag, standing } from '../lib/standing'
 import { type Act, type Came, Line, type Open } from './Line'
 import { Phone } from './Phone'
 import { Session } from './Session'
@@ -81,13 +81,15 @@ export function One({ host, name, vp, grant, others, onOpen, onGiveBack }: Props
     noticeTimer.current = window.setTimeout(() => setNotice(null), 2600)
   }, [])
 
+  const late = useRef(0)
+  late.current = lag(host.behind(name), late.current)
   const asks = others.find((o) => o.needs)
   const s = standing({
     link: name, device: d, was, answered: host.status === 'ok', activity: act, holds, grant, others: others.length, screen: host.screen(name),
     lost: host.lostAt === null ? null : now - host.lostAt,
     waiting: shows || d?.test ? null : Math.max(0, now - began.current),
     starting: mine ? Date.now() - mine.since : null, stops: mine?.stops, failed,
-    behind: Math.min(99, Math.floor(host.behind(name) / 1000)),
+    behind: late.current,
     stopping: host.stopping.has(name),
     asks: asks ? { app: appName(asks), why: asks.needs!.why } : null,
     now: Date.now(),

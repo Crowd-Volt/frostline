@@ -76,6 +76,25 @@ class Lines(unittest.TestCase):
         args.standby_claim = False
         self.assertEqual(runner.claimed_argument_lines(args, record), [])   # a launch of its own has them in its argv
 
+    def test_a_relaunch_gives_one_start_arguments_after_the_phones_own(self):
+        record = {'launch': {'app_arguments': 4}}   # the language of this launch
+        self.assertEqual(runner.relaunch_argument_lines({'record': record, 'start_arguments': ['-t', 'a b']}, ['env\tA=1']),
+                         ['argv\t9\t-t', 'argv\t10\ta b'])
+        claimed = ['argv\t2\t/a/Ice.app/Ice', 'argv\t%d\t-x' % (runner.LAUNCH_ARGUMENTS_AT + 6)]
+        self.assertEqual(runner.relaunch_argument_lines({'record': record, 'start_arguments': ['-t']}, claimed), ['argv\t12\t-t'])
+        for none in ({'record': record}, {'record': record, 'start_arguments': []}):
+            self.assertEqual(runner.relaunch_argument_lines(none, claimed), [])
+        with self.assertRaises(RuntimeError):
+            runner.relaunch_argument_lines({'record': record, 'start_arguments': ['-x'] * 53}, [])
+
+    def test_a_phone_without_a_device_host_gets_them_too(self):
+        own = ['mldr', '/a/Ice.app/Ice', 'sock', '/p', '-AppleLanguages', '(en)']
+        record = {'launch': {'app_arguments': 2}}
+        self.assertEqual(runner.relaunch_argv({'record': record, 'start_arguments': ['-t', 'a b']}, own), [*own, '-t', 'a b'])
+        self.assertEqual(runner.relaunch_argv({'record': record, 'start_arguments': []}, own), own)   # the next start is without them
+        source = Path(runner.__file__).read_text()
+        self.assertIn('subprocess.Popen(relaunch_argv(S, argv), stdout=out', source)   # the one place that starts such a generation
+
     def test_arguments_that_no_line_carries_are_refused(self):
         for given in ('-x', [1], ['a\nb'], ['a\tb'], ['a\0b']):
             with self.assertRaises(RuntimeError, msg=given):

@@ -58,6 +58,10 @@ export interface Facts {
 const PATIENT = 1200 // a wait shorter than this says nothing: most links answer before one has read a word
 const COUNT = 4000 // and from here on it says how long it has been
 
+/** the seconds to say of a picture that is ms behind, after was were said: one late moment is no slow connection, what was said goes
+ *  only once the picture has caught up, and the number stands until it is two seconds off, for it would change with every picture */
+export const lag = (ms: number, was: number) => (ms < (was ? 1000 : 2000) ? 0 : was && Math.abs(ms / 1000 - was) < 2 ? was : Math.min(99, Math.floor(ms / 1000)))
+
 const seconds = (ms: number | null) => (ms !== null && ms >= COUNT ? Math.floor(ms / 1000) : undefined)
 
 export function standing(f: Facts): Standing {
