@@ -136,7 +136,7 @@ class Wiring(unittest.TestCase):
     def test_built_and_called(self):
         off_the_main_thread = next(line for line in TEXT_INPUT.splitlines() if 'hasPrefix:@"net-"] ||' in line)
         for name, command, prefix in (('cpu_profile.m', 'fl_profile_command', 'profile-'), ('app_memory.m', 'fl_memory_command', 'memory-'),
-                                      ('background_tasks.m', 'fl_background_command', 'task-')):
+                                      ('background_tasks.m', 'fl_background_command', 'task-'), ('web_page.m', 'fl_web_command', 'web-')):
             self.assertEqual(RUN.count(f"'{name}')"), 1)
             self.assertIn(f'{command}(verb, argument, result)', TEXT_INPUT)
             self.assertIn(f'[verb hasPrefix:@"{prefix}"]', off_the_main_thread)

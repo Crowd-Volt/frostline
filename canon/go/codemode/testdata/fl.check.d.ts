@@ -117,6 +117,7 @@ interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: n
 interface FrostlineMemoryKind { type: string; count: number; bytes: number }
 interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; given_back?: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
 interface FrostlineBackgroundTask extends FrostlineResult { task?: string; kind?: TaskKind; success?: boolean; expired?: boolean; took_ms?: number; tasks?: { task: string; running?: boolean; success?: boolean }[]; left_out?: number }
+interface FrostlineWebPage extends FrostlineResult { pages?: { page: number; title: string; url: string; loading: boolean; at: [number, number, number, number] }[]; page?: number; type?: string; value?: unknown; cut?: true; began?: boolean; count?: number; lines?: { at: number; level: "log" | "info" | "warn" | "error" | "debug"; text: string }[] }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -196,6 +197,8 @@ type DeviceMemoryArguments = { change?: MemoryAction; who?: string | string[] };
 type DeviceMemoryOptions = { who?: string | string[] };
 type DeviceBackgroundTaskArguments = { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number };
 type DeviceBackgroundTaskOptions = { kind?: TaskKind; timeout?: number; expireAfter?: number };
+type DeviceWebArguments = { script?: string; page?: number; console?: boolean; timeout?: number };
+type DeviceWebOptions = { page?: number; timeout?: number };
 type DeviceMotionArguments = { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string };
 type DeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type DeviceCameraArguments = { change: CameraAction; code?: string };
@@ -269,6 +272,8 @@ type GroupDeviceMemoryArguments = { change?: MemoryAction; who?: string | string
 type GroupDeviceMemoryOptions = { who?: string | string[] };
 type GroupDeviceBackgroundTaskArguments = { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number };
 type GroupDeviceBackgroundTaskOptions = { kind?: TaskKind; timeout?: number; expireAfter?: number };
+type GroupDeviceWebArguments = { script?: string; page?: number; console?: boolean; timeout?: number };
+type GroupDeviceWebOptions = { page?: number; timeout?: number };
 type GroupDeviceMotionArguments = { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string };
 type GroupDeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type GroupDeviceCameraArguments = { change: CameraAction; code?: string };
@@ -365,6 +370,7 @@ interface FrostlineDeviceNamespace {
   shake(options?: Record<string, never>): FrostlineShake;
   memory(change?: DeviceMemoryArguments | MemoryAction, options?: DeviceMemoryOptions): FrostlineMemory;
   backgroundTask(task?: DeviceBackgroundTaskArguments | string, options?: DeviceBackgroundTaskOptions): FrostlineBackgroundTask;
+  web(script?: DeviceWebArguments | string, options?: DeviceWebOptions): FrostlineWebPage;
   motion(change: DeviceMotionArguments | MotionAction, options?: DeviceMotionOptions): FrostlineMotion;
   camera(change: DeviceCameraArguments | CameraAction, options?: DeviceCameraOptions): FrostlineCamera;
   bluetooth(change: DeviceBluetoothArguments | BluetoothAction, options?: DeviceBluetoothOptions): FrostlineBluetooth;
@@ -458,6 +464,7 @@ interface FrostlineDeviceGroup {
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
   memory(change?: GroupDeviceMemoryArguments | MemoryAction, options?: GroupDeviceMemoryOptions): FrostlineGroupResult<FrostlineMemory>;
   backgroundTask(task?: GroupDeviceBackgroundTaskArguments | string, options?: GroupDeviceBackgroundTaskOptions): FrostlineGroupResult<FrostlineBackgroundTask>;
+  web(script?: GroupDeviceWebArguments | string, options?: GroupDeviceWebOptions): FrostlineGroupResult<FrostlineWebPage>;
   motion(change: GroupDeviceMotionArguments | MotionAction, options?: GroupDeviceMotionOptions): FrostlineGroupResult<FrostlineMotion>;
   camera(change: GroupDeviceCameraArguments | CameraAction, options?: GroupDeviceCameraOptions): FrostlineGroupResult<FrostlineCamera>;
   bluetooth(change: GroupDeviceBluetoothArguments | BluetoothAction, options?: GroupDeviceBluetoothOptions): FrostlineGroupResult<FrostlineBluetooth>;

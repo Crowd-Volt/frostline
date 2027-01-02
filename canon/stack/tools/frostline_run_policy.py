@@ -102,6 +102,7 @@ VERBS: dict[str, str | tuple[str, ...]] = {
     "device profile": "drive",
     "device memory": "drive",
     "device background-task": "drive",
+    "device web": "drive",
     "device location": "drive",
     "device keyboard": "drive",
     "device accessibility": "drive",

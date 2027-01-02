@@ -375,6 +375,7 @@ Commands
   profile          which of the app's functions use the CPU, and what held its main thread up
   memory           what the app lost in memory, what stays behind, and who holds an object
   background-task  run a background task of the app now, or list those it registered
+  web              the page in the app's web view: run a script in it, or read its console
   location         set a location or a route
   keyboard         use another app's keyboard
   accessibility    text size, contrast, less motion

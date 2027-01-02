@@ -130,6 +130,7 @@ interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: n
 interface FrostlineMemoryKind { type: string; count: number; bytes: number }
 interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; given_back?: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
 interface FrostlineBackgroundTask extends FrostlineResult { task?: string; kind?: TaskKind; success?: boolean; expired?: boolean; took_ms?: number; tasks?: { task: string; running?: boolean; success?: boolean }[]; left_out?: number }
+interface FrostlineWebPage extends FrostlineResult { pages?: { page: number; title: string; url: string; loading: boolean; at: [number, number, number, number] }[]; page?: number; type?: string; value?: unknown; cut?: true; began?: boolean; count?: number; lines?: { at: number; level: "log" | "info" | "warn" | "error" | "debug"; text: string }[] }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -441,6 +442,14 @@ interface FrostlineDeviceNamespace {
   backgroundTask(options?: { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineBackgroundTask;
   backgroundTask(task: string, options?: { kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineBackgroundTask;
   /**
+   * Look into the page of the app's web view (any WKWebView; the app needs no change). Without an argument: the pages on the screen, the largest that nothing covers first. With a script: runs it in the page, with the page's own variables, waits for a promise, and gives value (JSON; an element as its HTML) and type. The script is an expression, or statements that end in return VALUE. console: true gives lines, what the page wrote to its console and its errors since the first time you asked, also over reloads. page: which page (default 1). To press or type as a user does, use d.tap and d.type: they find the page's text as well. Not seen: SFSafariViewController, and a frame inside a page.
+   * Example: d.device.web().pages
+   * Example: d.device.web("document.querySelectorAll('li').length").value
+   * Example: d.device.web({console: true}).lines
+   */
+  web(options?: { script?: string; page?: number; console?: boolean; timeout?: number }): FrostlineWebPage;
+  web(script: string, options?: { page?: number; timeout?: number }): FrostlineWebPage;
+  /**
    * Move the device: the app's Core Motion readers (accelerometer, gyro, magnetometer, device motion, and the app libraries built on them) get this sample until the next call. d.device.motion("set", {attitude: "0,90,0"}) holds the phone upright in portrait (roll, pitch, yaw in degrees: 0,0,0 lies face up), userAccel: "X,Y,Z" adds a push in g and rotation: "X,Y,Z" a turn in radians a second, all in the device's axes; gravity, the accelerometer and the magnetic field follow from the attitude. d.device.motion("rest") lays it face up and still again, which is also where an app starts. d.device.motion("status") changes nothing. The reply's sensors say what the app read: starts, samples delivered to its handlers, and pulled reads. The sample lives in the app: a relaunched app starts at rest. Apple's own apps keep the simulator's no-sensor behaviour.
    * Example: d.device.motion("set", {attitude: "0,90,0"})
    * Example: d.device.motion("status")
@@ -678,6 +687,8 @@ interface FrostlineDeviceGroup {
   memory(change: MemoryAction, options?: { who?: string | string[] }): FrostlineGroupResult<FrostlineMemory>;
   backgroundTask(options?: { task?: string; kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineGroupResult<FrostlineBackgroundTask>;
   backgroundTask(task: string, options?: { kind?: TaskKind; timeout?: number; expireAfter?: number }): FrostlineGroupResult<FrostlineBackgroundTask>;
+  web(options?: { script?: string; page?: number; console?: boolean; timeout?: number }): FrostlineGroupResult<FrostlineWebPage>;
+  web(script: string, options?: { page?: number; timeout?: number }): FrostlineGroupResult<FrostlineWebPage>;
   motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   motion(change: MotionAction, options?: { attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;
   camera(options: { change: CameraAction; code?: string }): FrostlineGroupResult<FrostlineCamera>;

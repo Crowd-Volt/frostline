@@ -550,6 +550,17 @@ Example: d.device.backgroundTask().tasks
 Example: d.device.backgroundTask("com.example.app.refresh").success
 Example: d.device.backgroundTask("com.example.app.sync", {kind: "processing", expireAfter: 5}).expired
 
+### `d.device.web`
+
+```ts
+d.device.web(options?: { script?: string; page?: number; console?: boolean; timeout?: number }): FrostlineWebPage
+```
+
+Look into the page of the app's web view (any WKWebView; the app needs no change). Without an argument: the pages on the screen, the largest that nothing covers first. With a script: runs it in the page, with the page's own variables, waits for a promise, and gives value (JSON; an element as its HTML) and type. The script is an expression, or statements that end in return VALUE. console: true gives lines, what the page wrote to its console and its errors since the first time you asked, also over reloads. page: which page (default 1). To press or type as a user does, use d.tap and d.type: they find the page's text as well. Not seen: SFSafariViewController, and a frame inside a page.
+Example: d.device.web().pages
+Example: d.device.web("document.querySelectorAll('li').length").value
+Example: d.device.web({console: true}).lines
+
 ### `d.device.motion`
 
 ```ts

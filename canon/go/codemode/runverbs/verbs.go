@@ -266,7 +266,7 @@ func ValueFor(kind string, value jsonValue, area Area) (string, error) {
 		return pyNumberText(value), nil
 	}
 	text, ok := value.(string)
-	if !ok || text == "" || kind != "J" && utf8.RuneCountInString(text) > maxText || strings.ContainsFunc(text, func(r rune) bool { return r < 32 }) {
+	if !ok || text == "" || kind != "J" && utf8.RuneCountInString(text) > maxText || strings.ContainsFunc(text, func(r rune) bool { return r < 32 && (kind != "JS" || r != '\n' && r != '\t') }) {
 		return "", valueError("expected bounded text without control characters")
 	}
 	if kind != "L" && strings.HasPrefix(text, "--") {

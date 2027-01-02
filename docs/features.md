@@ -319,6 +319,18 @@ frostline device background-task com.example.app.sync --kind processing --expire
 An app that never says that it is done, or does not listen when its time is over, fails here; iOS would end it. A task that the app
 itself calls failed is no error: the command exits with 0, and `success` in `--json` is false.
 
+**Look into a web page in the app.** `frostline device web` lists the pages in the app's web views, runs a script in one, and tells what it
+writes to its console. Any `WKWebView` will do, also in a release build: the app needs no change.
+
+```sh
+frostline device web                                             # 1  "Checkout"  https://example.com/cart
+frostline device web "document.querySelectorAll('.item').length"  # 3
+frostline device web --console                                   # ask once, do what is wrong, and ask again
+```
+
+The script runs with the page's own variables, and a promise is waited for. What stands in a password field is left out of the answer. The
+page of a `SFSafariViewController` and a frame inside a page are not seen. To press or type as a person does, use `tap` and `type`.
+
 **Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
 ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps
 an object.
