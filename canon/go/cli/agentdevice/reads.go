@@ -253,7 +253,7 @@ func (a *Adapter) waitAbsent(ctx context.Context, words []string, limit time.Dur
 		}
 		return nil, waitedOut("wait_target_present", why, waited)
 	}
-	return map[string]any{"kind": "absent", "selector": sel.raw, "waitedMs": waited, "message": "Gone: " + sel.raw}, nil
+	return map[string]any{"selector": sel.raw, "waitedMs": waited, "message": "Gone: " + sel.raw}, nil
 }
 
 // waitStable waits until the picture holds still, which the core watches in the pixels themselves.
@@ -285,7 +285,7 @@ func (a *Adapter) waitStable(ctx context.Context, p *commandParams, words []stri
 		}
 		return nil, err
 	}
-	return map[string]any{"kind": "stable", "waitedMs": waited.Milliseconds(), "message": "The screen held still for " + quiet.String()}, nil
+	return map[string]any{"waitedMs": waited.Milliseconds(), "message": "The screen held still for " + quiet.String()}, nil
 }
 
 func waitedOut(reason, what string, waitedMs int64) *rpcError {

@@ -162,6 +162,7 @@ func cmdFind(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 		return got.show(n, f.value), nil
 	}
 	t := got.target(n)
+	t.by = what
 	switch f.action {
 	case "fill":
 		return a.fill(ctx, s, p, &t, f.value)

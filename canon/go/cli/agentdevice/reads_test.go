@@ -533,3 +533,35 @@ func TestAlertWhoseButtonsDoNotSay(t *testing.T) {
 		t.Errorf("neither says yes: %+v, taps %v", refused, core.called("tap"))
 	}
 }
+
+// What the client's own schema requires of an answer: an MCP client refuses an answer that leaves one out.
+func TestAnswersHoldWhatTheClientRequires(t *testing.T) {
+	_, run := screenRig(shownScreen{nodes: shopScreen()})
+	if _, refused := run(t, nil, "snapshot"); refused != nil {
+		t.Fatal(refused)
+	}
+	for _, c := range []struct {
+		want  map[string]any
+		words []string
+	}{
+		{map[string]any{"targetKind": "selector", "selector": "id=checkout"}, []string{"press", "id=checkout"}},
+		{map[string]any{"targetKind": "point"}, []string{"press", "10", "20"}},
+		{map[string]any{"targetKind": "selector", "text": "5"}, []string{"fill", "label=Coupon", "5"}},
+		{map[string]any{"targetKind": "selector", "text": "<secret: 8 characters>"}, []string{"fill", "id=card-code", "4242 424"}},
+		{map[string]any{"direction": "down"}, []string{"scroll", "down"}},
+		{map[string]any{"action": "back", "mode": "in-app"}, []string{"back"}},
+	} {
+		data, refused := run(t, nil, c.words[0], c.words[1:]...)
+		if refused != nil {
+			t.Fatalf("%v: %v", c.words, refused)
+		}
+		for name, want := range c.want {
+			if data[name] != want {
+				t.Errorf("%v: %s is %v, want %v", c.words, name, data[name], want)
+			}
+		}
+	}
+	if data, refused := run(t, nil, "wait", "absent", "id=gone"); refused != nil || data["waitedMs"] == nil || data["kind"] != nil {
+		t.Errorf("wait: %v %v, want no kind: the schema knows only selector", data, refused)
+	}
+}

@@ -513,6 +513,7 @@ type target struct {
 	options map[string]any // more of the tap verb's arguments (count, hold_ms)
 	node    *node
 	ref     string // agent-device spelling, e3; empty for coordinates
+	by      string // the selector that named it; empty for a ref or coordinates
 	center  [2]float64
 	pinned  bool // the client named the ref's generation
 }
@@ -579,7 +580,21 @@ func (a *Adapter) targetOf(ctx context.Context, s *session, positionals []string
 	if refused != nil {
 		return target{}, nil, refused
 	}
-	return got.target(n), rest, nil
+	t := got.target(n)
+	t.by = sel.raw
+	return t, rest, nil
+}
+
+// answer is what every tap says of its target. targetKind is a field the client's own schema requires.
+func (t *target) answer(message string) map[string]any {
+	data := map[string]any{"targetKind": "point", "x": t.center[0], "y": t.center[1], "message": message}
+	switch {
+	case t.by != "":
+		data["targetKind"], data["selector"], data["ref"] = "selector", t.by, t.ref
+	case t.ref != "":
+		data["targetKind"], data["ref"] = "ref", t.ref
+	}
+	return data
 }
 
 // plainText reports whether a target is the text an element shows, and not a ref, a number or a selector gone wrong.
@@ -709,10 +724,11 @@ func (a *Adapter) press(ctx context.Context, s *session, p *commandParams, t *ta
 		return nil, err
 	}
 	s.focus = t.focus()
-	data := map[string]any{"x": t.center[0], "y": t.center[1], "message": "Tapped"}
+	message := "Tapped"
 	if t.ref != "" {
-		data["ref"], data["message"] = t.ref, "Tapped @"+t.ref
+		message += " @" + t.ref
 	}
+	data := t.answer(message)
 	return a.withSettle(ctx, s, p, data, before, started)
 }
 
@@ -864,12 +880,14 @@ func (a *Adapter) fill(ctx context.Context, s *session, p *commandParams, t *tar
 	if err := a.typeFocused(ctx, s, text, true); err != nil {
 		return nil, err
 	}
-	data := map[string]any{"message": typedWords("Filled", text)}
+	message := typedWords("Filled", text)
 	if text == "" {
-		data["message"] = "Cleared"
+		message = "Cleared"
 	}
-	if t.ref != "" {
-		data["ref"] = t.ref
+	data := t.answer(message)
+	data["text"] = text
+	if s.focus != focusPlain { // it may have gone as a secret: say how long it was, never what it was
+		data["text"] = "<" + typedWords("secret:", text) + ">"
 	}
 	return a.withSettle(ctx, s, p, data, before, started)
 }
@@ -956,7 +974,7 @@ func cmdScroll(ctx context.Context, a *Adapter, s *session, p *commandParams) (a
 	if _, err := a.call(ctx, "swipe", map[string]any{"x1": x1, "y1": y1, "x2": x2, "y2": y2}); err != nil {
 		return nil, err
 	}
-	return a.withSettle(ctx, s, p, map[string]any{"message": "Scrolled " + p.Positionals[0]}, before, started)
+	return a.withSettle(ctx, s, p, map[string]any{"direction": p.Positionals[0], "message": "Scrolled " + p.Positionals[0]}, before, started)
 }
 
 func cmdBack(ctx context.Context, a *Adapter, s *session, p *commandParams) (any, error) {
@@ -968,7 +986,7 @@ func cmdBack(ctx context.Context, a *Adapter, s *session, p *commandParams) (any
 	if _, err := a.call(ctx, "key", map[string]any{"name": "back"}); err != nil {
 		return nil, err
 	}
-	return a.withSettle(ctx, s, p, map[string]any{"message": "Navigated back"}, before, started)
+	return a.withSettle(ctx, s, p, map[string]any{"action": "back", "mode": "in-app", "message": "Navigated back"}, before, started)
 }
 
 // cmdScreenshot reads the screen as a PNG into memory and names it by a one-shot id; a path positional is ignored.
