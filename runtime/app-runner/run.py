@@ -6652,7 +6652,7 @@ class FrameStep(threading.Thread):
     # nearer to the last step's frame in 23 of 50 cases). So a step is made and checked as ever, then its picture is asked for, and the
     # same held moment is rendered a second time. That counts only when the frame on screen is the same after it, pixel for pixel.
     # DisplayHost learns of the file from a watch of its own, in host time: a request it had not heard of is made again.
-    NATIVE_REQ, SHARP_TRIES, SHARP_HEARD_S, SHARP_ASKED_S = 'frostline-native-shot.req', 3, 0.05, 2.0
+    NATIVE_REQ, SHARP_TRIES, SHARP_LATE, SHARP_HEARD_S, SHARP_ASKED_S = 'frostline-native-shot.req', 3, 8, 0.05, 2.0
     scale, shown = 1, None   # of the command that runs (1: the presented frame itself); the sha of the frame on screen
 
     def _sharp_ask(self, scale):
@@ -6707,8 +6707,8 @@ class FrameStep(threading.Thread):
                 os.unlink(self.NATIVE_REQ, dir_fd=self.frames_fd)
 
     def _render_again(self):
-        """one more render of the held moment, no step: True when the frame on screen is still the same, pixel for pixel. The next
-        step is compared with what this render left (its receipt and its frame)"""
+        """one more render of the held moment, no step: (whether the frame on screen is still the same, pixel for pixel; the frame). The
+        next step is compared with what this render left (its receipt and its frame)"""
         outcome, _, rec = self._request(self.ack_timeout_s)
         if outcome is None:
             self._check()
@@ -6718,17 +6718,27 @@ class FrameStep(threading.Thread):
         self.last_rec, self.sync_bounded_n = rec, rec['sync_bounded']
         fr, _ = self._frame()
         before, self.shown = self.shown, None if fr is None else hashlib.sha256(fr[4]).hexdigest()
-        return outcome in (1, 2) and self.shown is not None and self.shown == before
+        return outcome in (1, 2) and self.shown is not None and self.shown == before, fr
 
     def _sharp(self, seq, w, h):
-        """the sharp picture of the step that was just made, asked for as SEQ: _sharp_read's answer, after up to SHARP_TRIES requests"""
-        for left in range(self.SHARP_TRIES - 1, -1, -1):
-            stood = self._render_again()
-            got, why = self._sharp_read(seq, w, h) if stood else (None, 'the screen went on before its picture was taken')
+        """the sharp picture of the step that was just made, asked for as SEQ: _sharp_read's answer, after up to SHARP_TRIES requests,
+        and the frame it shows when that is a later one than the step's. An app's thread that runs on host time can finish work of the
+        held moment after the step's render (React Native's does on a busy machine): that work belongs to this moment, so the moment is
+        rendered until the screen stands, up to SHARP_LATE times"""
+        tries, late, later = self.SHARP_TRIES, self.SHARP_LATE, None
+        while True:
+            stood, fr = self._render_again()
+            got, why = self._sharp_read(seq, w, h) if stood else (None, 'the screen did not stand still at the held moment')
             self._sharp_drop(seq)
-            if got is not None or not stood or not left:
-                return got, why
+            if stood:
+                tries -= 1
+            else:
+                late, later = late - 1, fr
+            if got is not None or not tries or not late or (later is not None and later[2:4] != (w, h)):
+                return got, why, later
             seq = self._sharp_ask(self.scale)
+            if not stood:
+                self._quiet()
             time.sleep(self.SHARP_HEARD_S)
 
     def _render_asked(self):
@@ -6868,7 +6878,8 @@ class FrameStep(threading.Thread):
                 snap.append('the frame read is present %d but the receipt names present %d (stale or newer)' % (count, rec['count']))
             elif not dp and self.shown is not None and digest != self.shown:
                 snap.append('no new present, yet the pixels differ from the previous frame')
-            row.update(present=count, render_media=media, w=w, h=h, sha=digest[:16], same=digest == self.prev)
+            last = self.prev
+            row.update(present=count, render_media=media, w=w, h=h, sha=digest[:16], same=digest == last)
             self.prev = self.shown = digest
             hashes.append(digest)
         sharp = None
@@ -6894,7 +6905,10 @@ class FrameStep(threading.Thread):
             row['busy'] = busy
         if sharp is not None:
             t_sharp = time.monotonic()
-            got, why = self._sharp(sharp, w, h)
+            got, why, later = self._sharp(sharp, w, h)
+            if got and later:   # the row, like the picture, is of the frame that stands at this moment
+                digest = hashes[-1] = self.prev = self.shown
+                row.update(present=later[0], render_media=later[1], sha=digest[:16], same=digest == last, late=True)
             row.update({'scale': got[0]} if got else {'unsaved': why}, sharp_ms=round((time.monotonic() - t_sharp) * 1e3, 2))
             if self.post_quiet:   # the second render's work, too, finishes before the clock moves
                 busy = self._quiet()[2] or busy

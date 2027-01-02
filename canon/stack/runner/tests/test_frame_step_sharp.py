@@ -39,11 +39,13 @@ def down(w, h, rows, n):
 class SharpDisplayHost(B.FakeDisplayHost):
     """renderNativeShot's half: a request this render has heard of is taken away and answered with the frame of the render BEFORE, N
     times larger, in BGRA. deaf: renders (by number) that have not heard of the request yet; spoil(answer) changes what the answer says;
-    moves: renders after which the app has drawn something else though the clock stands"""
+    moves: renders after which the app has drawn something else though the clock stands (work of the held moment that came late), and it
+    stays drawn"""
     APP_SCALE = 3
 
     def __init__(self, *args, deaf=(), spoil=None, short=0, moves=(), **kw):
         self.deaf, self.spoil, self.short, self.moves, self.asked, self.at = set(deaf), spoil, short, set(moves), [], 0
+        self.work = 0
         self.before = self.now = b'\0' * (W * H * 4)
         super().__init__(*args, **kw)
 
@@ -52,8 +54,9 @@ class SharpDisplayHost(B.FakeDisplayHost):
         if not self.present:
             return
         self.at += 1
-        if self.at - 1 in self.moves:
-            (self.frames / 'display.rgba').write_bytes(os.urandom(W * H * 4))
+        self.work += self.at - 1 in self.moves
+        if self.work:
+            (self.frames / 'display.rgba').write_bytes(bytes([self.work]) + (self.frames / 'display.rgba').read_bytes()[1:])
         self.before, self.now = self.now, (self.frames / 'display.rgba').read_bytes()
         req = self.frames / 'frostline-native-shot.req'
         if self.at - 1 in self.deaf or not req.exists():
@@ -149,12 +152,24 @@ class Sharp(B.InteractiveTests):
                 self.assertFalse((self.ctl_dir / 'frame-step-f1/f00000.png').exists())
                 self.nothing_left()
 
-    def test_a_screen_that_went_on_in_the_second_render_is_not_passed_off_as_the_frame(self):
-        self.freeze(moves={3})
+    def test_work_that_came_late_belongs_to_the_held_moment_it_was_drawn_in(self):
+        """a screen that went on in the second render (an app's thread that runs on host time) is rendered until it stands: picture and
+        facts are of the frame that stands, and the next step is compared with it"""
+        _, dh = self.freeze(moves={3, 4})
         r = self.cmd({'op': 'step', 'n': 3, 'scale': 3}, 'a')
-        self.assertEqual([bool(f.get('saved')) for f in r['frames']], [True, False, True])
-        self.assertIn('went on', r['frames'][1]['unsaved'])
-        self.assertTrue(r['frame_exact'], r)   # the steps themselves were exact
+        self.assertEqual([(f.get('saved'), f['changed'], f['exact']) for f in r['frames']], [(True, k > 0, True) for k in range(3)], r)   # (the first stands at the freeze)
+        self.assertEqual([dh.renders.count(f['b_ns']) for f in r['frames']], [2, 4, 2], 'no device time passed')
+        self.assertEqual([self.png(k)[2][0][0] for k in range(3)], [0, 2, 2], 'the picture has all of the late work')
+        self.assertEqual(len({f['sha'] for f in r['frames']}), 3)
+        self.assertTrue(r['frame_exact'], r)
+        self.nothing_left()
+
+    def test_a_screen_that_never_stands_is_not_passed_off_as_the_frame(self):
+        self.freeze(moves=range(1, 99))
+        f = self.cmd({'op': 'step', 'scale': 3}, 'a')['frames'][0]
+        self.assertNotIn('saved', f)
+        self.assertIn('did not stand still', f['unsaved'])
+        self.assertTrue(f['exact'], f)   # the step itself was exact
         self.nothing_left()
 
     def test_the_held_screen_is_rendered_again_for_somebody_elses_request(self):
