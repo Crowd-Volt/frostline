@@ -28,7 +28,7 @@ def meta(d):
     return FRU.read_guest_json(Path(d) / 'device.json', 64 << 10) or {}
 
 
-def copy(d, out, first=0, count=MAX_FRAMES):
+def copy(d, out, first: int = 0, count: int = MAX_FRAMES):
     """device.wav, or COUNT of its frames from FIRST on -> OUT with its header rewritten for the bytes on disk: at most MAX_FRAMES of the
     size it had when opened.
     OSError when it is missing or refused (a link, a FIFO, a hard link): the caller's take then has no audio track"""

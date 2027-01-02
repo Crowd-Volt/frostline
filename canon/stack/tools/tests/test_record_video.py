@@ -206,6 +206,7 @@ class RealEncoder(Take):
         stream, audio = self.live_take(5 * 10**9)
         zero = stream.video_zero_ns()
         out = self.d / "out"
+        assert zero is not None
         said = REC.finish_video(out, sound=(audio, zero, 2.0))
         self.assertEqual(said["encode_status"], "ok", said)
         self.assertEqual(said["audio"]["track"], "aac", said)
@@ -219,7 +220,9 @@ class RealEncoder(Take):
         stream, audio = self.live_take(0)
         (audio / "device.json").write_text("{}")
         out = self.d / "out"
-        said = REC.finish_video(out, sound=(audio, stream.video_zero_ns(), 2.0))
+        zero = stream.video_zero_ns()
+        assert zero is not None
+        said = REC.finish_video(out, sound=(audio, zero, 2.0))
         self.assertEqual(said["encode_status"], "ok", said)
         self.assertIsNone(said["audio"]["track"])
         codecs = [s["codec_type"] for s in streams(self.probe, out / REC.VIDEO)]

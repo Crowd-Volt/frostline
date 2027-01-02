@@ -1117,7 +1117,7 @@ def _write_video(argv, out, redact):
         part.unlink(missing_ok=True)
 
 
-def _sound(out, audio_dir, t0_ns, seconds):
+def _sound(out: str | Path, audio_dir: str | Path, t0_ns: int, seconds: float) -> tuple[list[str], list[str], dict[str, Any]]:
     """ffmpeg's arguments for the app's sound beside a video whose t=0 is T0_NS of the device's clock and that lasts SECONDS: (the input,
     the map, what the summary says). The capture's epoch is on the same CLOCK_MONOTONIC (under --time-scale both are app time), so nothing
     is resampled or retimed; only the take's own seconds are copied out of a capture that can be an hour long."""
@@ -1135,11 +1135,11 @@ def _sound(out, audio_dir, t0_ns, seconds):
             {'track': 'aac', 'offset_s': round(off, 6), 'wav_s': cp['seconds'], 'clock': 'device CLOCK_MONOTONIC'})
 
 
-def finish_video(out, redact=lambda value: value, sound=None):
+def finish_video(out, redact=lambda value: value, sound: tuple[str | Path, int, float] | None = None):
     """remux VIDEO_UNFINISHED into video.mp4; if that fails it stays and is the take's video. SOUND (the capture's folder, the device time
     of the video's start, seconds) puts the app's sound in; a sound that does not go in never costs the video. Returns the summary's video
     fields."""
-    def remux(ain=(), amap=()):
+    def remux(ain: Collection[str] = (), amap: Collection[str] = ()) -> str | None:
         return _write_video([ffmpeg() or 'ffmpeg', '-v', 'error', '-y', '-i', VIDEO_UNFINISHED, *ain, *amap, '-c:v', 'copy'] + MP4_FINAL, out, redact)
     said, why = {}, None
     if sound:
@@ -1802,7 +1802,7 @@ class FrameStream:
                     self.pending.clear()
                 return
 
-    def video_zero_ns(self):
+    def video_zero_ns(self) -> int | None:
         """the device time of the live video's t=0. The video has each frame at the moment the encoder read it, so every frame says where
         that was; the middle one is right also when a few were late. None without a frame"""
         return sorted(self._lag)[len(self._lag) // 2] if self._lag else None
@@ -2328,7 +2328,7 @@ class NativeRecorder(_LiveClock):
             if streamed.mode == 'fast' and (out / VIDEO_UNFINISHED).exists():
                 zero = streamed.video_zero_ns()
                 heard = FA.find(self.fr) if zero and self.clock_known else None
-                sound = (heard, zero, window_ms / 1e3 - (zero - origin) / 1e9) if heard else None
+                sound = (heard, zero, window_ms / 1e3 - (zero - origin) / 1e9) if heard and zero is not None and origin is not None else None
                 summary.update(finish_video(out, self.redact, sound), video_live=True)
             (out / 'frames.json').write_text(json.dumps(dict(self.redact(summary), frames=frames, origin_ns=origin)))
         if frames and not self.raw and not (streamed is not None and streamed.w and streamed.mode == 'fast'):
