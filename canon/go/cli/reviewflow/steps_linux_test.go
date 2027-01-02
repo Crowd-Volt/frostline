@@ -3,6 +3,7 @@ package reviewflow
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -122,11 +123,54 @@ func TestAFlowFindsTheGivenValues(t *testing.T) {
 	}
 }
 
+// An element is the one that `frostline test flow` and Maestro take: of five rows the first, beside another one, by its place from the top.
+func TestAFlowFindsTheElementThatMaestroFinds(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node plays the steps here")
+	}
+	find, _, found := strings.Cut(flowHelpers, "const __there =")
+	if !found {
+		t.Fatal("the steps have no __hits before __there")
+	}
+	for flow, want := range map[string]string{
+		"Delete":                         "1",
+		"{text: Delete, below: Item 2}":  "2",
+		"{text: Delete, above: Item 3}":  "1",
+		"{text: Delete, index: 0}":       "1",
+		"{text: Delete, index: -1}":      "3",
+		"{text: Delete, index: -4}":      "",
+		"{text: Delete, index: 7}":       "",
+		"{text: Delete, enabled: false}": "3",
+		"{text: Delete, enabled: yes}":   "1",
+		"{text: 'Item .', leftOf: {text: Delete, index: 1}, below: {text: Item 1}}": "Item 2",
+		"{text: Delete, rightOf: {id: none}}":                                       "",
+	} {
+		steps, _, err := ReadSteps(file(t, "f.yaml", "- copyTextFrom: "+flow+"\n"), nil)
+		if err != nil {
+			t.Errorf("%s: %v", flow, err)
+			continue
+		}
+		_, sel, _ := strings.Cut(steps.Body, "__copy(")
+		sel, _, _ = strings.Cut(sel, ");")
+		script := `const rows = [{ label: "Delete", value: "3", c: [300, 250], disabled: true }];
+for (const k of [1, 2]) rows.push({ label: "Item " + k, value: "Item " + k, c: [60, 100 * k - 20] }, { label: "Delete", value: "" + k, c: [300, 100 * k] });
+rows.push({ label: "Item 3", value: "Item 3", c: [60, 230] });
+const fl = { snapshot: () => ({ all: () => rows }) };
+` + find + "console.log(__hits(" + sel + ")[0]?.value ?? '');"
+		out, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput() // #nosec G204 -- the test's own script
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("%s: %q, want %q (%v)", flow, got, want, err)
+		}
+	}
+}
+
 // What a review does not play is refused by name before a phone starts.
 func TestAFlowThatIsNotPlayed(t *testing.T) {
 	for text, want := range map[string]string{
 		"- evalScript: ${1}\n":                           "a review does not play evalScript",
-		"- tapOn:\n    below: \"Pay\"\n":                 "does not know below",
+		"- tapOn:\n    childOf: \"Pay\"\n":               "does not know childOf",
+		"- tapOn: {text: a, below: {point: 1,2}}\n":      "not a point",
 		"- inputText: ${SECRET}\n":                       "${SECRET}",
 		"- stopApp\n- tapOn: \"Pay\"\n":                  "after stopApp",
 		"- retry:\n    maxRetries: 2\n":                  "retry: a review takes commands or a file",

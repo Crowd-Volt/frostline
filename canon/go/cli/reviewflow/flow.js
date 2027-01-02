@@ -5,9 +5,20 @@ const __is = (want, has) => {
   if (__fold(has) === __fold(want)) return true;
   try { return new RegExp("^(?:" + want + ")$", "is").test(has); } catch { return false; }
 };
+// Where one stands to another, by their middles: a page's rows have no edges here.
+const __sides = { above: (a, b) => a[1] < b[1], below: (a, b) => a[1] > b[1], leftOf: (a, b) => a[0] < b[0], rightOf: (a, b) => a[0] > b[0] };
 const __hits = (s) => {
-  const hits = fl.snapshot().all(200).filter((n) => !n.keyboard && (s.text === undefined || __is(s.text, n.label) || __is(s.text, n.value)) && (s.id === undefined || __is(s.id, n.id)));
-  if (s.index !== undefined) return hits.slice(s.index, s.index + 1);
+  let hits = fl.snapshot().all(200).filter((n) => !n.keyboard && (s.text === undefined || __is(s.text, n.label) || __is(s.text, n.value)) && (s.id === undefined || __is(s.id, n.id)) &&
+    (s.enabled === undefined || s.enabled === !n.disabled));
+  for (const [side, holds] of Object.entries(__sides)) if (s[side]) {
+    const from = __hits(s[side]);
+    hits = hits.filter((n) => from.some((m) => holds(n.c, m.c)));
+  }
+  // counted from the top of the screen down and in one row from the left, as Maestro does; below 0 from the end
+  if (s.index !== undefined) {
+    const hit = hits.sort((p, q) => Math.trunc(p.c[1]) - Math.trunc(q.c[1]) || p.c[0] - q.c[0]).at(s.index);
+    return hit ? [hit] : [];
+  }
   const rank = (n) => (n.disabled ? 4 : 0) + (s.text !== undefined && __fold(n.label) !== __fold(s.text) ? 2 : 0) + (n.role === "text" ? 1 : 0);
   return [...hits].sort((p, q) => rank(p) - rank(q));
 };

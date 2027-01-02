@@ -207,7 +207,9 @@ func (r *flowReader) commands(list *runpolicy.FlowNode, depth int) error {
 	return nil
 }
 
-func yes(n *runpolicy.FlowNode) bool { return n.Text == "1" || strings.EqualFold(n.Text, "true") }
+func yes(n *runpolicy.FlowNode) bool {
+	return slices.Contains([]string{"1", "true", "yes", "on"}, strings.ToLower(n.Text))
+}
 
 func (r *flowReader) add(format string, args ...any) {
 	r.out = append(r.out, fmt.Sprintf(format, args...))
@@ -277,11 +279,22 @@ func (r *flowReader) selector(command string, n *runpolicy.FlowNode) (string, er
 			parts = append(parts, member(key, value))
 		case "index":
 			at, err := strconv.Atoi(n.Values[i].Text)
-			if err != nil || at < 0 {
+			if err != nil {
 				return "", usage("%s: index is a whole number", command)
 			}
 			parts = append(parts, "index: "+strconv.Itoa(at))
-		case "optional", "label", "enabled", "retryTapIfNoChange", "waitToSettleTimeoutMs", "allowOccluded":
+		case "above", "below", "leftOf", "rightOf":
+			if n.Values[i].Map && n.Values[i].Get("point") != nil {
+				return "", usage("%s: %s takes a text or an id, not a point", command, key)
+			}
+			beside, err := r.selector(command+" "+key, n.Values[i])
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, key+": "+beside)
+		case "enabled":
+			parts = append(parts, "enabled: "+strconv.FormatBool(yes(n.Values[i])))
+		case "optional", "label", "retryTapIfNoChange", "waitToSettleTimeoutMs", "allowOccluded":
 		default:
 			return "", usage("%s: a review does not know %s yet. Point at the element by text, id or point", command, key)
 		}
