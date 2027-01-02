@@ -204,7 +204,17 @@ class Follow(Timed):
         self.metro.evaluated = evaluated
         self.r = refresh.Refresh(self.metro.port, lambda: self.screen(), self.tell, [self.root], 'dev.bare', poll=0.005)
         self.addCleanup(self.r.close)
+        self.cleared = 0
+        takes = self.r._app
+
+        def app(what, when):
+            takes(what, when)
+            self.cleared += what.get('k') == 'cleared'
+
+        self.r._app = app
         self.r.started()
+        # flb's first look at the page writes down how long the app has needed: what a test sets before that is lost
+        self.until(lambda: not self.r.unseen)
         self.assertEqual([s['state'] for s in self.said], ['on'])
         self.said.clear()
 
@@ -218,6 +228,12 @@ class Follow(Timed):
         with self.news:
             self.assertTrue(self.news.wait_for(lambda: [s['state'] for s in self.said][-len(states) :] == list(states), seconds), self.said)
         return self.said[-1]
+
+    def until(self, so, seconds=5):
+        end = time.monotonic() + seconds
+        while not so():
+            self.assertLess(time.monotonic(), end, self.said)
+            time.sleep(0.001)
 
     def save(self, *files):
         with self.news:
@@ -241,8 +257,11 @@ class Follow(Timed):
 
         self.metro.evaluated = evaluated
         self.screen = lambda: min(time.time(), there + 0.05)
+        heard = self.cleared
         self.metro.again()
         time.sleep(0.03)
+        # on a busy machine flb can hear what Metro says next before it hears this, and then it asks for one more restart
+        self.until(lambda: self.cleared > heard)
         return there
 
     def begins(self, seconds, hooked=False):
