@@ -51,10 +51,7 @@ jobs:
         id: run
         run: |
           umask 002
-          FROSTLINE_CLI_QUALITY_BASE=726082f51cc72c8c2d8fa5088b0f46e5558b3328 /usr/bin/python3 canon/ci/pr_check.py --part "$PR_CHECK_PART" --receipt "$GITHUB_OUTPUT"
-      - name: What each file took
-        if: always()
-        run: gzip -9c ~/.cache/frostline-pr-check/durations.json | base64 -w 4000 | sed 's/^/DURATIONS /' || true
+          /usr/bin/python3 canon/ci/pr_check.py --part "$PR_CHECK_PART" --receipt "$GITHUB_OUTPUT"
   go-rest:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
