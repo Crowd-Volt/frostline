@@ -249,11 +249,12 @@ def main() -> int:
         phone("tap", "Fall")
         time.sleep(2)
         got = phone("autopsy")
-        words = json.dumps(got.get("verdict") or got)
+        verdict = got.get("verdict") or {}
         check(
             "a crash after all this is told as itself",
-            "SIGSEGV" in words and "fall" in words and "SIGTRAP" not in words,
-            verdict=got.get("verdict"),
+            (verdict.get("signal") or {}).get("name") == "SIGSEGV"
+            and verdict.get("fault_address") == "0x48",  # what fall(1) reads
+            verdict=verdict,
         )
     finally:
         phone("down")
