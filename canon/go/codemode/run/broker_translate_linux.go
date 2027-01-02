@@ -5,7 +5,6 @@ package run
 import (
 	"fmt"
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
+	"frostline/domain/lazyre"
 	"frostline/domain/lifecycle"
 )
 
@@ -46,9 +46,9 @@ func boolKey(key string) bool {
 }
 
 var (
-	keyNameRE = regexp.MustCompile(`^[A-Za-z0-9_+.-]{1,40}$`)
-	schemeRE  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
-	refRE     = regexp.MustCompile(`^@?e([1-9][0-9]{0,3})(?:~[sg]([1-9][0-9]{0,15}))?$`)
+	keyNameRE = lazyre.New(`^[A-Za-z0-9_+.-]{1,40}$`)
+	schemeRE  = lazyre.New(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	refRE     = lazyre.New(`^@?e([1-9][0-9]{0,3})(?:~[sg]([1-9][0-9]{0,15}))?$`)
 )
 
 var onlyChoices = []string{"buttons", "fields", "text", "all"} //nolint:gochecknoglobals // a constant list

@@ -3,9 +3,9 @@ package guest
 import (
 	"encoding/json"
 	"math"
-	"regexp"
 	"unicode/utf8"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/observe"
 )
 
@@ -84,7 +84,7 @@ func ValidateHit(data []byte) (observe.HitAnswer, error) {
 }
 
 // sheetProgram is the shape of a program's identifier. The app can write the file too, and a look says the name in words of its own.
-var sheetProgram = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var sheetProgram = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // ValidateSheet checks the system-sheet file DisplayHost writes when a sheet of iOS's own comes and when it goes: nil when none is up. A
 // file that is not that record, or that names no program, is no sheet, not an error. The name is ours for a program we know, else the program's own.

@@ -2,8 +2,9 @@ package redact
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // The shapes Python's scrubber never had (REVIEW-1770 S3). Each is a head a regular expression finds and a value read by hand: a
@@ -21,34 +22,34 @@ const secretNames = `secret[_-]?access[_-]?key|private[_-]?key|secret[_-]?key|cl
 
 var (
 	// the separator: = or :, as written, as a JSON escape or URL-encoded
-	assignHead = regexp.MustCompile(`(?i)(` + secretNames + `)(` + quoteOrNot + `)[` + asciiSpace + `]*(?:[:=]|\\{1,7}u003d|%3d|%3a)[` + asciiSpace + `]*`)
-	authHead   = regexp.MustCompile(`(?i)authorization` + quoteOrNot + `[ \t]*[:=][ \t]*(\\{0,7}["'])?` +
+	assignHead = lazyre.New(`(?i)(` + secretNames + `)(` + quoteOrNot + `)[` + asciiSpace + `]*(?:[:=]|\\{1,7}u003d|%3d|%3a)[` + asciiSpace + `]*`)
+	authHead   = lazyre.New(`(?i)authorization` + quoteOrNot + `[ \t]*[:=][ \t]*(\\{0,7}["'])?` +
 		`(?:(basic|bearer|token|digest|apikey|api-key|splunk|bot|oauth|sharedkey|aws4-hmac-sha256)[ \t]+)?`)
-	bearerHead = regexp.MustCompile(`(?i)\bbearer(?:[\t\n\v\f\r \x{a0}\x{2000}-\x{200a}\x{202f}\x{3000}]|%20)+`)
-	queryHead  = regexp.MustCompile(`(?i)(?:[?&;]|&amp;)(sig|signature|hmac|hdnts|x-amz-signature|x-amz-security-token|x-amz-credential|` +
+	bearerHead = lazyre.New(`(?i)\bbearer(?:[\t\n\v\f\r \x{a0}\x{2000}-\x{200a}\x{202f}\x{3000}]|%20)+`)
+	queryHead  = lazyre.New(`(?i)(?:[?&;]|&amp;)(sig|signature|hmac|hdnts|x-amz-signature|x-amz-security-token|x-amz-credential|` +
 		`x-goog-signature|x-goog-credential|key|code|auth|session|sessionid|jwt|ticket|sas|apikey|secret|pass)=`)
-	pathHead = regexp.MustCompile(`(?i)/(?:reset|reset[_-]password|password[_-]reset|invite|invitation|verify|verification|activate|` +
+	pathHead = lazyre.New(`(?i)/(?:reset|reset[_-]password|password[_-]reset|invite|invitation|verify|verification|activate|` +
 		`activation|magic|magic[_-]link|confirm|unsubscribe|token)/`)
-	emptyUser = regexp.MustCompile(`://:[^` + asciiSpace + `/@<][^` + asciiSpace + `/@]{0,255}@`)
-	webhook   = regexp.MustCompile(`(?i)(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_/-]+`)
+	emptyUser = lazyre.New(`://:[^` + asciiSpace + `/@<][^` + asciiSpace + `/@]{0,255}@`)
+	webhook   = lazyre.New(`(?i)(hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_/-]+`)
 	// keyLine is a line that is nothing but the first line of a DER key or certificate: base64 that starts "MII".
-	keyLine = regexp.MustCompile(`(?m)^([ \t]*)MII[A-Za-z0-9+/]{40,}={0,2}([ \t\r]*)$`)
+	keyLine = lazyre.New(`(?m)^([ \t]*)MII[A-Za-z0-9+/]{40,}={0,2}([ \t\r]*)$`)
 	// foldedCookieHead is cookieHead as it reads a Kelvin sign.
-	foldedCookieHead = regexp.MustCompile(`(?i)\bcookie2?[` + asciiSpace + `]*:`)
+	foldedCookieHead = lazyre.New(`(?i)\bcookie2?[` + asciiSpace + `]*:`)
 	// pgpBlock is a whole key whose lines may be PGP's.
-	pgpBlock = regexp.MustCompile(`(?s)` + pemBeginShape + `.*?` + pemEndShape)
+	pgpBlock = lazyre.New(`(?s)` + pemBeginShape + `.*?` + pemEndShape)
 )
 
 // providerTokens are tokens their own prefix names.
 var providerTokens = []struct {
-	pattern *regexp.Regexp
+	pattern *lazyre.Regexp
 	literal string
 }{
-	{regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`), "github_pat_"},
-	{regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}`), "k_"},
-	{regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{16,}`), "whsec_"},
-	{regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`), "npm_"},
-	{regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{16,}`), "glpat-"},
+	{lazyre.New(`\bgithub_pat_[A-Za-z0-9_]{20,}`), "github_pat_"},
+	{lazyre.New(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}`), "k_"},
+	{lazyre.New(`\bwhsec_[A-Za-z0-9+/=]{16,}`), "whsec_"},
+	{lazyre.New(`\bnpm_[A-Za-z0-9]{30,}`), "npm_"},
+	{lazyre.New(`\bglpat-[A-Za-z0-9_-]{16,}`), "glpat-"},
 }
 
 // nameRoots are what the names in secretNames end with: a root, and what may come after it.
@@ -106,7 +107,7 @@ func separates(rest []byte) bool {
 
 // scanValues replaces what value says is a secret after each match of head. value gets the match's indices and answers the secret's
 // bounds in data, or false.
-func scanValues(data []byte, head *regexp.Regexp, value func(data []byte, loc []int) (from, to int, ok bool)) []byte {
+func scanValues(data []byte, head *lazyre.Regexp, value func(data []byte, loc []int) (from, to int, ok bool)) []byte {
 	var out []byte
 	at, from := 0, 0
 	for from < len(data) {

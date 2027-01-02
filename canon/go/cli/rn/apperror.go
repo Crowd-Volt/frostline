@@ -12,12 +12,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/internal/sampler"
@@ -53,7 +53,7 @@ const (
 )
 
 // frameRx is a frame as `frostline logs` writes it: method (file:line:column).
-var frameRx = regexp.MustCompile(`^(.*) \((.*):([0-9]{1,9}):([0-9]{1,9})\)$`)
+var frameRx = lazyre.New(`^(.*) \((.*):([0-9]{1,9}):([0-9]{1,9})\)$`)
 
 // parseFrames reads the frames of a log line's stack; one that names no line is left out.
 func parseFrames(stack []any) []jsFrame {

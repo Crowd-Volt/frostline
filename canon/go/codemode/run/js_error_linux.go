@@ -5,13 +5,13 @@ package run
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"frostline/codemode/runjson"
+	"frostline/domain/lazyre"
 	"frostline/internal/metrolog"
 	"frostline/internal/sampler"
 )
@@ -231,11 +231,11 @@ func (b *Broker) placedLine(ctx context.Context, device, message string) map[str
 // Stack", "onPress, Plant.tsx:20:75", or on the red page of an app that died while it started the bundle's frames, "metroRequire,
 // &platform=ios...".
 var (
-	pageCodeRx  = regexp.MustCompile(`^\x{200e}?\s*(>?)\s*([0-9]*) \| ?(.*)$`)
-	pagePlaceRx = regexp.MustCompile(`^(\S+\.(?:tsx?|jsx)) \(([0-9]+):[0-9]+\)$`) // a package's file is most often plain JavaScript
-	pageFrameRx = regexp.MustCompile(`^(?:(.+), )?(?:\S+\.\w+:[0-9]+(?::[0-9]+)?|\S*[?&]platform=ios\S*)$`)
-	pageMoreRx  = regexp.MustCompile(`^See [0-9]+ more frames?$`)
-	pageElement = regexp.MustCompile(`^<[\w.]+ />$`)
+	pageCodeRx  = lazyre.New(`^\x{200e}?\s*(>?)\s*([0-9]*) \| ?(.*)$`)
+	pagePlaceRx = lazyre.New(`^(\S+\.(?:tsx?|jsx)) \(([0-9]+):[0-9]+\)$`) // a package's file is most often plain JavaScript
+	pageFrameRx = lazyre.New(`^(?:(.+), )?(?:\S+\.\w+:[0-9]+(?::[0-9]+)?|\S*[?&]platform=ios\S*)$`)
+	pageMoreRx  = lazyre.New(`^See [0-9]+ more frames?$`)
+	pageElement = lazyre.New(`^<[\w.]+ />$`)
 	pageWords   = []string{"Source", "Sources", "Call Stack", "Component Stack", "Dismiss", "Minimize", "Copy", "!",
 		"Dismiss (ESC)", "Reload (\u2318R)", "Copy (\u2325\u2318C)", "Extra Info (\u2318E)"} //nolint:gochecknoglobals // a constant list
 	jsErrorFirst = []string{"why_unsure", "message", "at", "code"} //nolint:gochecknoglobals // a constant list

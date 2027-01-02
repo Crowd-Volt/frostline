@@ -8,13 +8,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
+
+	"frostline/domain/lazyre"
 )
 
 // tokenPattern is a token the hub minted: 32 random bytes in hex.
-var tokenPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var tokenPattern = lazyre.New(`^[0-9a-f]{64}$`)
 
 // loadToken returns the hub's token from dir/token, minting it when the file is missing or rotate is set. The folder is
 // made 0700 and must be this account's; the file must be a regular 0600 file of this account, else it is refused, never

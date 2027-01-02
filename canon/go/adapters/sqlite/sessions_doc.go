@@ -10,11 +10,11 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/ports"
@@ -29,7 +29,7 @@ const MaxSessionDoc = 256 << 10
 var (
 	// ErrSessionRecord is a key or document the tables never hold.
 	ErrSessionRecord = errors.New("sqlite: invalid session record")
-	bootRunRE        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	bootRunRE        = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
 // ValidSessionKey reports whether key names a session slot: a device name, or SoloSession.

@@ -13,11 +13,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"frostline/domain/lazyre"
 	"frostline/domain/model"
 )
 
@@ -139,11 +139,11 @@ func SortProfiles(p []Profile) {
 }
 
 var (
-	deviceTypeRE  = regexp.MustCompile(`(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)`)
-	screenScaleRE = regexp.MustCompile(`(?:^|\+)screenscale\.([123])(?:$|\+)`)
-	dimsRE        = regexp.MustCompile(`^\s*(\d{3,4})\s*[xX×,]\s*(\d{3,4})\s*$`)
-	slugRE        = regexp.MustCompile(`[_\s]+`)
-	normRE        = regexp.MustCompile(`[\s_-]+`)
+	deviceTypeRE  = lazyre.New(`(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)`)
+	screenScaleRE = lazyre.New(`(?:^|\+)screenscale\.([123])(?:$|\+)`)
+	dimsRE        = lazyre.New(`^\s*(\d{3,4})\s*[xX×,]\s*(\d{3,4})\s*$`)
+	slugRE        = lazyre.New(`[_\s]+`)
+	normRE        = lazyre.New(`[\s_-]+`)
 )
 
 func norm(s string) string {

@@ -38,7 +38,7 @@ type Config struct {
 }
 
 // Select is the suite's flows as Maestro picks them: the files matching the config's flows: globs (default `*`: the folder's
-// top-level flows) and none of its `!` globs, with any of includeTags and none of excludeTags; the longest first by --timings, pinned flows last.
+// top-level flows) and none of its `!` globs, with any of includeTags and none of excludeTags (the config's and the call's); the longest first by --timings, pinned flows last.
 func Select(o *Options) ([]Flow, error) {
 	cfg := Config{Flows: []string{"*"}}
 	if o.Config != "" {
@@ -55,6 +55,7 @@ func Select(o *Options) ([]Flow, error) {
 				"--pin GLOB runs the flows it names one after another on one device")
 		}
 	}
+	cfg.IncludeTags, cfg.ExcludeTags = append(cfg.IncludeTags, o.IncludeTags...), append(cfg.ExcludeTags, o.ExcludeTags...)
 	// A glob after `!` names flows the suite leaves out.
 	var chosen, left []string
 	for _, glob := range cfg.Flows {
@@ -81,6 +82,7 @@ func Select(o *Options) ([]Flow, error) {
 	}
 	est := timings(o.Timings)
 	var flows []Flow
+	matched := 0 // files the globs choose, before their tags
 	err = filepath.WalkDir(o.Dir, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -107,6 +109,7 @@ func Select(o *Options) ([]Flow, error) {
 		if err != nil {
 			return err
 		}
+		matched++
 		if len(cfg.IncludeTags) != 0 && !overlaps(tags, cfg.IncludeTags) || overlaps(tags, cfg.ExcludeTags) {
 			return nil
 		}
@@ -122,6 +125,9 @@ func Select(o *Options) ([]Flow, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the suite folder: %w", err)
+	}
+	if len(flows) == 0 && matched != 0 {
+		return nil, fmt.Errorf("none of the %d flows in %s has the tags asked for (with one of: %s; with none of: %s)", matched, o.Dir, orNone(cfg.IncludeTags), orNone(cfg.ExcludeTags))
 	}
 	// A pin orders flows the config chose; it never adds one. A pin that matches none of them would be dropped without a word.
 	for i, pin := range o.Pins {
@@ -219,6 +225,13 @@ func compileGlob(glob string) (*regexp.Regexp, error) {
 		return nil, bad
 	}
 	return regexp.Compile(re.String() + "$")
+}
+
+func orNone(tags []string) string {
+	if len(tags) == 0 {
+		return "-"
+	}
+	return strings.Join(tags, ", ")
 }
 
 func overlaps(a, b []string) bool {

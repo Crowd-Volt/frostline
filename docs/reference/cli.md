@@ -1735,6 +1735,10 @@ Flags
   --config FILE           a suite: the Maestro workspace config whose flows: globs and
                           includeTags/excludeTags choose the flows (default FOLDER/config.yaml;
                           without one, the folder's top-level flows)
+  --include-tags TAGS     a suite: only flows with one of these tags (TAG,TAG; repeat it for
+                          more), added to the config's includeTags
+  --exclude-tags TAGS     a suite: no flow with one of these tags (TAG,TAG; repeat it for more),
+                          added to the config's excludeTags
   --pin GLOB              a suite: flows matching GLOB (a path in the folder) run on the first
                           device to come up, one after another, after its other flows (flows that
                           share fixture state); a pin orders flows the config chooses, and one

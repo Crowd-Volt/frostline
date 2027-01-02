@@ -12,10 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
+
+	"frostline/domain/lazyre"
 )
 
 // A build folder of Xcode or CocoaPods is made, not written: it is no input.
@@ -25,7 +26,7 @@ var (
 	// nativeConfigs decide what a prebuild or pod install makes.
 	nativeConfigs = []string{"app.config.js", "app.config.ts", "app.config.mjs", "app.config.cjs", "react-native.config.js"}
 	// nativePatch is a patch-package, pnpm or Yarn patch that touches a file the native build compiles.
-	nativePatch = regexp.MustCompile(`(?m)^(?:\+\+\+|---) .*\.(?:h|hpp|m|mm|c|cc|cpp|swift|rb|podspec)\s*$`)
+	nativePatch = lazyre.New(`(?m)^(?:\+\+\+|---) .*\.(?:h|hpp|m|mm|c|cc|cpp|swift|rb|podspec)\s*$`)
 )
 
 // nativeInputs is everything that decides whether a native build still fits the project, name to value: the ios folder's
