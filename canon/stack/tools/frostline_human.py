@@ -734,6 +734,14 @@ def flow_step(ui: "UI", sid: str, st: dict[str, Any], row: dict[str, Any]) -> st
 
 def r_flow(ui: "UI", o: dict[str, Any], cfg: object) -> list[str]:   # onboarding-3: the flow's result in one line, its output folder and its next step
     name = o.get('name') or Path(o.get('file') or 'flow').name
+    if o.get('dry_run'):   # nothing ran: no word of "passed", no time and no folder
+        files, steps = o.get('files') or 1, o.get('steps') or 0
+        lines = [f"{name} can be read: {steps} step{'s' * (steps != 1)}{f' in {files} files' if files > 1 else ''}. Nothing was run."]
+        if o.get('variables'):
+            lines.append(_dim(ui, f"  Reads   {', '.join(o['variables'])}"))
+        if o.get('warning'):
+            lines.append(f"  Warning {o['warning']}")
+        return lines + next_lines(o, '  ', '')
     warned = f", {o['warned']} warned" if o.get('warned') else ''
     lines = [_ok(ui, f"{name} passed: {(o.get('passed') or 0) + (o.get('warned') or 0)} steps in {o.get('flow_s') or 0:.1f} s{warned}"),
              _dim(ui, f"  Output  {o.get('output')}")]
