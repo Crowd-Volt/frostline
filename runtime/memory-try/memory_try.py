@@ -75,7 +75,9 @@ def main() -> int:
             count = next(n for b, n, _, _ in PLANTED if b == button)
             found = named(planted, kind)
             ring = {step.split(".")[-1] for x in found for step in x.get("ring") or []}
-            check("planted: " + kind, sum(x["count"] for x in found) == count and through <= ring, want=count, found=found)
+            whole = sum(x["count"] for x in found) == count
+            held = [] if whole else memory("--who", kind).get("holders")  # one that is not lost is held: say by what
+            check("planted: " + kind, whole and through <= ring, want=count, found=found, held=held)
         known = {kind for _, _, kind, _ in PLANTED} | {"RingRight", "LostHelper"}
         strange = [x["type"] for x in planted.get("lost") or [] if not ({x["type"], *(x.get("with") or {})} & known)]
         check("planted: nothing else of the app is called lost", not strange, strange=strange)

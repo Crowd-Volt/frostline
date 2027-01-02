@@ -8,12 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"frostline/domain/cpuprofile"
+	"frostline/domain/lazyre"
 )
 
 // seen is the observer's answer as it writes it. A type is a number; 0 is memory without one.
@@ -161,7 +161,7 @@ const (
 // backwards are pointers of UIKit that lead back to a holder and hold nobody: a view and its layer, a subview and the view around it.
 var backwards = []string{"_superview", "_viewDelegate", "_window", "_nextResponder", "_parentViewController", "_parentModalViewController", "_firstResponder", "__navigationController"}
 
-var lazy = regexp.MustCompile(`^\$__lazy_storage_\$_`)
+var lazy = lazyre.New(`^\$__lazy_storage_\$_`)
 
 type judge struct {
 	*seen
