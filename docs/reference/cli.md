@@ -121,14 +121,17 @@ Examples
   frostline app add MyApp.app
   frostline app add ~/Downloads/MyApp.zip
   frostline app add build.tar.gz --name MyApp
+  # a build behind a link (a CI job, a build service)
+  frostline app add https://ci.example.com/MyApp.tar.gz
   # skip the first launch (it does the app's one-time work)
   frostline app add MyApp.app --no-warm
   # keep every older copy of this bundle id (default: the 2 newest)
   frostline app add MyApp.app --name my-r3 --keep all
 
 Arguments
-  SOURCE           MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
-                   simulator build, or a device build not encrypted by the App Store)
+  SOURCE           MyApp.app, a .zip/.tar.gz holding one, an .ipa, an .xcarchive, or the https://
+                   link of such a file (an arm64 iOS simulator build, or a device build not
+                   encrypted by the App Store)
 
 Flags
   --name NAME      the name to launch it by (default: the .app name)

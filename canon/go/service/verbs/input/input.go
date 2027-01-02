@@ -553,7 +553,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	out.plan, out.stretched = info.InjectorPlan, info.StretchedMS
 	_, out.queued = res.Receipt.(model.QueuedReceipt)
 	if taken != nil {
-		out.filmed = taken.sheet(call, o.options.out)
+		out.filmed = taken.sheet(call, o.options.out, o.device.Call.Geometry)
 	}
 	if later {
 		began := time.Now()

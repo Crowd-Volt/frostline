@@ -26,6 +26,7 @@ type stepper struct {
 	did                []string
 	breaks             int // the step that holds this frame fails, 0: none does
 	at                 int
+	size               image.Point // of its pictures, 40 by 80 without
 	frozen             bool
 }
 
@@ -63,7 +64,11 @@ func (s *stepper) Resume(context.Context, *ports.ClockDoc) (*ports.ClockDoc, *po
 }
 
 func (s *stepper) PNG(_ string, k int) []byte {
-	m := image.NewRGBA(image.Rect(0, 0, 40, 80))
+	size := s.size
+	if size == (image.Point{}) {
+		size = image.Pt(40, 80)
+	}
+	m := image.NewRGBA(image.Rectangle{Max: size})
 	m.SetRGBA(0, 0, color.RGBA{R: uint8(k), A: 255}) //nolint:gosec // a small frame number
 	var out bytes.Buffer
 	_ = png.Encode(&out, m)
@@ -176,5 +181,15 @@ func TestAFilmThatCannotBeginSendsNothing(t *testing.T) {
 	got := b.run("p", "tap", "200", "400", "--frames", "8", "--out", "tap.png")
 	if got.outcome.Code == 0 || !strings.Contains(got.raw+fmt.Sprint(got.outcome.Err), "a take runs") || got.outcome.Started {
 		t.Fatalf("a freeze that did not come about: %+v %s", got.outcome, got.raw)
+	}
+}
+
+// The frames' files come from the device. One larger than its screen is not decoded: the tap is done and says why it has no sheet.
+func TestAFilmWithPicturesLargerThanTheScreenHasNoSheet(t *testing.T) {
+	b := filmBox(t, &stepper{changes: between(5, 32), size: image.Pt(403, 874)})
+	got := b.run("p", "tap", "200", "400", "--frames", "4", "--out", "tap.png")
+	film := framesOf(t, got)
+	if got.outcome.Code != 0 || film.Sheet != "" || len(b.pictures) != 0 || !strings.Contains(film.Note, "says it is 403 by 874, and the screen is 402 by 874") {
+		t.Errorf("outcome %+v, film %+v, %d pictures", got.outcome, film, len(b.pictures))
 	}
 }

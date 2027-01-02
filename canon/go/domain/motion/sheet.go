@@ -26,29 +26,33 @@ const (
 )
 
 // Sheet draws frames side by side and line by line, in order, into one PNG: as many in a line as makes each the largest, and never
-// larger than it came. All frames are one screen's: the first says how large they are.
-func Sheet(frames []SheetFrame) ([]byte, error) {
+// larger than it came. All frames are one screen's, of the size screen, upright or on its side.
+//
+// The frames come from the device, where an app may have written them: a few KB can say that they are 60000 by 60000. So every one
+// says its size first, and none is decoded unless all are as large as the first and no larger than the screen. One is decoded at a time.
+func Sheet(frames []SheetFrame, screen image.Point) ([]byte, error) {
 	if len(frames) == 0 || len(frames) > SheetMost {
 		return nil, fmt.Errorf("a sheet takes 1 to %d pictures, not %d", SheetMost, len(frames))
 	}
-	pictures := make([]*image.RGBA, len(frames))
-	for i, f := range frames {
-		decoded, err := png.Decode(bytes.NewReader(f.PNG))
-		if err != nil {
-			return nil, fmt.Errorf("read picture %d: %w", i, err)
-		}
-		pictures[i] = image.NewRGBA(image.Rect(0, 0, decoded.Bounds().Dx(), decoded.Bounds().Dy()))
-		draw.Draw(pictures[i], pictures[i].Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+	size, err := sheetSize(frames, screen)
+	if err != nil {
+		return nil, err
 	}
-	w, h := pictures[0].Bounds().Dx(), pictures[0].Bounds().Dy()
+	w, h := size.X, size.Y
 	columns, scale := sheetGrid(len(frames), w, h)
 	tw, th := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
 	lines := (len(frames) + columns - 1) / columns
 	c := newCanvas(columns*(tw+sheetGap)+sheetGap, lines*(th+sheetBar+sheetGap)+sheetGap)
 	c.rect(0, 0, c.w, c.h, color.RGBA{R: 236, G: 236, B: 240, A: 255})
-	for i, picture := range pictures {
+	picture := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i, f := range frames {
+		decoded, err := png.Decode(bytes.NewReader(f.PNG))
+		if err != nil {
+			return nil, fmt.Errorf("read picture %d: %w", i, err)
+		}
+		draw.Draw(picture, picture.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
 		x, y := sheetGap+i%columns*(tw+sheetGap), sheetGap+i/columns*(th+sheetBar+sheetGap)
-		c.text(x, y+2, frames[i].Label, color.RGBA{A: 255})
+		c.text(x, y+2, f.Label, color.RGBA{A: 255})
 		shrink(c.img, image.Rect(x, y+sheetBar, x+tw, y+sheetBar+th), picture)
 	}
 	var out bytes.Buffer
@@ -56,6 +60,29 @@ func Sheet(frames []SheetFrame) ([]byte, error) {
 		return nil, fmt.Errorf("write the sheet: %w", err)
 	}
 	return out.Bytes(), nil
+}
+
+// sheetSize is the size that every frame says it has, read from their headers alone.
+func sheetSize(frames []SheetFrame, screen image.Point) (image.Point, error) {
+	var first image.Point
+	for i, f := range frames {
+		config, err := png.DecodeConfig(bytes.NewReader(f.PNG))
+		if err != nil {
+			return first, fmt.Errorf("read picture %d: %w", i, err)
+		}
+		size := image.Pt(config.Width, config.Height)
+		if i == 0 {
+			first = size
+		}
+		fits := size.X <= screen.X && size.Y <= screen.Y || size.X <= screen.Y && size.Y <= screen.X
+		switch {
+		case size.X < 1 || size.Y < 1 || !fits:
+			return first, fmt.Errorf("picture %d says it is %d by %d, and the screen is %d by %d", i, size.X, size.Y, screen.X, screen.Y)
+		case size != first:
+			return first, fmt.Errorf("picture %d says it is %d by %d, and the first one %d by %d", i, size.X, size.Y, first.X, first.Y)
+		}
+	}
+	return first, nil
 }
 
 // sheetGrid is how many pictures of w by h go in a line, and their scale.

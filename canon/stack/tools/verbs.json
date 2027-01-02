@@ -13033,7 +13033,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS simulator build, or a device build not encrypted by the App Store)",
+     "help": "MyApp.app, a .zip/.tar.gz holding one, an .ipa, an .xcarchive, or the https:// link of such a file (an arm64 iOS simulator build, or a device build not encrypted by the App Store)",
      "metavar": null,
      "const": null,
      "io_kind": "in-dir",
@@ -13211,7 +13211,7 @@
    "cli": {
     "prog": "frostline app add",
     "description": null,
-    "epilog": "examples:\n  frostline app add MyApp.app\n  frostline app add ~/Downloads/MyApp.zip\n  frostline app add build.tar.gz --name MyApp\n  frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)\n  frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
+    "epilog": "examples:\n  frostline app add MyApp.app\n  frostline app add ~/Downloads/MyApp.zip\n  frostline app add build.tar.gz --name MyApp\n  frostline app add https://ci.example.com/MyApp.tar.gz      a build behind a link (a CI job, a build service)\n  frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)\n  frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

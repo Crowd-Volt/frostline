@@ -247,7 +247,8 @@ frostline tap "Open" --frames 8 --out open.png
 
 In a script, `d.tap("Open", {frames: 8})` attaches the sheet to the answer.
 
-**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4 (needs `ffmpeg`).
+**Record every frame.** The result has each frame, its time, and how many were missed. `--video` adds an MP4
+with the app's sound in it (needs `ffmpeg`); `--native` takes the frames at the phone's own resolution.
 
 ```sh
 frostline record take --seconds 5 --video

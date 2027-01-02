@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"strings"
 	"time"
@@ -243,7 +244,7 @@ func (f *Filmed) text() string {
 }
 
 // sheet draws the film's picture for the caller's file, or for a script's answer.
-func (f *film) sheet(call *service.Request, path string) *Filmed {
+func (f *film) sheet(call *service.Request, path string, display model.Geometry) *Filmed {
 	out := &Filmed{AtMS: []int64{}, Stepped: len(f.rows)}
 	var notes []string
 	say := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
@@ -286,7 +287,7 @@ func (f *film) sheet(call *service.Request, path string) *Filmed {
 	if len(pictures) == 0 {
 		return out
 	}
-	body, err := motion.Sheet(pictures)
+	body, err := motion.Sheet(pictures, image.Pt(int(display.Width), int(display.Height))) // the steps are drawn at one pixel a point
 	switch {
 	case err == nil && call.RunOwnerOnly:
 		out.PNG = body
