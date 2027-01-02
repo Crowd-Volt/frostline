@@ -598,7 +598,7 @@ class Play(TwoApps):
         self.assertEqual(came['flows'], 3)
         self.assertGreater(told['timings']['memory_most_mb'], 0)
         log = (self.root / 'log').read_text()
-        self.assertRegex(log, r'(?s)up settings.*wait --for cache-ready.*app add .*Old.app --name review-before.*review review-before review-after --flow')
+        self.assertRegex(log, r'(?s)up settings.*wait --for cache-ready.*app add .*Old.app --name review-before-(\w{8}) .*review review-before-\1 review-after-\w{8} --flow')
         self.assertEqual(self.say('page')[0], 0)
 
     def test_an_apps_sum_is_the_one_that_anyone_makes_by_hand(self) -> None:
@@ -649,7 +649,7 @@ class Play(TwoApps):
             out, _ = job.communicate(timeout=30)
         self.assertEqual((job.returncode, json.loads(out)['message']), (1, 'the job was stopped'))
         self.assertTrue((self.root / 'asked to stop').exists())
-        self.assertEqual((self.root / 'log').read_text().count('review review-before'), 1)
+        self.assertEqual((self.root / 'log').read_text().count('review review-before-'), 1)
 
     def test_no_answer_is_said_and_leaves_no_evidence(self) -> None:
         (self.root / 'broken').write_text('')

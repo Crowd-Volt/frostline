@@ -3,7 +3,9 @@
 // script may hold 512 opening brackets, and the steps need them.
 const __phone{{ANY}} = d;
 let __busy = false, __n = -1, __name = "", __inside{{ANY}} = null;
-const __did{{ANY}} = [], __at{{ANY}} = [], __effect{{ANY}} = [], __plain{{ANY}} = [];
+const __did{{ANY}} = [], __at{{ANY}} = [], __effect{{ANY}} = [], __plain{{ANY}} = [], __began{{ANY}} = [];
+// When each input began: the app's own log has a time in each line, and so what ran belongs to an input.
+__did.push = (one{{ANY}}) => { __began.push(Date.now()); return Array.prototype.push.call(__did, one); };
 const __places{{ANY}} = {{POINTS}};
 const __points{{ANY}} = __places && __places.split(";").map((p{{ANY}}) => p ? p.split(",").map(Number) : null);
 // A play for one input ends after it.
@@ -39,6 +41,28 @@ const __tap = (...a{{ANY}}) => {
   const expect = a[1]?.expect ?? a[0]?.expect;
   return expect ? __phone.expect(expect) : { ok: true };
 };
+// What the app wrote down, as it goes: a line "frostline-ran: NAME NAME" says which parts of it ran, and belongs to the input before it.
+// A part runs again and again, and the whole answer of a run has one limit: each name is kept where it was heard first, and "..." says that more came than fits.
+const __errors{{ANY}} = [], __ran{{ANY}} = [], __heard = new Set();
+let __room = {{ROOM}};
+const __hear = (name{{ANY}}) => {
+  if (!name || __heard.has(name) || 0 > __room) return;
+  __heard.add(name); __room -= name.length + 1;
+  (__ran[__did.length] ??= []).push(0 > __room ? "..." : name);
+};
+// A build with its symbols has the line in its JavaScript log. A release build hands it to the system's, which is read after the play: a script
+// would see only the end of it.
+const __listen = () => {
+  try {
+    const log{{ANY}} = __phone.logs({ source: "js", sinceLast: true });
+    if (log.truncated && __heard.size) { __room = 0; __hear("..."); }
+    for (const l of log.lines) {
+      const says = String(l.message ?? l.text ?? l.line ?? l), at = says.indexOf("frostline-ran: ");
+      if (at >= 0) says.slice(at + 15).split(/\s+/).forEach(__hear);
+      else if (l.level === "error" || l.level === "fatal") __errors.push(says.split("\n")[0].slice(0, 300));
+    }
+  } catch { /* an app without JavaScript has none */ }
+};
 const __take = (act{{ANY}}) => {
   if (__busy) return act();
   let out{{ANY}}, wrong{{ANY}}, failed = false;
@@ -50,6 +74,7 @@ const __take = (act{{ANY}}) => {
   } catch (e{{ANY}}) {
     if (e.code !== "still") throw e; // nothing moved: the recording is kept all the same
   } finally { __busy = false; }
+  __listen();
   if (failed) throw wrong;
   if (__until !== null && __did.length > __until) throw __enough;
   return out;
@@ -85,11 +110,8 @@ if (!__short) {
       if (a.error) __troubles.push({ kind: "error", says: [a.title, ...a.text.items].filter((t, i, all) => t && all.indexOf(t) === i).slice(0, 3).join(". ").slice(0, 300) });
     }
   } catch { /* the app may have ended */ }
-  try {
-    for (const l of __phone.logs({ source: "js", sinceLast: true }).lines) {
-      if (l.level === "error" || l.level === "fatal") __troubles.push({ kind: "error", says: String(l.message ?? l.text ?? l.line ?? "").split("\n")[0].slice(0, 300) });
-    }
-  } catch { /* an app without JavaScript has none */ }
+  __listen();
+  for (const says of __errors) __troubles.push({ kind: "error", says });
 }
-console.log("{{MARK}}" + JSON.stringify({ short: __short, at: __at, did: __did, effect: __effect, plain: __plain, troubles: __troubles.filter((t{{ANY}}) => t.says).slice(0, 10) }));
+console.log("{{MARK}}" + JSON.stringify({ short: __short, at: __at, did: __did, effect: __effect, plain: __plain, began: __began, ran: Array.from(__ran, (names{{ANY}}) => (names ?? []).join(" ")), troubles: __troubles.filter((t{{ANY}}) => t.says).slice(0, 10) }));
 if (__wrong) throw __wrong.e;

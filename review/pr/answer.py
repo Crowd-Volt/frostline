@@ -137,6 +137,16 @@ def _side(v: object, what: str) -> dict:
     return {'app': app[1], 'files': files[1] if files else '', 'bundle_id': text(v.get('bundle_id'), 200), 'plays': int(_number(v.get('plays')) or 0), 'kept': kept}
 
 
+def _touch(v: object) -> dict | None:
+    """what a tap landed on"""
+    if not isinstance(v, dict):
+        return None
+    point = v.get('point')
+    if not isinstance(point, list) or len(point) != 2 or any(_number(n, -5000, 5000) is None for n in point):
+        raise Wrong('a tap has a place that is none')
+    return {'label': text(v.get('label'), 160), 'frame': _box(v.get('frame'), 'a tap'), 'point': [float(n) for n in point]}
+
+
 def _motion(v: object, pictures: Pictures) -> dict | None:
     if not isinstance(v, dict):
         return None
@@ -167,7 +177,9 @@ def load(folder: Path) -> dict:
     for s in _list(a.get('screens'), 'screens'):
         if not isinstance(s, dict):
             raise Wrong('a screen is no object')
-        screens.append({'title': text(s.get('title'), 120) or 'Screen %d' % (len(screens) + 1), 'into': re.sub(r'(, )?\.\*$', '', text(s.get('into'), 160)),   # a flow's pattern: what is before it was there
+        words = _list(s.get('words'), 'words')
+        screens.append({'by': _touch(s.get('by')), 'words': [_names(w) for w in words] if len(words) == 2 else [[], []],
+                        'title': text(s.get('title'), 120) or 'Screen %d' % (len(screens) + 1), 'into': re.sub(r'(, )?\.\*$', '', text(s.get('into'), 160)),   # a flow's pattern: what is before it was there
                         'before': pictures.file(s.get('before')), 'after': pictures.file(s.get('after'))})
 
     def screen(v: object, what: str) -> int:
@@ -191,6 +203,7 @@ def load(folder: Path) -> dict:
             'what': what, 'says': text(d.get('says')), 'was': text(d.get('was')), 'now': text(d.get('now')), 'names': _names(d.get('names')),
             'screen': at, 'screens': sorted({at, *(screen(k, what) for k in _list(d.get('screens'), 'screens'))}),
             'before': _box(d.get('before'), what), 'after': _box(d.get('after'), what),
+            'once': d.get('once') is True,
             'shown': pictures.file(d.get('shown')),   # what stood there for a moment on the way, in the new app
             'rounds': [rounds[k] for k in _list(d.get('rounds'), 'rounds') if isinstance(k, int) and 0 <= k < len(rounds)]})
     for d in found:
@@ -228,7 +241,7 @@ def load(folder: Path) -> dict:
             'kit': {'version': text(kit.get('version'), 80), 'digest': text(kit.get('digest'), 80)},
             'steps': {'file': text(steps.get('file'), 200), 'sha256': text(steps.get('sha256'), 80), 'count': int(_number(steps.get('count')) or 0)},
             'before': _side(a.get('before'), 'the old side'), 'after': _side(a.get('after'), 'the new side'),
-            'screens': screens, 'differences': found, 'motions': motions, 'times': times, 'stopped': stopped, 'unchanged': _names(a.get('unchanged')),
+            'screens': screens, 'ran': [_names(r) for r in _list(a.get('ran'), 'ran')], 'differences': found, 'motions': motions, 'times': times, 'stopped': stopped, 'unchanged': _names(a.get('unchanged')),
             'not_looked': _names(a.get('not_looked')), 'unsure': [t for t in (text(x, 300) for x in _list(a.get('unsure'), 'unsure')) if t], 'created': text(a.get('created'), 40),
             'proof': text(proof.get('says'), 300)}
 

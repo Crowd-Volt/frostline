@@ -7,17 +7,21 @@ action uses it with `compare: changes` ([docs/previews.md](../../docs/previews.m
 play.py --before OLD.app --after NEW.app --out EVIDENCE --project OLD-CHECKOUT --pull PULL.json      # needs Frostline
 say.py page    EVIDENCE --pull PULL.json --out OUT --number NUMBER                              # needs no device
 say.py comment EVIDENCE --pull PULL.json --out OUT --page-url URL
+moment.py      EVIDENCE --pull PULL.json [--marks MARKS.json] [--place PREFIX] [--memory DIR]   # needs no device
 ```
 
 1. **`play.py` plays.** It finds the project's Maestro flows in the old checkout, puts those first that share words with the change
    (its title, its text, the files and lines it touches, and what a person reads on the pages that use those files), and has `frostline review` play each on both builds. A project without
-   flows gets the pages that the [crawler](../map) finds in the old app. The first ones are looked at with their movement; when time gets short
+   flows gets the pages that the [crawler](../map) finds in the old app. With `--new-project`, the flows that the pull request brings are played beside the old ones. The first ones are looked at with their movement; when time gets short
    the others go without it, and when it is up the flows that are left are named.
 2. **`frostline review` sorts.** One folder per flow: every page on both sides, and every difference as a surprise, only moved, or
-   something that comes and goes by itself.
+   something that comes and goes by itself. When something unexpected shows, or a side stops, it plays the old build twice more: what that does by itself is no surprise. `play.py --memory DIR` keeps
+   such things for each flow, so that later runs know them.
 3. **`asked.py` reads the pull request's title and text, as words.** A surprise that a sentence of them names becomes "asked for",
    and that sentence stands beside it. A crash, an error, a dead button, a slower page, a stop or text that can no longer be read is never asked for.
-4. **`say.py` checks and tells.** It checks the sum of every file, then writes the page, `verdict.json` and `comment.md`.
+4. **`moment.py` gives one answer** for whoever shows the change to a person: was it reached, the one step where the two builds part, what else differs in order of harm, and what was
+   set aside and why. Format `frostline.review-moment/1`, in [FORMAT.md](../FORMAT.md#the-one-answer-frostlinereview-moment1).
+5. **`say.py` checks and tells.** It checks the sum of every file, then writes the page, `verdict.json` and `comment.md`.
 
 ## The verdict
 

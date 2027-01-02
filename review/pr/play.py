@@ -2,9 +2,9 @@
 """Plays a project's flows on the old and on the new app and writes the evidence that say.py reads.
 
   play.py --before OLD.app --after NEW.app --out EVIDENCE [--project DIR] [--flows PATH]... [--minutes 10] [--at-once N] [--rounds dark,large-text,slow-network]
-          [--pull PULL.json] [--patch F] [--new-project DIR] [--from KEY=VALUE]... [--timings FILE] [--recordings DIR]
+          [--pull PULL.json] [--patch F] [--new-project DIR] [--from KEY=VALUE]... [--timings FILE] [--recordings DIR] [--memory DIR]
 
-The flows are Maestro files of the project (the base commit's, so that a pull request cannot choose how it is looked at). Without any, the
+The flows are Maestro files of the project (the base commit's, so that a pull request cannot choose how it is looked at; those that it adds are played too). Without any, the
 crawler (review/map/map.py) looks for the pages of the old app first and a flow is made that opens each. `frostline review` plays each flow on
 both apps and sorts what differs. The flows that are nearest to the change come first and are looked at with their movement; when the time gets
 short the others go without it, and when it is up those that are left are named in the evidence, and so on the page.
@@ -35,6 +35,7 @@ sys.path.insert(0, str(HERE))
 import answer  # noqa: E402
 import flows as F  # noqa: E402
 import frames  # noqa: E402
+import memory  # noqa: E402
 
 FACTS = ('base_revision', 'head_revision', 'repository', 'repo_url', 'signer', 'built_before', 'built_after')
 ONE_MOST = 900.0      # seconds that one flow may take on both apps
@@ -114,6 +115,7 @@ class Player:
         self.stopped = False
         self.through = 0      # flows that got to their end in the old app
         self.known = 0        # flows there are to play
+        self.came: dict = {}  # which two apps
 
     def left(self) -> float:
         return self.a.minutes * 60 - (time.monotonic() - self.began)
@@ -181,7 +183,7 @@ class Player:
             self.run('wait', '--for', 'cache-ready', '--timeout', '900', timeout=960)
 
     def add(self, side: str, app: Path) -> str:
-        name = 'review-%s' % side
+        name = 'review-%s-%s' % (side, self.came[side]['files'][:8])   # two reviews at once: a name for both would give one the other's app
         with self.timed('add_s'):
             rc, _, why = self.run('app', 'add', str(app), '--name', name, '--no-warm')
         if rc:
@@ -230,7 +232,9 @@ class Player:
                     with self.timed('pictures_s'):
                         frames.add(out)
                     self.named(out, flow)
-                    answer.load(out)
+                    said = answer.load(out)
+                    if self.a.memory:
+                        memory.add(self.a.memory, said)
                     self.aside(out)
                     return None
                 except (answer.Wrong, OSError, subprocess.SubprocessError) as err:
@@ -339,6 +343,7 @@ def play_all(a: argparse.Namespace, work: Path) -> tuple[dict, dict]:
     came = {k: facts[k] for k in ('base_revision', 'head_revision', 'repository', 'repo_url', 'signer') if facts.get(k)}
     for side in ('before', 'after'):
         came[side] = {'files': content(getattr(a, side)), 'built': facts.get('built_' + side, '')}
+    p.came = came
     p.warm()
     names = [p.add('before', a.before), p.add('after', a.after)]
     if p.stopped:
@@ -350,7 +355,10 @@ def play_all(a: argparse.Namespace, work: Path) -> tuple[dict, dict]:
         if a.new_project and not patch:
             patch = F.patch(a.project.resolve(), a.new_project.resolve())
         found = F.first(found, F.words_of(str(pull.get('title') or ''), str(pull.get('body') or ''), patch, a.project.resolve()), patch)
-        if new := F.changed(patch, found):
+        if own_new := F.added(a.new_project, found, patch) if a.new_project else []:   # what the pull request brings to be looked at, beside the old flows and never for them
+            found = own_new + found
+            came['flows_from'] += ' Of these the pull request itself brings: %s.' % ', '.join(f.name for f in own_new)
+        if new := F.changed(patch, [f for f in found if f not in own_new]):
             p.not_looked.append('the pull request’s own changes to %s: the old steps were played' % ', '.join(new[:3]) + (' and %d more' % (len(new) - 3) if len(new) > 3 else ''))
     else:
         found = p.crawl(names[0], bundle_id(a.before), work)
@@ -391,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--after', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--project', type=Path, help='the old checkout, where the flow files are')
-    ap.add_argument('--new-project', type=Path, help='the new checkout: only to see what the change touches, when there is no --patch')
+    ap.add_argument('--new-project', type=Path, help='the new checkout: to see what the change touches when there is no --patch, and for the flows it brings, which are played beside the old ones')
     ap.add_argument('--flows', action='append', default=[], help='a flow file or a folder of them, inside --project')
     ap.add_argument('--env', action='append', default=[], metavar='NAME=VALUE', help='a ${NAME} of the flows; not for a secret, the evidence keeps the steps')
     ap.add_argument('--minutes', type=float, default=10, help='for all flows together')
@@ -401,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--patch', type=Path, help='the change as a patch')
     ap.add_argument('--from', dest='fact', action='append', default=[], metavar='KEY=VALUE', help='what the page says of the two apps: %s' % ', '.join(FACTS))
     ap.add_argument('--recordings', type=Path, help='a folder for the recordings themselves, whose sums the answers hold; without it they are not kept')
+    ap.add_argument('--memory', type=Path, help='a folder that keeps, for each flow, what came and went by itself on the old app: moment.py reads it')
     ap.add_argument('--timings', type=Path)
     ap.add_argument('--work', type=Path, help='a folder for the unpacked apps while it runs; a cut-off job leaves them there (default: the system\'s own)')
     ap.add_argument('--frostline', default='frostline')

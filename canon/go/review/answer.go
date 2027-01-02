@@ -61,14 +61,25 @@ type Difference struct {
 	Screens []int    `json:"screens"` // all that show it, by their place in the answer's screens
 	Rounds  []int    `json:"rounds"`  // the rounds that show it, by their place in the answer's rounds
 	Screen  int      `json:"screen"`
+	// Once: only the new version did it, in one play and not in another. What is restless without it is the old version's own doing.
+	Once bool `json:"once,omitempty"`
 }
 
 // ScreenRow is one screen the steps came by.
 type ScreenRow struct {
-	Before *string `json:"before"` // a picture's file, null when that side never came there
-	After  *string `json:"after"`
-	Title  string  `json:"title"`
-	Into   string  `json:"into"` // the step that led to it
+	Before *string     `json:"before"` // a picture's file, null when that side never came there
+	After  *string     `json:"after"`
+	Title  string      `json:"title"`
+	Into   string      `json:"into"`         // the step that led to it
+	By     *Touch      `json:"by,omitempty"` // and what its tap landed on, on the screen before
+	Words  [2][]string `json:"words"`        // what can be read on it, old and new, in the order of the tree: for whoever gives it a name
+}
+
+// Touch is what a tap landed on: where the finger was, and the smallest thing with a name or words there, as the new version has it.
+type Touch struct {
+	Frame *Frame     `json:"frame"` // null when nothing with a name was there
+	Label string     `json:"label"` // its own words, empty when it has none
+	Point [2]float64 `json:"point"`
 }
 
 // MotionFrame is one picture on the way: ms since the motion's start on the app's own clock, and the picture's file. In JSON it is
@@ -209,6 +220,7 @@ type Answer struct {
 	Rounds      []string          `json:"rounds"`
 	Screens     []ScreenRow       `json:"screens"`
 	Differences []Difference      `json:"differences"`
+	Ran         [][]string        `json:"ran,omitempty"` // what the new app itself says ran, by the screen it ran on the way to
 	Motions     []MotionRow       `json:"motions"`
 	Times       []TimeRow         `json:"times"`
 	NotLooked   []string          `json:"not_looked"`

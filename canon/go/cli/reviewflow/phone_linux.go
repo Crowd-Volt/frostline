@@ -38,7 +38,10 @@ const (
 	steppedSeconds = 90
 	normalSeconds  = 40
 	playSeconds    = 420
-	maxReply       = 8 << 20
+	// The run's whole answer has answerBytes, the most there is. What ran has ranBytes of it, so that how the play went always fits.
+	answerBytes = 20000
+	ranBytes    = 11000
+	maxReply    = 8 << 20
 )
 
 // Front runs one Frostline command as the caller and answers its last line, its exit code, and an error only when it could not run.
@@ -174,6 +177,7 @@ func (s *status) lost() bool {
 
 // phone is the one phone a review plays on. It is the review's own: nobody else's phone is touched.
 type phone struct {
+	since time.Time // when the app was last started: what the log says of earlier is of another play
 	front Front
 	slot  *slot
 	store func() (string, error) // where this account's scripts keep recordings
@@ -222,6 +226,7 @@ func (p *phone) start(ctx context.Context, app, round string) (*status, error) {
 }
 
 func (p *phone) open(ctx context.Context, app, round string) error {
+	p.since = time.Now()
 	if !p.held.Load() {
 		argv := []string{"up"}
 		if strings.Contains(app, "/") {
@@ -234,7 +239,7 @@ func (p *phone) open(ctx context.Context, app, round string) error {
 		p.held.Store(true)
 		p.slot.mark(true)
 		p.look = ""
-		if err := p.say(ctx, "Starting the phone", nil, append(argv, app, "--minutes", "55", "--dev", "--status-bar-941", "--clear-state", "--keychain", "--variant", "set.reducemotion.off")...); err != nil {
+		if err := p.say(ctx, "Starting the phone", nil, append(argv, app, "--minutes", "55", "--dev", "--status-bar-941", "--clear-state", "--keychain", "--app-logs", "--variant", "set.reducemotion.off")...); err != nil {
 			return err
 		}
 	} else {
@@ -299,6 +304,8 @@ type told struct {
 	Effect   []float64         `json:"effect"`
 	Plain    []int             `json:"plain"` // the inputs that were to go frame by frame and did not
 	Troubles []review.Trouble  `json:"troubles"`
+	Ran      []string          `json:"ran"`   // the names of what the app says ran, before the first input and after each, each where it was heard first
+	Began    []int64           `json:"began"` // when each input began, in ms
 	Short    bool              `json:"short"`
 }
 
@@ -314,11 +321,78 @@ func (t *told) points() []point {
 	return out
 }
 
+const (
+	ranLine  = "frostline-ran: "
+	ranTime  = "2006-01-02 15:04:05.000000-0700" // how a line of the system's log begins
+	ranLines = 20000
+	notAll   = "..." // the name that says that there were more
+)
+
+// logged is the app's own log: the lines that say what ran.
+type logged struct {
+	Lines     []string `json:"lines"`
+	Truncated bool     `json:"truncated"`
+}
+
+// ran is what the app says ran, each name once, by the input it was heard after first, without what no name can be: its words go into an answer.
+func (t *told) ran(log *logged, since time.Time) [][]string {
+	out := make([][]string, len(t.Did)+1)
+	for i := range out {
+		out[i] = []string{}
+	}
+	heard := map[string]bool{}
+	hear := func(at int, names string) {
+		for _, name := range strings.Fields(names) {
+			if name = review.Plain(name, 80); name != "" && !heard[name] {
+				heard[name], out[at] = true, append(out[at], name)
+			}
+		}
+	}
+	for i, names := range t.Ran {
+		if i < len(out) {
+			hear(i, names)
+		}
+	}
+	for _, line := range log.Lines {
+		_, names, found := strings.Cut(line, ranLine)
+		if !found || len(line) < len(ranTime) {
+			continue
+		}
+		when, err := time.Parse(ranTime, line[:len(ranTime)])
+		if err != nil || when.Before(since) {
+			continue
+		}
+		at := 0
+		for at < len(t.Began) && at < len(t.Did) && t.Began[at] <= when.UnixMilli() {
+			at++
+		}
+		hear(at, names)
+	}
+	if len(heard) == 0 {
+		return nil
+	}
+	if log.Truncated || len(log.Lines) >= ranLines {
+		hear(0, notAll)
+	}
+	return out
+}
+
+// logged reads what the app wrote down since it was started. A script could not: it is given the last 64 KB of a log, and a page alone may write more.
+func (p *phone) logged(ctx context.Context) *logged {
+	var out logged
+	if err := p.say(ctx, "Reading the app's log", &out, "logs", "--native", "--grep", ranLine, "--tail", strconv.Itoa(ranLines)); err != nil {
+		p.log("%v. What ran is not known for this play.", err)
+		return &logged{Truncated: true}
+	}
+	return &out
+}
+
 // plan is how the steps are played.
 type plan struct {
 	points []point // the taps that go frame by frame, by their number among the taps; nil: none
 	until  int     // short: the play ends after this input
 	short  bool
+	other  bool // on the other version's phone, which has nothing to do then
 }
 
 // stepsAt says of each input whether it went frame by frame. The places are counted by tap, and the inputs hold everything else too.
@@ -383,7 +457,7 @@ func script(steps *Steps, size [2]float64, how plan) (text, mark string, line in
 	}
 	text = strings.ReplaceAll(wrapper, "{{FLOW}}", helpers)
 	text = strings.NewReplacer(append(types, "{{POINTS}}", places, "{{UNTIL}}", until, "{{SECONDS}}", strconv.Itoa(seconds), "{{INPUTS}}", list(inputs()), "{{DEVICE}}", list(deviceInputs()),
-		"{{SIZE}}", list(size), "{{MARK}}", mark)...).Replace(text)
+		"{{SIZE}}", list(size), "{{ROOM}}", strconv.Itoa(ranBytes), "{{MARK}}", mark)...).Replace(text)
 	// The steps share a script with this wrapper. A name nobody can guess keeps the bare phone out of their reach.
 	text = strings.ReplaceAll(text, "__phone", "__phone_"+secret[:12])
 	if !steps.Typed {
@@ -417,7 +491,7 @@ type runReply struct {
 // play runs the steps once. A side that stops before the end is an answer; what went wrong with the review itself is an error.
 func (p *phone) play(ctx context.Context, steps *Steps, size [2]float64, how plan) (*played, error) {
 	text, mark, line := script(steps, size, how)
-	last, code, err := p.front(ctx, text, "--device", p.name, "run", "-", "--lang", map[bool]string{true: "ts", false: "js"}[steps.Typed], "--timeout", strconv.Itoa(playSeconds), "--out-tokens", "8000", "--json")
+	last, code, err := p.front(ctx, text, "--device", p.name, "run", "-", "--lang", map[bool]string{true: "ts", false: "js"}[steps.Typed], "--timeout", strconv.Itoa(playSeconds), "--out-tokens", strconv.Itoa(answerBytes), "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -438,8 +512,14 @@ func (p *phone) play(ctx context.Context, steps *Steps, size [2]float64, how pla
 			log = append(log, l)
 		}
 	}
-	out := &played{Played: &review.Played{Inputs: t.Did, Effect: t.Effect, Troubles: t.Troubles, Short: t.Short, Stepped: how.points != nil, StepsAt: stepsAt(how.points, t.Did)}, points: t.points(),
+	out := &played{Played: &review.Played{Inputs: t.Did, Effect: t.Effect, Troubles: t.Troubles, Ran: t.ran(p.logged(ctx), p.since), Short: t.Short, Stepped: how.points != nil, StepsAt: stepsAt(how.points, t.Did)}, points: t.points(),
 		log: review.Plain(strings.Join(log, " / "), 2000)}
+	for i, tap := 0, 0; i < len(out.Inputs) && tap < len(out.points); i++ {
+		if out.Inputs[i].Verb == "tap" {
+			out.Inputs[i].At = out.points[tap]
+			tap++
+		}
+	}
 	for _, i := range t.Plain {
 		if i >= 0 && i < len(out.StepsAt) {
 			out.StepsAt[i] = false
@@ -474,13 +554,14 @@ func (p *phone) play(ctx context.Context, steps *Steps, size [2]float64, how pla
 }
 
 var (
-	inTheScript = regexp.MustCompile(`\s+at <run>:\d+(:\d+)?\s*$`)                  //nolint:gochecknoglobals // a constant pattern
-	ofThePhone  = regexp.MustCompile(`^(\d{1,2}:\d\d(\s?[AP]M)?|Cellular|Wi-Fi)?$`) //nolint:gochecknoglobals // a constant pattern
+	inTheScript = regexp.MustCompile(`\s+at <run>:\d+(:\d+)?\s*$`)                               //nolint:gochecknoglobals // a constant pattern
+	lineOfOurs  = regexp.MustCompile(`^(Line|Step) \d+( \([^)]*\))? failed( after step \d+)?: `) //nolint:gochecknoglobals // a constant pattern
+	ofThePhone  = regexp.MustCompile(`^(\d{1,2}:\d\d(\s?[AP]M)?|Cellular|Wi-Fi)?$`)              //nolint:gochecknoglobals // a constant pattern
 )
 
 // stoppedAt is why the steps stopped, and the words that stood on the screen then. Where in Frostline's own script that was helps nobody.
 func stoppedAt(message string) (says string, onScreen []string) {
-	says, words, found := strings.Cut(strings.TrimPrefix(inTheScript.ReplaceAllString(message, ""), "Error: "), " On the screen: ")
+	says, words, found := strings.Cut(strings.TrimPrefix(lineOfOurs.ReplaceAllString(inTheScript.ReplaceAllString(message, ""), ""), "Error: "), " On the screen: ")
 	onScreen = []string{}
 	if found {
 		for word := range strings.SplitSeq(words, " | ") {
