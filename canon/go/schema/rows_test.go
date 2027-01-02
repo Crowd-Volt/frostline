@@ -15,8 +15,8 @@ func TestEveryGrammarDecodes(t *testing.T) {
 			continue
 		}
 		with++
-		if g, err := row.decode(); err != nil || g.Prog == "" {
-			t.Errorf("%s: %v, prog %q", row.key, err, g.Prog)
+		if g, err := row.decode(); err != nil || g == nil || g.Prog == "" {
+			t.Errorf("%s: %v, grammar %+v", row.key, err, g)
 		}
 	}
 	if with < 100 {
@@ -35,13 +35,16 @@ func TestACatalogIsIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tap := first.Parser("tap")
+	tap, other := first.Parser("tap"), second.Parser("tap")
+	if tap == nil || other == nil {
+		t.Fatal("tap has no grammar")
+	}
 	tap.Arguments[0].Name = "changed"
 	first.Verbs["tap"].Manifest[0] = 'x'
 	if first.Parser("tap") != tap {
 		t.Error("the same catalog answers with another grammar")
 	}
-	if second.Parser("tap").Arguments[0].Name == "changed" || second.Verbs["tap"].Manifest[0] == 'x' {
+	if other.Arguments[0].Name == "changed" || second.Verbs["tap"].Manifest[0] == 'x' {
 		t.Error("a change of one catalog is seen in the other")
 	}
 }

@@ -57,11 +57,12 @@ func TestHelpPagesKeepTheStyle(t *testing.T) {
 		}
 	}
 	for name, verb := range catalog.Verbs { // the narrowest terminal: text goes under its label, nothing runs off
-		if _, ok := pages[name]; !ok {
+		g := verb.Grammar()
+		if _, ok := pages[name]; !ok || g == nil {
 			continue
 		}
 		section := ""
-		for _, line := range strings.Split(argparse.Help(verb.Grammar(), 40, false, false), "\n") {
+		for _, line := range strings.Split(argparse.Help(g, 40, false, false), "\n") {
 			if line != "" && line[0] != ' ' {
 				section = line
 				continue

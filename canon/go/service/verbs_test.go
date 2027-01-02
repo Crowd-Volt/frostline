@@ -57,7 +57,11 @@ func TestTheManifestRefusesAListValuedReachingArgument(t *testing.T) {
 	} {
 		cat := catalog(t)
 		up := cat.Verbs["up"]
-		grammar := *up.Grammar()
+		parser := up.Grammar()
+		if parser == nil {
+			t.Fatal("up has no grammar")
+		}
+		grammar := *parser
 		grammar.Arguments = slices.Clone(grammar.Arguments)
 		found := false
 		for i, a := range grammar.Arguments {
