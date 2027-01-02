@@ -335,6 +335,20 @@ class BeforeTheBuild(Flutter):
         self.pub_get(one)
         self.assertEqual(sorted(path.parent.name for path in one.root.glob('build/*/SourcePackages')), ['ios', 'macos'])
 
+    def test_a_lock_file_that_was_written_with_a_mirror_keeps_its_versions(self):
+        one = self.app()
+        text = 'packages:\n  path:\n    description:\n      name: path\n      sha256: "88"\n      url: "%s"\n    version: "1.8.3"\n  own:\n    description:\n      url: "https://own.example"\n'
+        locked, seen = self.file(one.root / 'pubspec.lock'), []
+        asks = (one.root / 'pubspec.yaml').read_text()
+        for address, given, spec, want in (('https://pub.flutter-io.cn', {}, '', 'https://pub.dev'), ('https://mirrors.tuna.tsinghua.edu.cn/dart-pub/', {}, '', 'https://pub.dev'),
+                                           ('https://pub.dev', {}, '', 'https://pub.dev'), ('https://other.example', {}, '', 'https://other.example'),
+                                           ('https://pub.flutter-io.cn', {'PUB_HOSTED_URL': 'https://pub.flutter-io.cn'}, '', 'https://pub.flutter-io.cn'),       # the person's own word
+                                           ('https://pub.flutter-io.cn', {}, '# hosted: https://pub.flutter-io.cn\n', 'https://pub.flutter-io.cn')):             # the project asks there itself
+            locked.write_text(text % address)
+            (one.root / 'pubspec.yaml').write_text(asks + spec)
+            self.pub_get(one, lambda: seen.append(locked.read_text()), {'PATH': os.environ['PATH'] + ':/usr/sbin:/sbin', **given})
+            self.assertEqual(seen.pop(), text % want, (address, given))
+
     def test_what_another_flutter_wrote_is_written_again(self):
         """A project that the user's own Flutter made or built a moment ago names that one, and it is newer than ours"""
         names = {'ios/Flutter/Generated.xcconfig': 'FLUTTER_ROOT=/theirs\n', 'ios/Flutter/flutter_export_environment.sh': '#!/bin/sh\n'}
