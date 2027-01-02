@@ -3056,6 +3056,7 @@ static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t 
  * pr-gate #217). Same behaviour when the stub is linked (it exports the symbol). */
 typedef int (*cv_rb_set_foreground_fn)(long,int);
 extern void cv_system_sheet_leave(void) __attribute__((weak));   /* system_sheet.h */
+static _Atomic long host_home_pid;   /* the app that Home sent to the background and nobody brought back */
 __attribute__((visibility("default"))) int linux_display_host_home(int foreground,const char *why) {
  long child=atomic_load(&scene_foreground_pid);if(!child)child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
  int se=ENOSYS,re=ENOSYS;
@@ -3066,9 +3067,15 @@ __attribute__((visibility("default"))) int linux_display_host_home(int foregroun
  se=front?cv_provider_bridge_set_foreground(front,foreground,why):EAGAIN;
 #endif
  if(cv_runningboard_set_foreground&&child>0)re=cv_runningboard_set_foreground(child,foreground);
+ if(!se)atomic_store(&host_home_pid,foreground?0:child);
  if(!foreground&&!se&&cv_system_sheet_leave)cv_system_sheet_leave();   /* after the app: it goes to the background, not back to active first */
  fprintf(stderr,"linux-display host-home foreground=%d why=%s child=%ld scene=%d runningboard=%d\n",foreground,why?why:"",child,se,re);
  return se;
+}
+/* An app that is opened while it is behind the home screen comes to the front, as SpringBoard brings it: XCUIApplication's activate()
+ * after XCUIDevice's press(.home) opens it again and waits for that. Every other open of a running app changes nothing here. */
+__attribute__((visibility("default"))) int linux_display_host_return(long pid,const char *why) {
+ return pid>0&&atomic_load(&host_home_pid)==pid?linux_display_host_home(1,why):0;
 }
 /* lab 2 t120: the foreground scene's deactivation reasons (system_alert.m: SpringBoard's alert deactivates the app). */
 __attribute__((visibility("default"))) int linux_display_scene_deactivation(unsigned long long mask,int on,const char *why) {

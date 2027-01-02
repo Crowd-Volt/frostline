@@ -1791,7 +1791,7 @@ Flags
   --xctestrun FILE            the .xctestrun file (default: the only one next to TARGET)
   --target TARGET             TestTarget (BlueprintName) when the .xctestrun has several
   --name NAME                 the name of this test run (its results are RUNS/NAME.test); default
-                              test-<UTC time>
+                              test-<UTC time>-<random>
   --replace                   with --name: run again under a name that was used before (its old
                               results are removed)
   --minutes N                 bound of each iteration: wall-clock minutes, 1..1440 (default 10)

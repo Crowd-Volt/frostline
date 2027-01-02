@@ -22,7 +22,7 @@ CHECKS, the table (canon/ci/RELEASE.md, "What a release has to pass"):
   settings              `frostline up settings`, a tap, `frostline down`
   react-native          a React Native app starts and answers taps
   https-page            a web page over HTTPS, in many starts
-  xctest                a logic, a hosted and a UI test through `frostline test xctest`
+  xctest                a logic, a hosted and a UI test through `frostline test xctest`; each basic call of XCUITest
   prebuilt-fit          every prebuilt part of the kit fits the sources beside it
 
 The receipt (release_checks.receipt_refusal reads it):

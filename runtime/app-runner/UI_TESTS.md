@@ -319,6 +319,15 @@ that angle (MEASURED: where Apple's changes). The runner turns it on in a UI
 test on such a phone only (`FROSTLINE_POSTURES`). Log line:
 `frostline-uitest-hinge angle=... seq=...`.
 
+Light and dark: `XCUIDevice.shared.appearance = .dark`. testmanagerd writes
+UIKitServices' preference and waits 2 s for SpringBoard's notification (READ);
+here nobody reads the one or posts the other. `uitest_appearance.h`, in
+`LinuxAXLookupCache` too, answers in the test's own process with the line that
+`frostline device appearance` writes, so the word returns when the scenes that
+are up have the new look, and reading it says what the phone has. The runner
+turns it on in every UI test (`FROSTLINE_UITEST_APPEARANCE`, the look the phone
+starts with). Log line: `frostline-uitest-appearance style=...`.
+
 Diagnostic (lab only, off by default): `FROSTLINE_UITEST_TARGET_INSERT`
 (or `FROSTLINE_CHILD_ENV_FROSTLINE_UITEST_TARGET_INSERT` on the installed
 route) = `/Volumes/SystemRoot/<host path>.dylib` loads that library into the

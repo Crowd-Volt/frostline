@@ -29,9 +29,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include "../linux-ui-observer/fl_image_name.h"
 #include "../arm-iohid-transport/person_keys.h"
 
+#include "uitest_appearance.h"   // XCUIDevice.shared.appearance in a UI test
 #include "uitest_hinge.h"   // XCUIDevice.shared.hinge in a UI test on a phone with two screens
 
 static BOOL (*fl_ax_orig_connect)(id, SEL, NSError **);

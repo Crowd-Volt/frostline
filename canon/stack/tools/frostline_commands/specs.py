@@ -1514,7 +1514,7 @@ class TestArgs:
     name: str | None = flag(
         None,
         "--name",
-        help="the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>",
+        help="the name of this test run (its results are RUNS/NAME.test); default test-<UTC time>-<random>",
     )
     replace: bool = flag(
         False,
