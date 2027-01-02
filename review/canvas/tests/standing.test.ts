@@ -85,3 +85,12 @@ test('your own hold never makes your phone somebody else’s', () => {
   assert.equal(said({ device: row({ driven: 'other' }), holds: true }), null)
   assert.equal(said({ device: row({ driven: 'other' }), holds: false }), 'In use')
 })
+
+test('a start that came to nothing says so, and what can be done', () => {
+  const none = { device: undefined, others: 2 }
+  const at = (o: Partial<Facts>) => { const s = standing(facts({ ...none, ...o })); return [s.says, s.does] }
+  assert.deepEqual(at({ failed: { full: true } }), ['Your machine is full', 'room'])
+  assert.deepEqual(at({ failed: { full: true }, others: 0 }), ['Your machine is full', 'again'], 'no phone here can go')
+  assert.deepEqual(at({ failed: { full: false } }), ['Couldn’t start', 'again'])
+  assert.deepEqual(at({ starting: 100, stops: 'Settings' }), ['Stopping Settings', undefined])
+})

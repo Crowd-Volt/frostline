@@ -184,7 +184,7 @@ elif rest == ["scene", "--form", "2"] and __import__("os").path.exists(d + "/sce
 elif rest[:1] == ["scene"]:
     print(json.dumps({"ok": False, "error": "usage", "message": "unrecognized arguments: --form 2", "cmd": "scene"})); sys.exit(2)
 elif rest[:1] == ["up"] and dev == "broken":
-    print(json.dumps({"ok": False, "message": "up failed: full"})); sys.exit(2)
+    print(json.dumps({"ok": False, "error": "full", "message": "up failed: full"})); sys.exit(2)
 '''
 
 
@@ -2498,6 +2498,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(states[('start', 'demo-1')][0], 'done')
         self.assertEqual(states[('stop', 'demo-1')][0], 'done')
         self.assertEqual(states[('start', 'broken')], ('failed', 'up failed: full'))
+        self.assertEqual({j['device']: j['error'] for j in jobs() if j['error']}, {'broken': 'full'})   # the page says what to do by it
         cli = [json.loads(x) for x in self.calls.read_text().splitlines()]
         self.assertIn(['--device', 'demo-1', 'up', 'Toy'], cli)
         self.assertIn(['--device', 'demo-1', 'down'], cli)

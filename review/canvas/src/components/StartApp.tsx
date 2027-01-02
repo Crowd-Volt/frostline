@@ -2,7 +2,6 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useState } from 'react'
 import type { Host } from '../lib/host'
-import { notify } from './Toast'
 import { cx } from './ui/primitives'
 
 const RECENT = 'frostline.recent-apps'
@@ -37,7 +36,7 @@ export function StartApp({ host, strong = false, onStarted }: { host: Host; stro
     return new Set([...seen].filter(([, n]) => n > 1).map(([k]) => k))
   }, [apps])
   if (!apps || !apps.length) return null
-  const start = async (a: { up: string; name: string }) => {
+  const start = (a: { up: string; name: string }) => {
     setOpen(false)
     setQ('')
     const next = [a.up, ...recent.filter((x) => x !== a.up)].slice(0, 4)
@@ -51,9 +50,8 @@ export function StartApp({ host, strong = false, onStarted }: { host: Host; stro
     const taken = new Set([...host.devices.map((d) => d.name), ...host.starting.map((x) => x.name)])
     let name = base
     for (let i = 2; taken.has(name); i++) name = `${base}-${i}`
-    const r = await host.startDevice(a, name)
-    if (!r.ok) return notify(`${a.name} couldn’t start: ${r.why}`)
-    onStarted(name) // and its place on the page is there at once: it says how far it is
+    host.startDevice(a, name)
+    onStarted(name) // its place on the page is there at once: it says how far it is, and what stood in the way
   }
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {

@@ -208,3 +208,34 @@ test('a tab that is reloaded goes on with the phone it held, though its give-bac
   await page().claim('phone')
   assert.equal(asked.at(-1), null)
 })
+
+test('a full machine: a start says why it failed, and after one phone is stopped it starts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const settled = async () => { for (let i = 0; i < 20; i++) { t.mock.timers.tick(500); await new Promise((f) => setImmediate(f)) } }
+  const host = new Host('http://127.0.0.1:1', 'T'.repeat(43))
+  let rows = [{ name: 'one', app: 'Settings.app', state: 'ready', standby: false }]
+  let full = true
+  let late: number | null = null // the room comes back one refusal after the phone went
+  const asked: string[] = []
+  Object.assign(host, {
+    appsAsked: true,
+    authed: async (path: string, init?: RequestInit) => {
+      if (init?.method) asked.push(`${init.method} ${path}`)
+      if (init?.method === 'DELETE') { rows = []; late = 1; return Response.json({}, { status: 202 }) }
+      if (init?.method === 'POST') { if (late !== null && late-- === 0) full = false; if (!full) rows = [{ name: 'two', app: 'Counter.app', state: 'ready', standby: false }]; return Response.json({ id: full ? 'j1' : 'j2' }, { status: 202 }) }
+      if (path === '/v1/jobs') return Response.json({ jobs: [{ id: 'j1', state: 'failed', error: 'full', why: 'the box is full: 1 GiB is free' }, { id: 'j2', state: 'done' }] })
+      return Response.json({ devices: rows, scope: 'host', device: null })
+    },
+  })
+  await host.refresh()
+  host.startDevice({ up: 'Counter', name: 'Counter' }, 'two')
+  assert.equal(host.starting[0].app, 'Counter', 'at once')
+  await settled()
+  assert.deepEqual([host.starting.length, host.failed.get('two')], [0, { app: 'Counter', up: 'Counter', full: true, why: 'the box is full: 1 GiB is free' }])
+  host.startDevice({ up: 'Counter', name: 'Counter' }, 'two', host.device('one'))
+  assert.equal(host.starting[0].stops, 'Settings')
+  assert.equal(host.failed.size, 0)
+  await settled()
+  assert.deepEqual(asked, ['POST /v1/devices', 'DELETE /v1/d/one', 'POST /v1/devices', 'POST /v1/devices'])
+  assert.deepEqual([host.starting.length, host.failed.size, host.devices.map((d) => d.name)], [0, 0, ['two']])
+})
