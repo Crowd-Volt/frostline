@@ -21,8 +21,8 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything over o
 - **Settling:** an action returns at its first effect; the next look or action waits for the screen to settle. `d.tap`, `d.type`, `d.swipe`, `d.key` answer `settled: false`, `first_effect_ms`; the next call carries it as `previous_input` (`effect.navigated`, `effect.covered`). `{settle: true}` (CLI `--settle`) waits and returns `effect`; `{expect}` checks in the call.
 - **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. A keyboard extension: `frostline device keyboard add ID`, the globe `Next keyboard`; another app's: `relaunch --app` it first (`up --dev`).
 - **Recording:** `d.record({target?, layers?, analyze?, keep?, during})` returns `presented`, `missed`, `moved`, fits (5 elements, 2 s), `artifact` if keep; CLI `record DIR --layers`, `record analyze DIR`.
-- **Namespaces:** `d.frame` (freeze, step, stats; animations need no freeze), `d.net` (fake, calls, clear, probe, status), `d.state` (app data), `d.device` (faceId, conditions, rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts`, `d.app` (list, remove), `d.run` (your session's last run only), `d.report()`.
-- **CLI only:** `artifacts save`, `test xctest --devices N`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
+- **Namespaces:** `d.frame` (freeze, step, stats; animations need no freeze), `d.net` (fake, calls, record, replay, clear, probe, status), `d.state` (app data), `d.device` (faceId, camera, location, motion, bluetooth, push, conditions: slow or no network, accessibility: text size, rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts`, `d.app` (list, remove), `d.run` (your session's last run only), `d.report()`.
+- **CLI only:** `look --audit` (accessibility faults), `matrix` (sizes, languages, text sizes), `compare` (two builds), `artifacts save`, `test xctest --devices N`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
 To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar` (`source: "native"` is `--source native`), `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two need more:
@@ -79,5 +79,5 @@ Any other backend: `net forward PORT` (MCP `net({action: "forward", port: 3000})
 
 ## When something breaks
 
-`frostline autopsy` summarizes a failure, `frostline logs` has detail (React Native's `console.log`: `d.logs().console`), `frostline doctor` checks launch and host. File a bug with `frostline report --out /tmp` and the steps.
-A device's host CPU and memory are in its unit, `unit` in `frostline status --json`.
+`frostline autopsy` summarizes a failure, `frostline logs` has detail (React Native's `console.log`: `d.logs().console`; Swift's `Logger`: only after `up --app-logs`), `frostline doctor` checks launch and host. File a bug with `frostline report --out /tmp` and the steps.
+A device's CPU and memory: `usage` in `frostline device list --json`.

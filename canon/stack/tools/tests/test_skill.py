@@ -23,8 +23,9 @@ class SkillFile(unittest.TestCase):
         self.assertGreater(len(m.group(1)), 80)
         self.assertLessEqual(len(text.splitlines()), 85)   # the shell-to-script table and the example check are a line a fact
         # what an agent reads each turn: no bigger than before they came; +328 for "Hand it over": without it an agent ends with "done"
-        # and the person has no link to open the app with
-        self.assertLessEqual(len(text.encode()), 9387)
+        # and the person has no link to open the app with; +240 for the names of features that no agent found (look --audit, matrix, compare,
+        # net record, camera, motion, bluetooth, up --app-logs)
+        self.assertLessEqual(len(text.encode()), 9627)
         self.assertLessEqual(len((KIT / 'docs/agent/AGENTS.md').read_text().splitlines()), 40)
 
     def test_commands_exist(self):
