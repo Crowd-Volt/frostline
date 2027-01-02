@@ -246,7 +246,6 @@ class CapacityRefusal(_Fl):
             self.assertEqual((f.extra['limit']['name'], len(f.extra['holders'])), (reason, 12))
             self.assertIn('frostline device list', [f.extra['next'], *f.extra.get('or', [])])   # L4-0254: one command; the others in `or`
             self.assertNotIn(' down', ' '.join([f.extra['next'], *f.extra.get('or', [])]))   # which device can go is not known here
-            self.assertEqual(f.extra['next_options'], [f.extra['next'], *f.extra.get('or', [])])   # 0.2.0's field, for the scripts that read it
             self.assertNotIn('raise', f.extra)   # no 1x/1.5x/2x knob to raise any more
 
     def test_the_cpu_knee_and_the_start_pace_wait_never_refuse_at_once(self) -> None:

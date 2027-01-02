@@ -13,7 +13,7 @@ const jsonText = `"(?:[^"\\]|\\.)*"`
 var (
 	// jsonStep is a member of an answer that holds a command, jsonSteps one that holds a list of them.
 	jsonStep  = regexp.MustCompile(`"(?:next|[a-z_]+_next)":\s*(` + jsonText + `)`)
-	jsonSteps = regexp.MustCompile(`"(?:or|[a-z_]+_or|next_options)":\s*(\[\s*` + jsonText + `(?:\s*,\s*` + jsonText + `)*\s*\])`)
+	jsonSteps = regexp.MustCompile(`"(?:or|[a-z_]+_or)":\s*(\[\s*` + jsonText + `(?:\s*,\s*` + jsonText + `)*\s*\])`)
 	// lineStep is a command at the end of a line for a person, behind the word that says it is one. A terminal's colours may stand around both.
 	lineStep = regexp.MustCompile(`(?:^|[\s.m])(?:Next|Or|Run|Command):?(?:\x1b\[[0-9;]*m)*\s+(?:\x1b\[[0-9;]*m)*([^\x1b\s](?:[^\x1b]*[^\x1b\s])?)(?:\x1b\[[0-9;]*m)*\s*$`)
 )

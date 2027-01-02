@@ -491,7 +491,7 @@ def is_next(node: ast.AST | None) -> bool:
     if isinstance(node, ast.Subscript):
         return is_next(node.slice)
     if isinstance(node, ast.Constant):
-        return isinstance(node.value, str) and bool(re.search(r"^(?:next|or|next_options)$|_next$", node.value))  # fmt: skip
+        return isinstance(node.value, str) and bool(re.search(r"^(?:next|or)$|_next$", node.value))  # fmt: skip
     return bool(NEXT_NAME.search(called(node))) or called(node) == "HINTS"
 
 
@@ -642,7 +642,7 @@ class NoNextStepAsText(unittest.TestCase):
             ("raise Fail('usage', 'no', next='frostline look   (the labels)')", 1),
             ("out['next'] = 'frostline down; frostline up %s' % name", 1),
             ("return msg, {'why': 'x', 'next': f'frostline up {name}'}", 1),
-            ("x = {'next_options': ['frostline down', 'frostline status']}", 2),
+            ("x = {'or': ['frostline down', 'frostline status']}", 2),
             ("nxt = 'frostline a' if a else 'frostline b'", 2),
             ("LOADER_NEXT = (('no such file', 'add the app again'), ('image not found', 'the same'))", 2),
             ("raise H.AddError('what', 'why', 'frostline app list')", 1),

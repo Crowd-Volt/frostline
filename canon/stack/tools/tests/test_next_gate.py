@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -269,59 +268,6 @@ class AnUpWhosePlaceIsTaken(unittest.TestCase):
         self.assertEqual(said["next"], "frostline --device auto up Demo --runtime 99.0")
         with mock.patch.object(CORE, "TYPED_UP", ["up", "Demo", "--", "--app-arg"]):
             self.assertIn("next", CORE._same_up_on_device(device="auto").said("d1"))
-
-
-class TheOlderFieldOfTheOtherWays(unittest.TestCase):
-    """next_options was in four refusals of 0.2.0, and scripts read it. It stays beside `or` for one release; the version after that has neither the
-    field, nor this class, nor the sentence in docs/agents.md"""
-
-    def full(self) -> dict[str, object]:
-        with (
-            mock.patch.object(CORE, "DEVICE", "d1"),
-            mock.patch.object(CORE, "device_budget", return_value={}),
-            mock.patch.object(CORE, "_holders", return_value=[]),
-            mock.patch.object(CORE, "_capacity_why", return_value="no memory"),
-            self.assertRaises(CORE.Fail) as refused,
-        ):
-            CORE.capacity_check(evict=False)
-        return refused.exception.extra
-
-    def test_each_still_has_it(self) -> None:
-        # what 0.2.0 wrote there, without its words behind a command, and without the end of somebody's device on a full box
-        for name, (extra, of_020) in {
-            "home-not-ready": (ERR.home_not_ready(60, {}, None)[1], ["down", "autopsy"]),
-            "launch-ended-early": (ERR.launch_ended_early(None)[1], ["logs --launcher"]),
-            "verify-failed": (ERR.verify_failed("kit_verify.py", "kit verify: PROBLEM a file differs")[1], ["setup --derive", "doctor"]),
-            "full": (self.full(), ["device list"]),
-        }.items():  # fmt: skip
-            with self.subTest(name):
-                said = ERR.settled(extra, "d1")
-                calls = [
-                    line.removeprefix("frostline ").removeprefix("--device d1 ")
-                    for line in said["next_options"]
-                ]
-                self.assertEqual(calls, of_020)
-                for line in said["next_options"]:
-                    self.assertIsNotNone(ERR.words_of(line), line)
-                    self.assertIn(line, [said["next"], *said.get("or", [])])
-
-    def test_no_new_refusal_gets_it(self) -> None:
-        tools = Path(CORE.__file__).parent
-        writes = {
-            path.name: found
-            for path in sorted(
-                [*tools.glob("frostline*.py"), *tools.glob("frostline_commands/*.py")]
-            )
-            if (
-                found := len(
-                    re.findall(
-                        r"(?:'next_options'|\"next_options\"): |\bnext_options=",
-                        path.read_text(),
-                    )
-                )
-            )
-        }
-        self.assertEqual(writes, {"frostline_core.py": 1, "frostline_errors.py": 3})
 
 
 if __name__ == "__main__":
