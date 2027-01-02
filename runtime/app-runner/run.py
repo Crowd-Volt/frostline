@@ -6212,7 +6212,7 @@ class TimePage:
 
 class FrameStep(threading.Thread):
     """lab 3 v180: a deterministic frame-step take on a live time page.
-    Step k holds every device clock at B_k = B_0 + round(k * 1e9 / hz) (TimePage.hold), waits until the device is quiet
+    Step k holds every device clock at B_k = B_0 + k * step_of(hz) (TimePage.hold), waits until the device is quiet
     (its launch cgroup's CPU minus this runner's own stays under quiet_core for quiet_ms), asks DisplayHost for one render
     (FRAMES/display.step: req = k, futex wake; DisplayHost renders at media time B_k and sets ack = k), reads that frame from
     display.present/display.rgba (nothing renders again until the next request), and only then moves the clocks to B_k+1.
