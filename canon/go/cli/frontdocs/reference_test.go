@@ -35,16 +35,8 @@ func TestReferenceFileIsCurrent(t *testing.T) {
 	if got != string(want) {
 		t.Fatalf("Reference() differs from %s (go test ./cli/frontdocs -run ReferenceFile -update)", ReferenceFile)
 	}
-	for name := range NotInReference {
-		if strings.Contains(got, "`frostline "+name+"`\n") {
-			t.Errorf("%s is in %s, but NotInReference leaves it out", name, ReferenceFile)
-		}
-	}
 	for name := range schema.HelpIndex().Summaries {
 		top, _, _ := strings.Cut(name, " ")
-		if NotInReference[top] != "" || NotInReference[name] != "" {
-			continue
-		}
 		heading := "### `frostline " + name + "`"
 		if strings.Contains(name, " ") && catalogPage(&catalog, name) != "" {
 			heading = "#" + heading
