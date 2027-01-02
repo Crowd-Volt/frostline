@@ -171,8 +171,9 @@ func (v *Verbs) location(ctx context.Context, c *service.Request) (service.Reply
 	}
 	switch {
 	case state.Outcome == "no-locationd":
-		return r.failed(fail("unsupported", "This device hosts no location service, so its location cannot be set.").
-			WithStep(startAgain.Hint("a plain launch, without --variant, hosts locationd; `up` takes --location too"))), nil
+		return r.failed(fail("unsupported", "This app does not use the location: its Info.plist has no NSLocationWhenInUseUsageDescription, so its phone runs no "+
+			"location service, as iOS would never ask for the app or give it a place.").
+			WithStep(startAgain.Hint("an app that has the key, without --variant"))), nil
 	case state.Outcome != "done":
 		return r.failed(fail("device-failed", "The display host did not set the location (outcome "+
 			strconv.Quote(state.Outcome)+").")), nil
