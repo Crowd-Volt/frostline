@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -490,7 +491,8 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	name := deref(args.Name)
 	if !list {
 		if name == "" {
-			name = "test-" + h.now().UTC().Format("20060102T150405")
+			// two runs may begin in the same second, and a name is used once
+			name = "test-" + h.now().UTC().Format("20060102T150405") + "-" + strings.ToLower(rand.Text()[:6])
 		}
 		if !testNameRE.MatchString(name) {
 			return h.refuse(c, started, cliFail("usage", "name must match [0-9A-Za-z.-]+", nil))
