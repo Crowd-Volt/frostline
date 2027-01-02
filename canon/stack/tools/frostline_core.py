@@ -14421,7 +14421,7 @@ def _flow_step(s, st, out_dir, state):
                 cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
                 a, state['session'] = dict(a, clearState=False), live_session()
             extra = flow_permissions(state, changes, left)
-        if a.get('stopApp', True) and (not state.get('fresh') or words or changes):
+        if a.get('stopApp', True):   # one that started the phone just now has answered above
             # Maestro launchApp stops and starts the native app; bet2: the core's frozen prepared device takes over when it matches.
             if (took := _prepared('take', state, a, first_start)).get('swapped'):
                 state['session'] = live_session()
@@ -15088,7 +15088,7 @@ class _FlowRun:
 
     def __init__(self, out_dir_fn, cli_env):
         self.rows, self.out_dir_fn = [], out_dir_fn
-        self.state: dict[str, Any] = {'fresh': False, '_acted': time.monotonic()}
+        self.state: dict[str, Any] = {'_acted': time.monotonic()}
         self.cli_env = cli_env
         self.secrets = cli_env.secret_values()
         # lab 4 L4-0253 (4.36 review, #426): one execution stack for every runFlow / retry, static or ${...}-named, and one step
@@ -15306,14 +15306,12 @@ class _FlowRun:
             self.state['_launch'] = {'t': time.monotonic(), 'sizes': {}}   # p-launch-log: a failure soon after keeps this launch's logs
             with contextlib.suppress(OSError):   # each log's file and size now (a session without one folder keeps the other's)
                 self.state['_launch']['sizes'] = {p: ((i := os.lstat(p)).st_dev, i.st_ino, i.st_size) for k, n in LAUNCH_LOGS.values() if (before or {}).get(k) and os.path.lexists(p := f'{before[k]}/{n}')}
-            was_live = bool(before and before.get('state') == 'ready' and supervisor_alive(before))
             a2 = dict(arg) if isinstance(arg, dict) else {}
             if a2.get('clearKeychain') or self.state.pop('clear_next', False):   # the keychain lives in the app's data here
                 a2['clearState'] = True
             if self.state.pop('stopped', False):
                 a2['stopApp'] = True
             detail = flow_step(None, dict(st2, arg=a2 or arg), out_dir, self.state)
-            self.state['fresh'] = not was_live
             if isinstance(arg, dict) and arg.get('clearKeychain') and not arg.get('clearState'):
                 detail['cleared'] = "all of the app's data: its keychain lives in it"
             return detail
