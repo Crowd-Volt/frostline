@@ -46,7 +46,7 @@ sys.path.insert(0, str(SWB))
 sys.modules['flb'] = sys.modules[__name__]              # what a command in a file of its own (swb/commands) gets from `import flb`
 import listen  # noqa: E402
 import older  # noqa: E402
-from kinds import SKIP, kind_of, native_packages  # noqa: E402
+from kinds import SKIP, kind_of, native_packages, words_for  # noqa: E402
 from listen import Fail, piped, read_json, run, say  # noqa: E402
 
 BKIT = KIT / 'bin/bkit'
@@ -360,9 +360,7 @@ class Project:
         linked = [info, *self.entitlements(info)]
         if read_json(self.work / 'linked.json') != linked:
             made.unlink(missing_ok=True)
-        # the program names its module's file for a debugger: without a place of its own that is a folder in /tmp with another name each time
-        debug = ['-Onone', '-g', '-emit-executable', '-emit-module-path', objects / (name + '.swiftmodule')] if self.config == 'Debug' else ['-O']
-        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, *debug, *self.swift_words, '-incremental',
+        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, *words_for(self.config, made), *self.swift_words, '-incremental',
              '-output-file-map', self.work / 'outputs.json', '-j%s' % self.jobs, *sources, *linked[1:],
              *self.versions(info), '-o', made], self.work / self.own_log, env=self.environment(info))
         for path, value in (('sources.json', now), ('linked.json', linked)):

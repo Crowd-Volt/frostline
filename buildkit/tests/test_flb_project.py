@@ -135,6 +135,16 @@ class BeforeTheBuild(Case):
                 ahead.version(text)
 
 
+class AFolderOfSwift(Case):
+    def test_a_debug_program_names_a_module_that_stays_where_it_is(self):
+        """with -g alone the compiler took a folder in /tmp, with another name each time: two clean builds of the same source differed"""
+        words = flb.words_for('Debug', self.dir / 'App')
+        self.assertEqual(words[words.index('-emit-module-path') + 1], str(self.dir / 'App.swiftmodule'))
+        self.assertIn('-g', words)
+        self.assertIn('-emit-executable', words)  # a path for the module alone makes no program
+        self.assertEqual(flb.words_for('Release', self.dir / 'App'), ['-O'])
+
+
 class TheWholeCommand(ProjectCase):
     def test_which_configuration_is_built(self):
         bkit = self.stand_in(self.dir / 'kit/bin/bkit', 'sys.exit(1)')
