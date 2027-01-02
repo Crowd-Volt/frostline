@@ -55,7 +55,7 @@ func TestKeyHelpShowsAllowOccluded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := catalog.Verbs["key"].Grammar
+	g := catalog.Verbs["key"].Grammar()
 	if page := Help(g, 80, false, false); !strings.Contains(page, "--allow-occluded") ||
 		!strings.Contains(page, "with back: tap a covered back control anyway") {
 		t.Fatalf("key --help:\n%s", page)

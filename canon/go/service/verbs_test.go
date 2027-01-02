@@ -57,7 +57,7 @@ func TestTheManifestRefusesAListValuedReachingArgument(t *testing.T) {
 	} {
 		cat := catalog(t)
 		up := cat.Verbs["up"]
-		grammar := *up.Grammar
+		grammar := *up.Grammar()
 		grammar.Arguments = slices.Clone(grammar.Arguments)
 		found := false
 		for i, a := range grammar.Arguments {
@@ -68,9 +68,8 @@ func TestTheManifestRefusesAListValuedReachingArgument(t *testing.T) {
 				found = true
 			}
 		}
-		up.Grammar = &grammar
 		cat.Verbs = maps.Clone(cat.Verbs)
-		cat.Verbs["up"] = up
+		cat.Verbs["up"] = up.WithGrammar(&grammar)
 		if _, err := ManifestFromSchema(cat); !found || err == nil || !strings.Contains(err.Error(), "list of values") {
 			t.Errorf("a list-valued up --from was accepted: found %v, %v", found, err)
 		}

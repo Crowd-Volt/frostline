@@ -135,7 +135,7 @@ func TestServePinnedValueRulesNeedAReaderAndItsWords(t *testing.T) {
 	catalog := func(verb, flag, words string) *Catalog {
 		g := &Grammar{Arguments: []*Argument{{Name: "cond", Flags: []string{"--for"}}, {Name: "tag", Flags: []string{"--tag"}}}}
 		man := `{"guard":{"serve_pinned":{"values":{"` + flag + `":` + words + `}}}}`
-		return &Catalog{Verbs: map[string]Verb{verb: {Name: verb, Grammar: g, Manifest: json.RawMessage(man)}}}
+		return &Catalog{Verbs: map[string]Verb{verb: Verb{Name: verb, Manifest: json.RawMessage(man)}.WithGrammar(g)}}
 	}
 	for _, c := range []struct {
 		verb, flag, words string
@@ -232,13 +232,13 @@ func TestServePinnedRefusesAnUnknownKeyOrAnUnreadableManifest(t *testing.T) {
 		`{"guard":`,
 		`{"guard":{"serve_pinned":"refuse"}}`,
 	} {
-		cat := &Catalog{Verbs: map[string]Verb{"wait": {Name: "wait", Grammar: g, Manifest: json.RawMessage(man)}}}
+		cat := &Catalog{Verbs: map[string]Verb{"wait": Verb{Name: "wait", Manifest: json.RawMessage(man)}.WithGrammar(g)}}
 		if _, err := cat.ServePinned(); err == nil {
 			t.Errorf("%s: read without an error", man)
 		}
 	}
 	for _, man := range []string{``, `{}`, `{"guard":{}}`, `{"guard":{"serve_pinned":null}}`} {
-		cat := &Catalog{Verbs: map[string]Verb{"wait": {Name: "wait", Grammar: g, Manifest: json.RawMessage(man)}}}
+		cat := &Catalog{Verbs: map[string]Verb{"wait": Verb{Name: "wait", Manifest: json.RawMessage(man)}.WithGrammar(g)}}
 		if rules, err := cat.ServePinned(); err != nil || len(rules) != 0 {
 			t.Errorf("%q: %v %v, want no rule and no error", man, rules, err)
 		}

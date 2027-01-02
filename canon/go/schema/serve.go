@@ -194,8 +194,8 @@ func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 			continue
 		}
 		member := func(flag string) (string, error) {
-			if v.Grammar != nil {
-				for _, a := range v.Grammar.Arguments {
+			if v.Grammar() != nil {
+				for _, a := range v.Grammar().Arguments {
 					if slices.Contains(a.Flags, flag) {
 						return a.Name, nil
 					}
