@@ -76,7 +76,7 @@ guard in its own `if`.
    that refuses that (it started without the device host) is taken down and brought up again. Without it, such a
    device is busy and its up fails: nothing tells a device this job started apart from one another job of the same
    account is using. The flows run in parallel, the longest first, each on the device that frees first. Flows are chosen
-   as Maestro chooses them (`flows:` globs, `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the
+   as Maestro chooses them (`flows:` globs, a glob after `!` leaves flows out, `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the
    suite folder (`../common/login.yaml`), never outside it. `--pin GLOB` runs flows that share fixture state one after
    another on the first healthy device (a pin's retry runs on another; it orders flows the config chooses; a pin that
    matches none of them is refused). The order uses

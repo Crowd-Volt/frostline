@@ -7,12 +7,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 )
 
 // Flow is one flow of the suite.
@@ -37,7 +38,7 @@ type Config struct {
 }
 
 // Select is the suite's flows as Maestro picks them: the files matching the config's flows: globs (default `*`: the folder's
-// top-level flows), with any of includeTags and none of excludeTags; the longest first by --timings, pinned flows last.
+// top-level flows) and none of its `!` globs, with any of includeTags and none of excludeTags; the longest first by --timings, pinned flows last.
 func Select(o *Options) ([]Flow, error) {
 	cfg := Config{Flows: []string{"*"}}
 	if o.Config != "" {
@@ -54,14 +55,33 @@ func Select(o *Options) ([]Flow, error) {
 				"--pin GLOB runs the flows it names one after another on one device")
 		}
 	}
-	for _, glob := range append(slices.Clone(cfg.Flows), o.Pins...) {
-		if _, err := path.Match(strings.ReplaceAll(glob, "**", "*"), ""); err != nil || strings.HasPrefix(glob, "/") || slices.Contains(strings.Split(glob, "/"), "..") {
-			return nil, fmt.Errorf("%q is not a glob of paths in the suite folder", glob)
+	// A glob after `!` names flows the suite leaves out.
+	var chosen, left []string
+	for _, glob := range cfg.Flows {
+		if out, ok := strings.CutPrefix(glob, "!"); ok {
+			left = append(left, out)
+		} else {
+			chosen = append(chosen, glob)
 		}
+	}
+	if len(chosen) == 0 {
+		return nil, fmt.Errorf("the flows: of %s only leave flows out (!%s), so none would run: add a glob that chooses them, for example \"*\"", filepath.Base(o.Config), left[0])
+	}
+	runs, err := compileGlobs(chosen)
+	if err != nil {
+		return nil, err
+	}
+	leftOut, err := compileGlobs(left)
+	if err != nil {
+		return nil, err
+	}
+	pins, err := compileGlobs(o.Pins)
+	if err != nil {
+		return nil, err
 	}
 	est := timings(o.Timings)
 	var flows []Flow
-	err := filepath.WalkDir(o.Dir, func(p string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(o.Dir, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -80,7 +100,7 @@ func Select(o *Options) ([]Flow, error) {
 		}
 		rel, _ := filepath.Rel(o.Dir, p)
 		rel = filepath.ToSlash(rel)
-		if !matchAny(cfg.Flows, rel) {
+		if !matchAny(runs, rel) || matchAny(leftOut, rel) {
 			return nil
 		}
 		name, tags, err := header(p)
@@ -93,7 +113,7 @@ func Select(o *Options) ([]Flow, error) {
 		if len(flows) == maxFlows {
 			return fmt.Errorf("the suite has more than %d flows", maxFlows)
 		}
-		f := Flow{Rel: rel, Name: name, Tags: tags, Est: defaultEst, Pin: matchAny(o.Pins, rel)}
+		f := Flow{Rel: rel, Name: name, Tags: tags, Est: defaultEst, Pin: matchAny(pins, rel)}
 		if seconds, ok := est[rel]; ok {
 			f.Est = seconds
 		}
@@ -104,8 +124,8 @@ func Select(o *Options) ([]Flow, error) {
 		return nil, fmt.Errorf("read the suite folder: %w", err)
 	}
 	// A pin orders flows the config chose; it never adds one. A pin that matches none of them would be dropped without a word.
-	for _, pin := range o.Pins {
-		if !slices.ContainsFunc(flows, func(f Flow) bool { return matchAny([]string{pin}, f.Rel) }) {
+	for i, pin := range o.Pins {
+		if !slices.ContainsFunc(flows, func(f Flow) bool { return pins[i].MatchString(f.Rel) }) {
 			return nil, fmt.Errorf("--pin %q matches none of the %d flows the suite runs: a pin orders flows the config's flows: globs and tags choose, so add the files there or drop the pin", pin, len(flows))
 		}
 	}
@@ -121,33 +141,84 @@ func Select(o *Options) ([]Flow, error) {
 	return flows, nil
 }
 
-// matchAny is whether rel matches one of the globs: `*` and `?` within a folder name, `**` any number of folders.
-func matchAny(globs []string, rel string) bool {
-	for _, glob := range globs {
-		if matchParts(strings.Split(strings.TrimSuffix(glob, "/"), "/"), strings.Split(rel, "/")) {
-			return true
-		}
-	}
-	return false
+// matchAny is whether rel matches one of the globs.
+func matchAny(globs []*regexp.Regexp, rel string) bool {
+	return slices.ContainsFunc(globs, func(glob *regexp.Regexp) bool { return glob.MatchString(rel) })
 }
 
-func matchParts(glob, parts []string) bool {
-	if len(glob) == 0 {
-		return len(parts) == 0
-	}
-	if glob[0] == "**" {
-		for skip := 0; skip <= len(parts); skip++ {
-			if matchParts(glob[1:], parts[skip:]) {
-				return true
-			}
+func compileGlobs(globs []string) ([]*regexp.Regexp, error) {
+	var out []*regexp.Regexp
+	for _, glob := range globs {
+		re, err := compileGlob(glob)
+		if err != nil || strings.HasPrefix(glob, "/") || slices.Contains(strings.Split(glob, "/"), "..") {
+			return nil, fmt.Errorf("%q is not a glob of paths in the suite folder", glob)
 		}
-		return false
+		out = append(out, re)
 	}
-	if len(parts) == 0 {
-		return false
+	return out, nil
+}
+
+// compileGlob reads a glob as Maestro does: `*` and `?` within a folder name, `**` across folders, `{a,b}` either one, `[a-z]` and
+// `[!a-z]` a character. `**/` also matches no folder at all, which Maestro's does not.
+func compileGlob(glob string) (*regexp.Regexp, error) {
+	bad := errors.New("malformed glob")
+	rest, group := strings.TrimSuffix(glob, "/"), false
+	var re strings.Builder
+	re.WriteString("^")
+	for rest != "" {
+		c, size := utf8.DecodeRuneInString(rest)
+		took := size
+		switch {
+		case strings.HasPrefix(rest, "**/"):
+			re.WriteString("(?:.*/)?")
+			took = 3
+		case strings.HasPrefix(rest, "**"):
+			re.WriteString(".*")
+			took = 2
+		case c == '*':
+			re.WriteString("[^/]*")
+		case c == '?':
+			re.WriteString("[^/]")
+		case c == '[':
+			end := strings.IndexByte(rest, ']')
+			if end < 2 {
+				return nil, bad
+			}
+			set, not := rest[1:end], ""
+			if set[0] == '!' || set[0] == '^' {
+				set, not = set[1:], "^/"
+			}
+			if set == "" || strings.Contains(set, "/") {
+				return nil, bad
+			}
+			re.WriteString("[" + not + strings.NewReplacer(`\`, `\\`, `[`, `\[`, `^`, `\^`).Replace(set) + "]")
+			took = end + 1
+		case c == '{' && !group:
+			re.WriteString("(?:")
+			group = true
+		case c == '{':
+			return nil, bad
+		case c == '}' && group:
+			re.WriteString(")")
+			group = false
+		case c == ',' && group:
+			re.WriteString("|")
+		case c == '\\':
+			if len(rest) == 1 {
+				return nil, bad
+			}
+			c, size = utf8.DecodeRuneInString(rest[1:])
+			re.WriteString(regexp.QuoteMeta(string(c)))
+			took = 1 + size
+		default:
+			re.WriteString(regexp.QuoteMeta(rest[:size]))
+		}
+		rest = rest[took:]
 	}
-	ok, _ := path.Match(glob[0], parts[0])
-	return ok && matchParts(glob[1:], parts[1:])
+	if group {
+		return nil, bad
+	}
+	return regexp.Compile(re.String() + "$")
 }
 
 func overlaps(a, b []string) bool {
