@@ -381,6 +381,9 @@ class TwoHalves(unittest.TestCase):
     def test_clear_is_a_json_boolean(self):
         """A number would lose the node's whole answer in the core (see test_hit_rest)."""
         self.assertIn('dictionaryWithObject:(why ? @NO : @YES) forKey:@"clear"', ANSWER)
+        # the app's timers are not kept alive: a run loop that ends with its thread lets go of one that is still valid
+        self.assertIn('static __weak id fl_press_timers[FL_PRESS_TIMERS];', ANSWER)
+        self.assertNotIn('kCFTypeArrayCallBacks', ANSWER)
 
     def test_the_kill_switch_comes_first(self):
         install = ANSWER[ANSWER.index('static void fl_press_install(void) {'):]

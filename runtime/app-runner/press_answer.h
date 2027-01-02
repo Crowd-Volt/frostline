@@ -37,7 +37,6 @@ static struct {
     int fingers;                 /* the most at one time since the first went down */
     CGPoint at;                  /* points of the portrait display */
     NSHashTable *links;          /* the app's own display links */
-    CFMutableArrayRef timers;    /* the app's own timers on any run loop */
     void (*send)(id, SEL, UIEvent *);
     void (*window)(id, SEL, UIEvent *);
     void (*animate)(id, SEL, CAAnimation *, NSString *);
@@ -71,16 +70,25 @@ static __weak id fl_press_sources[FL_PRESS_LATER];
 static void fl_press_source_keep(int slot, uint64_t source) { fl_press_sources[slot] = (__bridge id)(void *)(uintptr_t)source; }
 static int fl_press_source_gone(int slot) { return fl_press_sources[slot] == nil; }
 
+/* The app's own timers on any run loop. Held weakly: a run loop that ends with its thread lets go of a timer that is still valid, and one held
+ * here would keep its target alive for good. A lock of its own that its owner may take again: what we loaded can be the last reference, and
+ * an object that goes with it may add a timer. */
+enum { FL_PRESS_TIMERS = 256 };
+static __weak id fl_press_timers[FL_PRESS_TIMERS];
+static pthread_mutex_t fl_press_timers_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 static void fl_press_timer_added(void *timer) {
     if (!timer) return;
-    pthread_mutex_lock(&fl_press.mu);
-    for (CFIndex i = CFArrayGetCount(fl_finger.timers) - 1; i >= 0; i--) {
-        CFRunLoopTimerRef t = (CFRunLoopTimerRef)CFArrayGetValueAtIndex(fl_finger.timers, i);
-        if (t == timer || !CFRunLoopTimerIsValid(t)) CFArrayRemoveValueAtIndex(fl_finger.timers, i);
+    id new = (__bridge id)timer;
+    int room = -1;
+    pthread_mutex_lock(&fl_press_timers_mu);
+    for (int i = 0; i < FL_PRESS_TIMERS; i++) {
+        id t = fl_press_timers[i];
+        if (t == new) { room = i; break; }
+        if (room < 0 && (!t || !CFRunLoopTimerIsValid((__bridge CFRunLoopTimerRef)t))) room = i;
     }
-    if (CFArrayGetCount(fl_finger.timers) < 256) CFArrayAppendValue(fl_finger.timers, timer);
+    if (room >= 0) fl_press_timers[room] = new;
     else fl_press.off = "timers";
-    pthread_mutex_unlock(&fl_press.mu);
+    pthread_mutex_unlock(&fl_press_timers_mu);
     if (__atomic_load_n(&fl_press.armed, __ATOMIC_ACQUIRE) && !CFRunLoopTimerDoesRepeat(timer))
         fl_press_comes_at((int64_t)fl_press_now() + (int64_t)(MIN(CFRunLoopTimerGetNextFireDate(timer) - CFAbsoluteTimeGetCurrent(), 1e6) * 1e9));
 }
@@ -96,12 +104,13 @@ static void *fl_press_counted_block(void *block) {
 
 static BOOL fl_press_timer_due(void) {
     BOOL due = NO;
-    pthread_mutex_lock(&fl_press.mu);
-    for (CFIndex i = 0; i < CFArrayGetCount(fl_finger.timers) && !due; i++) {
-        CFRunLoopTimerRef t = (CFRunLoopTimerRef)CFArrayGetValueAtIndex(fl_finger.timers, i);
-        due = CFRunLoopTimerIsValid(t) && CFRunLoopTimerGetNextFireDate(t) - CFAbsoluteTimeGetCurrent() < FL_PRESS_SOON_NS / 1e9;
+    pthread_mutex_lock(&fl_press_timers_mu);
+    for (int i = 0; i < FL_PRESS_TIMERS && !due; i++) {
+        id t = fl_press_timers[i];
+        CFRunLoopTimerRef timer = (__bridge CFRunLoopTimerRef)t;
+        due = t && CFRunLoopTimerIsValid(timer) && CFRunLoopTimerGetNextFireDate(timer) - CFAbsoluteTimeGetCurrent() < FL_PRESS_SOON_NS / 1e9;
     }
-    pthread_mutex_unlock(&fl_press.mu);
+    pthread_mutex_unlock(&fl_press_timers_mu);
     return due;
 }
 
@@ -340,7 +349,6 @@ static void fl_press_install(void) {
     fl_finger.links = [NSHashTable weakObjectsHashTable];
     fl_finger.requests = [NSHashTable weakObjectsHashTable];
     fl_finger.gestures = [NSMutableSet set];
-    fl_finger.timers = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
     if (pthread_key_create(&fl_press.thread_key, fl_press_thread_ended)) return;
     fl_press.application_main = (uintptr_t)UIApplicationMain;
     const char *bad = fl_press_open_doors(fl_press_find);

@@ -197,6 +197,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         row.stage = kit == "swiftui" ? Model.last : (w.rootViewController as? UINavigationController)?.viewControllers.first as? Page
         row.log("ready")
         if name == "cost" { Cost.run { said in DispatchQueue.main.async { MainActor.assumeIsolated { row.log("cost", said); row.stage?.say("Cost \(id)") } } } }
+        if name == "leak" { Leak.run { said in DispatchQueue.main.async { MainActor.assumeIsolated { row.log("leak", said); row.stage?.say("Leak \(id)") } } } }
         if name.hasPrefix("untouched") {   // a page that opens by itself: armed before the finger comes, 2.5 to 4.2 s after the row was opened
             let stage = kit == "swiftui" ? Model.last! as Stage : (w.rootViewController as! UINavigationController).viewControllers[0] as! Stage
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5 + Double((id * 7919) % 1700) / 1000) { MainActor.assumeIsolated {
