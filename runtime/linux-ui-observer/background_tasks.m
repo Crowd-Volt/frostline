@@ -72,7 +72,8 @@ static NSString *run(NSString *identifier, NSString *kind) {
 static NSString *expire(NSString *identifier) {
     FrostlineTaskRun *now = runs[identifier];
     id task = now.task;
-    if (!task || now.done) return @"not-running";
+    if (now.done) return @"ok";      // it was done a moment before its time was over: its state says so
+    if (!task) return @"not-running";
     void (^handler)(void) = [task expirationHandler];
     if (!handler) return @"no-expiration-handler";
     now.expired = YES;
