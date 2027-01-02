@@ -140,6 +140,14 @@
       "before_sha256": "9720a8cea7947951b6a2de7b2e1f30f97facab38a9ab9295ce9b0e3bf0eb9956",
       "after_sha256": "4c61ce414a7476e55aeda5cf486c311d8c2d4dc8e24a9c05a0598cc6a05ad728",
       "reason": "A program on the device is told of the machine's interfaces with an IPv4 address and of no others. The daemon also answered over those with an IPv6 address alone (the host's end of each container's veth), and Apple's NWBrowser, which cannot name such an interface, then tells the app of no service at all. Leave them out."
+    },
+    {
+      "file": "patches/0009-answer-the-machines-own-name-on-the-device.patch",
+      "sha256": "afd48f7ae55a6a9d7c34fd087d4126b4d48946da671242c92fba80c237a6f534",
+      "source": "mDNSPosix/mDNSPosix.c",
+      "before_sha256": "4c61ce414a7476e55aeda5cf486c311d8c2d4dc8e24a9c05a0598cc6a05ad728",
+      "after_sha256": "210dd57b3bfa26196a18a4a55b9d08a3888c9b13496ce4a17038363dbdc4c646",
+      "reason": "A service that a program on the device registers is at the machine's own name, and with patch 0001 nothing has an address for that name: a program finds the service and cannot connect to it. Register the address of each interface under that name as an internal LocalOnly record, as patch 0003 does for localhost. Programs on the device get it, and the network is told nothing, as before."
     }
   ]
 }

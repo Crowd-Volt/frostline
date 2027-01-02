@@ -3,9 +3,9 @@ import Network
 import SwiftUI
 import dnssd
 
-// What an app finds of the services around it, by Apple's Network framework. near_try.py reads the five lines.
+// What an app finds of the services around it, by Apple's Network framework. near_try.py reads the six lines.
 @MainActor final class Near: ObservableObject {
-  @Published var said = ["own": "-", "connected": "-", "another": "-", "gone": "-", "nobody": "-"]
+  @Published var said = ["own": "-", "connected": "-", "another": "-", "gone": "-", "nobody": "-", "name": "-"]
   private let name = UUID().uuidString
   private var listener: NWListener?
   private var browsers: [NWBrowser] = []
@@ -26,8 +26,9 @@ import dnssd
       guard connection == nil, let own = found.first(where: { "\($0.endpoint)".contains(name) }) else { return }
       said["own"] = "found"
       connection = NWConnection(to: own.endpoint, using: .tcp)
+      let began = ContinuousClock.now
       connection?.receive(minimumIncompleteLength: 5, maximumLength: 5) { data, _, _, error in
-        MainActor.assumeIsolated { self.said["connected"] = data.map { String(decoding: $0, as: UTF8.self) } ?? "\(error.debugDescription)" }
+        MainActor.assumeIsolated { self.said["connected"] = data.map { String(decoding: $0, as: UTF8.self) + " after \(ms(began)) ms" } ?? "\(error.debugDescription)" }
       }
       connection?.start(queue: .main)
     }
@@ -42,6 +43,19 @@ import dnssd
       } else if said["another"] == "found" {
         said["gone"] = "heard"
       }
+    }
+    // what a program without that framework does: the name that the services are at, asked for with the C library
+    Task.detached {
+      var host = [CChar](repeating: 0, count: 256)
+      gethostname(&host, 255)
+      let name = String(cString: host).prefix { $0 != "." }.appending(".local"), began = ContinuousClock.now
+      var hints = addrinfo(), first: UnsafeMutablePointer<addrinfo>?
+      hints.ai_socktype = SOCK_STREAM
+      let wrong = getaddrinfo(name, "80", &hints, &first)
+      var many = 0
+      while let one = first { (many, first) = (many + 1, one.pointee.ai_next) }
+      let word = wrong == 0 ? "\(many) addresses after \(ms(began)) ms" : "\(String(cString: gai_strerror(wrong))) after \(ms(began)) ms"
+      await MainActor.run { self.said["name"] = word }
     }
     look("nobody", "_frostnobody._tcp", peer: false) { [self] found in said["nobody"] = "found \(found.count)" }
   }
@@ -58,6 +72,8 @@ import dnssd
     browsers.append(browser)
   }
 }
+
+func ms(_ began: ContinuousClock.Instant) -> Int { Int((ContinuousClock.now - began) / .milliseconds(1)) }
 
 @main struct NearTry: App {
   @StateObject private var near = Near()
