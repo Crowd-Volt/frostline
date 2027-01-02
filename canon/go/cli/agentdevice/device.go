@@ -24,21 +24,31 @@ func link(s string) bool {
 const safariBundle = "com.apple.mobilesafari"
 
 // openLink opens a link on the device, in the app that claims it. A web link that no app claims makes the core stop the app and
-// start Safari in its place; the session then is on Safari, and remembers that its own link did that (browser).
+// start Safari in its place, in a session of its own. The device is looked at before and after: only a Safari in a new session, where
+// another app was up before, is one that this link started (browser). One that was up already is somebody's, whoever opens a link in it.
 func (a *Adapter) openLink(ctx context.Context, s *session, url string) error {
 	s.focus = focusUnknown
-	if _, err := a.call(ctx, "device open-url", map[string]any{"url": url}); err != nil {
+	scheme, _, _ := strings.Cut(strings.ToLower(url), ":")
+	web := scheme == "http" || scheme == "https"
+	var before statusReply
+	if web {
+		var err error
+		if before, err = a.status(ctx); err != nil {
+			return err
+		}
+	}
+	if _, err := a.call(ctx, "device open-url", map[string]any{"url": url}); err != nil || !web {
 		return err
 	}
-	if scheme, _, _ := strings.Cut(strings.ToLower(url), ":"); scheme != "http" && scheme != "https" {
-		return nil
-	}
-	st, err := a.status(ctx)
-	if err != nil {
+	after, err := a.status(ctx)
+	if err != nil || !after.running(safariBundle) {
 		return err
 	}
-	if s.bundleID != safariBundle && st.running(safariBundle) {
-		*s = session{appName: "Safari", bundleID: safariBundle, viewport: st.viewport(), lease: s.lease, browser: st.Session}
+	if s.bundleID != safariBundle {
+		*s = session{appName: "Safari", bundleID: safariBundle, viewport: after.viewport(), lease: s.lease, browser: s.browser}
+	}
+	if before.up() && !before.running(safariBundle) && before.Session != "" && after.Session != before.Session {
+		s.browser = after.Session
 	}
 	return nil
 }

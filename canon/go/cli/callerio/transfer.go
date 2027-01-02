@@ -151,8 +151,13 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 		if err := refuseName(args); err != nil {
 			return nil, err
 		}
+		if err := result.fetchSource(ctx, args); err != nil {
+			result.Close()
+			return nil, err
+		}
 		if result.folders == nil { // the app tool's add says missing only as its folders allow (agentSource)
 			if err := refuseMissing(args); err != nil {
+				result.Close()
 				return nil, err
 			}
 		}

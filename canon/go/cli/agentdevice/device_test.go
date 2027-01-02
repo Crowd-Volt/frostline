@@ -187,3 +187,28 @@ func TestOpenComesBackFromTheSafariItsLinkStarted(t *testing.T) {
 		t.Errorf("another's Safari was stopped: %+v %v", a.Error, r.core.Calls())
 	}
 }
+
+// A Safari that was up before the link is a person's or another client's: a session that opens a link in it may not stop it later.
+func TestASafariThatWasUpBeforeTheLinkStaysUp(t *testing.T) {
+	for name, before := range map[string]string{"another's Safari": safariBundle, "nothing up": ""} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.core.mu.Lock()
+			r.core.app = before
+			r.core.starts = 7
+			r.core.keepSafari = before != ""
+			r.core.mu.Unlock()
+			if a := r.command(t, "open", []string{"https://example.com/"}, nil); a.Error != nil || at(a.Result.Data, "appBundleId") != safariBundle {
+				t.Fatalf("the link: %+v %+v", a.Result, a.Error)
+			}
+			if a := r.command(t, "open", []string{"Hello"}, nil); a.Error == nil {
+				t.Errorf("the app took the place of a Safari that is not this session's")
+			}
+			for _, call := range r.core.Calls() {
+				if strings.HasPrefix(call, "down") {
+					t.Errorf("the adapter stopped it: %v", r.core.Calls())
+				}
+			}
+		})
+	}
+}

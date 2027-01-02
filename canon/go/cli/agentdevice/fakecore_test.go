@@ -31,18 +31,20 @@ var fakePNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAA
 // Continue tap leads to; and a sign-in screen the welcome screen's Back leads to, whose e3 is a secure field where the home
 // screen's e3 is plain.
 type fakeCore struct {
-	fatal   error
-	app     string // the bundle id up on the device; empty: not up
-	refuse  string // a verb the core fails
-	once    string // a verb the core fails once (failOnce)
-	calls   []string
-	stdins  []string // each call's stdin, in call order ("" when it had none)
-	gen     uint64
-	mu      sync.Mutex
-	shown   int
-	reruns  int  // relaunch calls
-	starts  int  // the number in the running session's name
-	standby bool // app is an unclaimed warm-pool standby: status marks it, and the next up claims it
+	fatal  error
+	app    string // the bundle id up on the device; empty: not up
+	refuse string // a verb the core fails
+	once   string // a verb the core fails once (failOnce)
+	calls  []string
+	stdins []string // each call's stdin, in call order ("" when it had none)
+	gen    uint64
+	mu     sync.Mutex
+	shown  int
+	reruns int // relaunch calls
+	starts int // the number in the running session's name
+	// keepSafari: a Safari is up, and a web link opens in it
+	keepSafari bool
+	standby    bool // app is an unclaimed warm-pool standby: status marks it, and the next up claims it
 }
 
 // fakeCatalog is the core's verb catalog, which the fake core decodes every call with.
@@ -191,7 +193,7 @@ func (f *fakeCore) Call(_ context.Context, verb string, args json.RawMessage, st
 	case "type":
 		return typedReply(a, stdin), nil
 	case "device open-url":
-		if url, _ := a["url"].(string); strings.HasPrefix(url, "https:") { // no app claims it: the core puts Safari in the app's place
+		if url, _ := a["url"].(string); strings.HasPrefix(url, "https:") && !f.keepSafari { // no app claims it: the core puts Safari in the app's place
 			f.app = safariBundle
 			f.starts++
 		}
