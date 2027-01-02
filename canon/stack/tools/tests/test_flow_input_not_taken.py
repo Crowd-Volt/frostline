@@ -54,12 +54,14 @@ STEPS: dict[str, list[Any]] = {
 NO_INPUT = {
     "launchApp", "stopApp", "killApp", "openLink", "clearState", "clearKeychain", "devicePosture", "assertVisible", "assertNotVisible",
     "assertPixel", "assertTrue", "extendedWaitUntil", "waitForAnimationToEnd", "takeScreenshot", "startRecording", "stopRecording",
-    "copyTextFrom", "runFlow", "retry", "repeat",
+    "copyTextFrom", "runFlow", "retry", "repeat", "assertDarkMode", "assertLightMode", "setDarkMode", "toggleDarkMode", "setClipboard",
+    "setLocation", "travel", "setOrientation", "setPermissions", "hideKeyboard",
 }  # fmt: skip
 ELSEWHERE = {
     "inputText",
     "pasteText",
     "back",
+    *(f"inputRandom{kind}" for kind in F.FD.MADE_UP),
 }  # `type` and `back`: below, and test_input_no_window
 
 

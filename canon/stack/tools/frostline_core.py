@@ -103,6 +103,7 @@ def via_front(me, args):
         return [KIT_FRONT, *me[3:], *args]
     return [*me, *args]
 import frostline_config as FC   # noqa: E402
+import frostline_flow_device as FD   # noqa: E402
 
 
 def _bb():   # frostline_bgbuild: a shared-cache build's box lease, memory kill and cancellable launch (imported at first use: the CLI's import budget is for the rest)
@@ -12199,10 +12200,11 @@ COMMAND_KEYS = {
     # Maestro's repeat (while = runFlow's when); killApp is stopApp on iOS; clearState / clearKeychain apply at the next launchApp
     'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
     'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
+    **FD.KEYS,
 }
-NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText', 'eraseText'}
+NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording', 'killApp', 'clearState', 'clearKeychain', 'pasteText', 'eraseText'} | FD.NO_ARGUMENT
 FLOW_UNSUPPORTED = dict.fromkeys(('evalScript', 'runScript'), "it runs JavaScript in Maestro's engine (${...} expressions cover the common cases)") | \
-    dict.fromkeys(('setLocation', 'travel'), 'use frostline device location') | {'addMedia': 'use frostline device media add'} | \
+    {'addMedia': 'use frostline device media add'} | \
     dict.fromkeys(('setAirplaneMode', 'toggleAirplaneMode'), "a device has the host's network") | \
     dict.fromkeys(('assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI'), "it calls Maestro's cloud service")
 # options that are on or off, with the words that YAML 1.1 has for it: the loader leaves `no` a text, as Maestro does, and a flow here may say `stopApp: no`
@@ -12214,7 +12216,7 @@ FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before t
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
 FLOW_WHEN_S = 7.0         # when visible / notVisible: looked up until this long after the flow's last action, as Maestro does, and once at least
 FLOW_LOOKS = frozenset(('assertVisible', 'assertNotVisible', 'extendedWaitUntil', 'assertTrue', 'assertPixel', 'copyTextFrom', 'takeScreenshot', 'startRecording',
-                        'stopRecording', 'runFlow', 'retry', 'repeat'))   # no actions of their own: what stands in the last three counts for itself
+                        'stopRecording', 'runFlow', 'retry', 'repeat', *FD.LOOKS))   # no actions of their own: what stands in the last three counts for itself
 FLOW_LONG_PRESS_MS = 3000
 FLOW_TAPS = ('tapOn', 'longPressOn', 'doubleTapOn')
 FLOW_TAPS_MAX = {'repeat': 200, 'delay': 10_000}   # the taps of one tapOn and the ms between two
@@ -12508,6 +12510,11 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
                         read(arg[key])
                     except ValueError as e:
                         raise FlowSpecError('%s: launchApp %s' % (where, e)) from e
+        if cmd in FD.KEYS:
+            try:
+                FD.check(cmd, arg, header.get('appId'), MAE.permission_changes)
+            except ValueError as e:
+                raise FlowSpecError(f'{where}: {cmd} {e}') from e
         if cmd == 'devicePosture' and not dynamic:
             asked = arg if isinstance(arg, dict) else {'state': arg}
             if asked.get('state') not in FLOW_POSTURES or not isinstance(asked.get('motion', False), bool):
@@ -14261,12 +14268,22 @@ def _flow_step(s, st, out_dir, state):
     if cmd == 'stopApp':   # lab 4 L4-0220: the next launchApp / openLink starts the app again
         state['stopped'] = True
         return {'stopped': True, 'note': 'the app is relaunched by the next launchApp or openLink'}
+    if cmd in FD.KEYS and not (cmd == 'hideKeyboard' or cmd.startswith('inputRandom')):   # the phone's own: the app need not be there
+        return flow_device(cmd, arg, state)
     if state.get('stopped') and cmd not in ('openLink', 'startRecording', 'stopRecording', 'assertTrue'):
         raise StepFailed('the app was stopped by stopApp (launchApp starts it again)')
     if state.get('background') and cmd not in ('openLink', 'startRecording', 'stopRecording', 'assertTrue', 'pressKey'):
         raise StepFailed('the app is in the background after pressKey %s (launchApp or openLink brings it back)' % state['background'])
     s = state.get('session') or live_session()
     state['session'] = s
+    if cmd == 'hideKeyboard':
+        return flow_device(cmd, arg, state)
+    if cmd.startswith('inputRandom'):
+        try:
+            text = FD.made_up(cmd, FD.as_map(cmd, arg))
+        except ValueError as e:   # a ${...} value, which the check before the run could not see
+            raise StepFailed(f'{cmd}: {flow_diagnostic(state, str(e))}') from e
+        return {**_flow_step(s, {'cmd': 'inputText', 'arg': text}, out_dir, state), 'text': text}
     if cmd == 'openLink':   # lab 4 L4-0220
         return flow_open_link(s, a, state)
     if cmd == 'copyTextFrom':
@@ -14740,24 +14757,70 @@ def flow_scene(verb):
         raise StepFailed('device %s failed: %s' % (verb, ' '.join((p.stdout + p.stderr).split())[-300:]))
 
 
-def flow_permissions(state: dict[str, Any], changes: list[tuple[str, str]], left: list[str]) -> dict[str, Any]:
-    """`launchApp: permissions` through `device privacy`, one change after another. A service that this phone does not have (the location, for an app
+def flow_verb(words: list[str]) -> tuple[bool, dict[str, Any], str]:
+    """(whether it went well, its answer, what it said) of the `frostline` command WORDS, which the Go core serves"""
+    try:
+        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], words), capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, {}, 'no answer in 60 s. The app hangs, or the phone is busy.'
+    try:
+        said = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        said = {}
+    return p.returncode == 0 and bool(said.get('ok')), said, str(said.get('message') or ' '.join((p.stdout + p.stderr).split())[-300:])
+
+
+def flow_dark(s: 'LegacySession') -> bool:
+    """whether the phone is dark now: what `device appearance` last said, else how it was started"""
+    import frostline_runs as FRU
+    said = (FRU.read_guest_file(frames(s) / 'appearance', 16) or b'').strip()
+    return said == b'2' if said in (b'1', b'2') else 'uisdark' in (s.get('variant') or '').split('+')
+
+
+def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
+    """one of frostline_flow_device's steps that is a `frostline` command, or a question about the phone"""
+    a = FD.as_map(cmd, arg)
+    s = state['session'] = state.get('session') or live_session()
+    try:
+        if cmd == 'setClipboard':   # Maestro's own clipboard, which pasteText and maestro.copiedText read
+            state['copied'] = str(a['text'])
+            return {'copied_chars': len(state['copied'])}
+        if cmd == 'setPermissions':
+            return flow_permissions(state, *MAE.permission_changes(a['permissions']), step=cmd)
+        if cmd in ('assertDarkMode', 'assertLightMode'):
+            dark = flow_dark(s)
+            if dark != (cmd == 'assertDarkMode'):
+                raise StepFailed(f"{cmd}: the phone is {'dark' if dark else 'light'} (setDarkMode changes it)")
+            return {'dark': dark}
+        if cmd == 'toggleDarkMode':
+            cmd, a = 'setDarkMode', {'value': 'disabled' if flow_dark(s) else 'enabled'}
+        words = FD.verb(cmd, a)
+    except ValueError as e:   # a ${...} value, which the check before the run could not see
+        raise StepFailed(f'{cmd}: {flow_diagnostic(state, str(e))}') from e
+    ok, said, message = flow_verb(words)
+    if not ok:
+        raise StepFailed(f'{cmd} failed: {flow_diagnostic(state, message)}')
+    if cmd == 'travel':   # Maestro goes on when it has arrived
+        time.sleep(float(said.get('seconds') or 0) * session_time_scale(s))
+    elif cmd != 'setLocation':
+        flow_settle(s)
+    return {k: said[k] for k in ('keyboard', 'device', 'interface', 'appearance', 'latitude', 'longitude', 'points', 'metres', 'seconds') if k in said}
+
+
+def flow_permissions(state: dict[str, Any], changes: list[tuple[str, str]], left: list[str], step: str = 'launchApp') -> dict[str, Any]:
+    """the `permissions` of STEP through `device privacy`, one change after another. A service that this phone does not have (the location, for an app
     that declares no use of it) is left: no answer of it can reach the app."""
     bundle, left = state['session']['app']['bundle_id'], list(left)
     done: list[str] = []
     for change, service in changes:
-        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', 'privacy', change, bundle, service, '--json']),
-                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        try:
-            said = json.loads(p.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            said = {}
-        if p.returncode == 0 and said.get('ok'):
+        ok, said, message = flow_verb(['device', 'privacy', change, bundle, service, '--json'])
+        if ok:
             done.append('%s %s' % (change, service))
         elif said.get('error') == 'unsupported':
             left.append(service)
         else:
-            raise StepFailed('launchApp: permissions: %s %s failed: %s' % (change, service, said.get('message') or ' '.join((p.stdout + p.stderr).split())[-300:]))
+            raise StepFailed('%s: permissions: %s %s failed: %s' % (step, change, service, message))
     return {'permissions': done, **({'permissions_left': list(dict.fromkeys(left))} if left else {})}
 
 
