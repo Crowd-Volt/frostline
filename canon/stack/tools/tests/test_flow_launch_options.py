@@ -26,13 +26,11 @@ class Words(unittest.TestCase):
                 F.MAE.launch_arguments(wrong)
 
     def test_permissions_become_changes_of_the_privacy_command(self) -> None:
-        revoke_all = ("revoke", "all")
         for asked, cleared, changes, left in (
-            ({"all": "deny"}, True, [revoke_all], []),
-            ({"all": "allow"}, False, [("grant", "all"), ("grant", "location-always")], []),
-            ({"camera": "allow", "all": "deny"}, False, [revoke_all, ("grant", "camera")], []),
+            ({"camera": "allow"}, False, [("grant", "camera")], []),
             ({"medialibrary": "unset", "userTracking": "allow"}, False, [("reset", "media-library"), ("grant", "tracking")], []),
             ({"location": "inuse"}, False, [("grant", "location")], []),
+            ({"location": "allow"}, False, [("grant", "location-always")], []),
             ({"location": "never"}, False, [("revoke", "location")], []),
             ({"camera": "deny"}, True, [("reset", "all"), ("revoke", "camera")], []),
             ({"faceid": "allow", "sms": "deny"}, True, [], ["faceid", "sms"]),
@@ -41,9 +39,109 @@ class Words(unittest.TestCase):
                 self.assertEqual(
                     F.MAE.permission_changes(asked, cleared), (changes, left)
                 )
-        for wrong in ({"camera": "maybe"}, {"camera": "always"}, {"all": "inuse"}, "deny"):  # fmt: skip
+        for wrong in ({"camera": "maybe"}, {"camera": "always"}, {"all": "inuse"}, {"notifications": "always"}, "deny"):  # fmt: skip
             with self.assertRaises(ValueError, msg=str(wrong)):
                 F.MAE.permission_changes(wrong)
+
+    def test_all_is_what_maestro_sets_before_the_start(self) -> None:
+        # its allPermissions in LocalSimulatorUtils.kt, without faceid and homekit, which a phone here keeps no answer for, and then simctl's location
+        names = "calendar camera contacts media-library microphone motion photos reminders siri speech tracking".split()
+        for word, change, place in (
+            ("allow", "grant", ("grant", "location-always")),
+            ("deny", "revoke", ("revoke", "location")),
+            ("unset", "reset", ("reset", "location")),
+        ):
+            changes, left = F.MAE.permission_changes({"all": word})
+            self.assertEqual(
+                sorted(changes), sorted([*((change, n) for n in names), place]), word
+            )
+            self.assertEqual(left, [])
+        changes, _ = F.MAE.permission_changes({"camera": "allow", "all": "deny"})
+        self.assertEqual(
+            [c for c in changes if c[1] == "camera"], [("grant", "camera")]
+        )
+
+    def test_a_cleared_app_has_what_all_leaves_alone_undecided(self) -> None:
+        back = [("reset", "notifications"), ("reset", "photos-add")]
+        for asked, changes in (
+            ({"all": "deny"}, [("revoke", "all"), *back]),
+            ({"all": "allow"}, [("grant", "all"), *back, ("grant", "location-always")]),
+            ({"all": "deny", "camera": "allow"}, [("revoke", "all"), *back, ("grant", "camera")]),
+            ({"all": "unset"}, [("reset", "all")]),
+            ({"notifications": "deny"}, [("reset", "all")]),
+        ):  # fmt: skip
+            with self.subTest(asked=asked):
+                self.assertEqual(F.MAE.permission_changes(asked, True), (changes, []))
+
+    def test_notifications_are_an_answer_and_no_change(self) -> None:
+        for asked, answer in (
+            ({"all": "deny"}, "deny"),
+            ({"all": "allow"}, "allow"),
+            ({"all": "deny", "notifications": "allow"}, "allow"),
+            ({"all": "allow", "notifications": "unset"}, None),
+            ({"notifications": False}, "deny"),
+            ({"camera": "deny"}, None),
+        ):
+            with self.subTest(asked=asked):
+                self.assertEqual(F.MAE.notifications_answer(asked), answer)
+                changes, _ = F.MAE.permission_changes(asked)
+                self.assertNotIn("notifications", [service for _, service in changes])
+
+
+class Question(unittest.TestCase):
+    """the system's question for notifications while a flow reads the screen"""
+
+    ALERT = {  # noqa: RUF012 - read only
+        "state": "visible",
+        "serial": 4,
+        "title": "\u201cMine\u201d Would Like to Send You Notifications",
+        "buttons": [
+            {"title": "Don\u2019t Allow", "frame": [60, 500, 130, 40]},
+            {"title": "Allow", "frame": [210, 500, 130, 40]},
+        ],
+    }
+
+    def answered(
+        self, answer: str | None, alert: dict[str, Any], *, stays: bool = False
+    ) -> tuple[list[tuple[float, float]], bool, list[str]]:
+        """where it tapped, whether the question is gone, and what the step says of it"""
+        tapped: list[tuple[float, float]] = []
+        clock = iter(range(100))
+        with (
+            mock.patch.multiple(
+                F,
+                _ready_to_tap=mock.Mock(),
+                plan_tap=lambda x, y, **_: (x, y),
+                send_plan=lambda _s, at: tapped.append(at),
+                system_alert=lambda _s: alert if stays or not tapped else None,
+            ),
+            mock.patch.object(F.time, "monotonic", lambda: next(clock)),
+            mock.patch.object(F.time, "sleep"),
+        ):
+            F.FLOW_NOTIFICATIONS.update(answer=answer, said=[], tapped=set())
+            gone = F.flow_answers({"id": "s1"}, alert)
+            if stays:
+                self.assertFalse(F.flow_answers({"id": "s1"}, alert), "asked twice")
+        self.addCleanup(F.FLOW_NOTIFICATIONS.update, answer=None, said=[], tapped=set())
+        return tapped, gone, F.FLOW_NOTIFICATIONS["said"]
+
+    def test_it_is_answered_by_its_button(self) -> None:
+        deny = self.answered("deny", self.ALERT)
+        self.assertEqual(deny[:2], ([(125.0, 520.0)], True))
+        self.assertIn("Don\u2019t Allow", deny[2][0])
+        self.assertEqual(self.answered("allow", self.ALERT)[0], [(275.0, 520.0)])
+
+    def test_no_answer_and_other_questions_stay(self) -> None:
+        camera = {
+            **self.ALERT,
+            "title": "\u201cMine\u201d Would Like to Access the Camera",
+        }
+        self.assertEqual(self.answered(None, self.ALERT), ([], False, []))
+        self.assertEqual(self.answered("deny", camera), ([], False, []))
+
+    def test_a_question_that_stays_is_tapped_once(self) -> None:
+        tapped, gone, said = self.answered("allow", self.ALERT, stays=True)
+        self.assertEqual((len(tapped), gone, said), (1, False, []))
 
 
 class Starts(unittest.TestCase):
@@ -112,13 +210,25 @@ class Starts(unittest.TestCase):
             did, ["reset all", "revoke camera", "start cleared, keeps permissions []"]
         )
         did, _ = self.run_flow("{clearState: true, permissions: {all: deny}}")
-        self.assertEqual(did, ["revoke all", "start cleared, keeps permissions []"])
+        back = ["reset notifications", "reset photos-add"]
+        self.assertEqual(
+            did, ["revoke all", *back, "start cleared, keeps permissions []"]
+        )
 
     def test_an_app_that_is_down_starts_first(self) -> None:
         did, _ = self.run_flow(
             "{clearState: true, permissions: {all: deny}}", runs=False
         )
-        self.assertEqual(did, ["start cleared []", "revoke all", "start []"])
+        back = ["reset notifications", "reset photos-add"]
+        self.assertEqual(did, ["start cleared []", "revoke all", *back, "start []"])
+
+    def test_the_answer_is_there_before_the_app_starts(self) -> None:
+        for asked, answer in (("{all: deny}", "deny"), ("{camera: allow}", None)):
+            F.FLOW_NOTIFICATIONS["answer"] = "allow"
+            did, _ = self.run_flow(f"{{permissions: {asked}}}")
+            self.assertEqual(F.FLOW_NOTIFICATIONS["answer"], answer)
+            self.assertNotIn("revoke notifications", did)
+        F.FLOW_NOTIFICATIONS["answer"] = None
 
     def test_an_app_that_goes_on_gets_permissions_and_no_arguments(self) -> None:
         did, said = self.run_flow(
