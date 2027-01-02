@@ -15,12 +15,13 @@
 //     IOSurface.
 // Ported from x86Sim's host/simcam/simcam.m (GPL-3.0-or-later; see NOTICE). The frames differ: x86Sim's host streams them over a
 // socket from ffmpeg; here they are drawn in the app's own process from what the core last set (`sensor-camera` on the observer's
-// command channel, text_input.m): a picture the core put in the device's /frames/camera-in inbox (decoded here with ImageIO), a QR
-// code drawn from its text (CoreImage's generator) whose text AVCaptureMetadataOutput reports, or a test pattern. Nothing listens
-// on a socket and nothing is read but that one inbox file, at the command. The observer dlopens this library at the first
+// command channel, text_input.m): a picture or a video the core put in the device's /frames/camera-in inbox (decoded here with
+// ImageIO and AVAssetReader), a QR code drawn from its text (CoreImage's generator) whose text AVCaptureMetadataOutput reports, or
+// a test pattern. Nothing listens on a socket and nothing is read but that one inbox file, at the command. The observer dlopens this library at the first
 // `sensor-camera` command, in third-party apps only; until the core turns the camera on, no camera is listed, as in Apple's
 // simulator. An app lists cameras when it asks: one that asked before the camera was on asks again on its next discovery.
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreImage/CoreImage.h>
@@ -185,6 +186,9 @@ static BOOL g_on;
 static CGImageRef g_picture; // retained: the core's picture, at most kPictureMax pixels on its long side
 static CGImageRef g_qr;      // retained: the code drawn, one pixel a module
 static NSString* g_code;     // the code's text, which AVCaptureMetadataOutput reports
+static CGAffineTransform g_turn = {1, 0, 0, 1, 0, 0}; // how g_picture is turned to stand upright: a video's own track says it
+@class FLCamVideo;
+static FLCamVideo* g_video; // the video g_picture is the present frame of, or nil
 static uint64_t g_generation;
 static _Atomic uint64_t g_discoveries, g_frames, g_code_frames, g_photos;
 static _Atomic int g_streams;
@@ -202,6 +206,8 @@ static BOOL cam_on(void)
 typedef struct {
 	BOOL on;
 	CGImageRef picture, qr; // retained for the caller
+	CGAffineTransform turn; // the picture's
+	BOOL moving;		// the picture is a video's frame
 	NSString* code;
 	uint64_t generation;
 } Scene;
@@ -213,6 +219,7 @@ static Scene scene_now(void)
 		s.on = g_on;
 		s.picture = g_picture ? CGImageRetain(g_picture) : NULL;
 		s.qr = g_qr ? CGImageRetain(g_qr) : NULL;
+		s.turn = g_turn, s.moving = g_video != nil;
 		s.code = g_code;
 		s.generation = g_generation;
 	}
@@ -228,10 +235,6 @@ static void scene_release(Scene* s)
 	s->picture = s->qr = NULL;
 }
 
-static uint64_t scene_generation(void)
-{
-	@synchronized(g_scene_lock) { return g_generation; }
-}
 
 // The QR version that holds n bytes in byte mode at error correction M (ISO/IEC 18004 table 7), as CoreImage's generator picks
 // it; past version 9 the count field is 16 bits, which is all the raw codewords (qr_raw) need to know.
@@ -260,11 +263,11 @@ static CGImageRef qr_image(NSString* text)
 	return [ctx createCGImage:out fromRect:out.extent];
 }
 
-// The core's picture from the inbox: name is one the core wrote (NN.EXT), opened without following a link, a regular file of
-// at most kPictureBytesMax, decoded by ImageIO to at most kPictureMax pixels on its long side, turned upright by its EXIF tag.
-static CGImageRef picture_from_inbox(NSString* name, const char** why)
+// The core's file from the inbox: name is one the core wrote (NN.EXT), opened without following a link, a regular file of at
+// most kPictureBytesMax.
+static NSData* file_from_inbox(NSString* name, const char** why)
 {
-	NSRegularExpression* re = [NSRegularExpression regularExpressionWithPattern:@"^[0-9]{2}\\.(png|jpg|heic|gif)$" options:0 error:NULL];
+	NSRegularExpression* re = [NSRegularExpression regularExpressionWithPattern:@"^[0-9]{2}\\.(png|jpg|heic|gif|mp4|mov)$" options:0 error:NULL];
 	if (![re firstMatchInString:name options:0 range:NSMakeRange(0, name.length)]) {
 		*why = "picture-name";
 		return NULL;
@@ -293,6 +296,12 @@ static CGImageRef picture_from_inbox(NSString* name, const char** why)
 		*why = "picture-file";
 		return NULL;
 	}
+	return d;
+}
+
+// The picture of a file's bytes, decoded by ImageIO to at most kPictureMax pixels on its long side, upright by its EXIF tag.
+static CGImageRef picture_from_data(NSData* d, const char** why)
+{
 	CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef) d, NULL);
 	CGImageRef img = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef) @{
 		(__bridge NSString*) kCGImageSourceCreateThumbnailFromImageAlways : @YES,
@@ -304,6 +313,164 @@ static CGImageRef picture_from_inbox(NSString* name, const char** why)
 	if (!img)
 		*why = "picture-unreadable";
 	return img;
+}
+
+// A video as the camera's picture: read by AVAssetReader in the app's process, frame after frame as the streams ask, and again
+// from its beginning at its end. Its clock begins with the first frame a stream asks for and stands still while nobody asks, so
+// an app that opens its camera later sees the video from its first frame on. A reader that cannot keep up lets the video run
+// slower; it never holds a stream for more than kVideoCatchUp frames.
+enum { kVideoCatchUp = 8 };
+// AVFoundation's classes are looked up by name, not linked: an app that has not loaded it has no camera (no-capture).
+static const double kVideoGap = 0.5; // seconds without a question after which the clock stood still
+
+@interface FLCamVideo : NSObject
+@property(nonatomic) CGAffineTransform turn;
+@property(nonatomic) double seconds;
+@property(nonatomic, readonly) NSURL* file;
+@end
+
+@implementation FLCamVideo {
+	AVURLAsset* _asset;
+	AVAssetTrack* _track;
+	AVAssetReader* _reader;
+	AVAssetReaderTrackOutput* _output;
+	CMSampleBufferRef _next;      // the frame after the present one, once read
+	double _began, _asked;	      // host time of the first frame and of the last question
+	double _base, _round;	      // the track's first time stamp; how long the rounds before this one were
+}
+
+- (void)dealloc
+{
+	[_reader cancelReading];
+	if (_next)
+		CFRelease(_next);
+	if (_file)
+		[NSFileManager.defaultManager removeItemAtURL:_file error:NULL];
+}
+
+// From the beginning: a reader reads its track once.
+- (BOOL)rewind
+{
+	[_reader cancelReading];
+	_output = [NSClassFromString(@"AVAssetReaderTrackOutput") assetReaderTrackOutputWithTrack:_track
+		outputSettings:@{(__bridge NSString*) kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)}];
+	_output.alwaysCopiesSampleData = NO;
+	_reader = [NSClassFromString(@"AVAssetReader") assetReaderWithAsset:_asset error:NULL];
+	if (!_reader || ![_reader canAddOutput:_output])
+		return NO;
+	[_reader addOutput:_output];
+	return [_reader startReading];
+}
+
+// The next sample that holds a picture, or NULL at the end.
+- (CMSampleBufferRef)read
+{
+	for (;;) {
+		CMSampleBufferRef s = [_output copyNextSampleBuffer];
+		if (!s || (CMSampleBufferGetImageBuffer(s) && CMTIME_IS_NUMERIC(CMSampleBufferGetPresentationTimeStamp(s))))
+			return s;
+		CFRelease(s);
+	}
+}
+
+static CGImageRef frame_image(CMSampleBufferRef s)
+{
+	CGImageRef img = NULL;
+	VTCreateCGImageFromCVPixelBuffer(CMSampleBufferGetImageBuffer(s), NULL, &img);
+	return img;
+}
+
+// The bytes are kept as a file of the app's tmp folder while the video is the scene: AVFoundation reads videos by URL.
+- (instancetype)initWithData:(NSData*)d name:(NSString*)name first:(CGImageRef*)first
+{
+	if (!(self = [super init]))
+		return nil;
+	NSString* file = [NSString stringWithFormat:@"frostline-camera-%@.%@", NSUUID.UUID.UUIDString, name.pathExtension];
+	_file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:file]];
+	if (![d writeToURL:_file options:0 error:NULL])
+		return nil;
+	_asset = [NSClassFromString(@"AVURLAsset") URLAssetWithURL:_file options:nil];
+	_track = [_asset tracksWithMediaType:@"vide"].firstObject;
+	CGSize size = _track ? _track.naturalSize : CGSizeZero;
+	_seconds = CMTimeGetSeconds(_asset.duration);
+	if (!(size.width >= 1 && size.height >= 1 && size.width <= kPictureMax && size.height <= kPictureMax && isfinite(_seconds)) || ![self rewind])
+		return nil;
+	CMSampleBufferRef s = [self read];
+	if (!s)
+		return nil;
+	_base = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(s));
+	*first = frame_image(s);
+	CFRelease(s);
+	// the turn alone, and only a quarter's: what a camera writes
+	CGAffineTransform t = _track.preferredTransform;
+	BOOL quarter = (fabs(t.a) == 1 && fabs(t.d) == 1 && !t.b && !t.c) || (fabs(t.b) == 1 && fabs(t.c) == 1 && !t.a && !t.d);
+	_turn = quarter ? CGAffineTransformMake(t.a, t.b, t.c, t.d, 0, 0) : CGAffineTransformIdentity;
+	return *first ? self : nil;
+}
+
+// The frame for the host time now when it is another than the last one returned, or NULL: the present one stays.
+- (CGImageRef)frameAt:(double)now
+{
+	@synchronized(self) {
+		if (!_asked)
+			_began = now;
+		else if (now - _asked > kVideoGap)
+			_began += now - _asked;
+		_asked = now;
+		CMSampleBufferRef due = NULL;
+		for (int i = 0; i < kVideoCatchUp; i++) {
+			if (!_next && !(_next = [self read])) {
+				// the end: the last frame stays its time, in which the next round's first one is read
+				_round += MAX(_seconds, 0.05);
+				if (![self rewind] || !(_next = [self read]))
+					break;
+			}
+			double at = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(_next)) - _base + _round;
+			if (at > now - _began)
+				break;
+			if (due)
+				CFRelease(due);
+			due = _next, _next = NULL;
+			if (i == kVideoCatchUp - 1)
+				_began = now - at;
+		}
+		CGImageRef img = due ? frame_image(due) : NULL;
+		if (due)
+			CFRelease(due);
+		return img;
+	}
+}
+@end
+
+// The number of the scene as it is now: a stream draws its frame again when it is another. A video's next frame is a new scene.
+// Two streams may ask at once, so a frame becomes the scene before the next one is read: an older one never follows a newer.
+static uint64_t scene_generation(void)
+{
+	FLCamVideo* video;
+	@synchronized(g_scene_lock) { video = g_video; }
+	@synchronized(video) {
+		CGImageRef img = [video frameAt:CACurrentMediaTime()];
+		@synchronized(g_scene_lock) {
+			if (img && video == g_video) {
+				CGImageRef old = g_picture;
+				g_picture = img, img = old;
+				g_generation++;
+			}
+			if (img)
+				CGImageRelease(img);
+			return g_generation;
+		}
+	}
+}
+
+// An app that is killed cannot take its video away: what lies there from before goes, all but the file that is in use
+// (text_input.m does the same when an app starts).
+static void old_videos_go(NSURL* used)
+{
+	NSString* tmp = NSTemporaryDirectory();
+	for (NSString* name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tmp error:NULL])
+		if ([name hasPrefix:@"frostline-camera-"] && ![name isEqualToString:used.lastPathComponent])
+			unlink([tmp stringByAppendingPathComponent:name].fileSystemRepresentation);
 }
 // ---- sources: AVCaptureDevices come from FigCaptureSource objects (CMBaseObject class FigCaptureSource) whose
 // "Attributes" is a FigCaptureSourceAttributes and "Formats" an array of FigCaptureSourceVideoFormat, both made from
@@ -643,11 +810,16 @@ static CVPixelBufferRef render_frame(FLCamStream* st, NSDictionary* __autoreleas
 		CGRect scene = CGRectMake(-sw / 2, -sh / 2, sw, sh);
 		double side = MIN(sw, sh) / 2;
 		if (sc.on && sc.picture) {
-			double iw = CGImageGetWidth(sc.picture), ih = CGImageGetHeight(sc.picture), k = MAX(sw / iw, sh / ih);
+			CGRect box = CGRectMake(-(CGFloat) CGImageGetWidth(sc.picture) / 2, -(CGFloat) CGImageGetHeight(sc.picture) / 2,
+				CGImageGetWidth(sc.picture), CGImageGetHeight(sc.picture));
+			CGSize up = CGRectApplyAffineTransform(box, sc.turn).size;
+			double k = MAX(sw / up.width, sh / up.height);
 			CGContextSaveGState(ctx);
+			CGContextScaleCTM(ctx, k, k);
+			CGContextConcatCTM(ctx, sc.turn);
 			CGContextScaleCTM(ctx, 1, -1); // images draw y up
-			CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-			CGContextDrawImage(ctx, CGRectMake(-iw * k / 2, -ih * k / 2, iw * k, ih * k), sc.picture);
+			CGContextSetInterpolationQuality(ctx, sc.moving ? kCGInterpolationLow : kCGInterpolationHigh);
+			CGContextDrawImage(ctx, box, sc.picture);
 			CGContextRestoreGState(ctx);
 		} else if (sc.on && sc.qr) {
 			CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
@@ -1707,8 +1879,12 @@ static void camera_state(NSMutableDictionary* result)
 {
 	@synchronized(g_scene_lock) {
 		result[@"mode"] = g_on ? @"on" : @"off";
-		if (g_picture)
-			result[@"picture"] = @[@(CGImageGetWidth(g_picture)), @(CGImageGetHeight(g_picture))];
+		if (g_picture) {
+			CGSize up = CGRectApplyAffineTransform(CGRectMake(0, 0, CGImageGetWidth(g_picture), CGImageGetHeight(g_picture)), g_turn).size;
+			result[@"picture"] = @[@((int) up.width), @((int) up.height)];
+		}
+		if (g_video)
+			result[@"video_ms"] = @((int64_t) (MIN(g_video.seconds, 86400) * 1000));
 		result[@"code"] = @((BOOL) (g_code != nil));
 		result[@"code_drawn"] = @((BOOL) (g_qr != NULL));
 	}
@@ -1721,7 +1897,7 @@ static void camera_state(NSMutableDictionary* result)
 
 // "set CODE PICTURE" (CODE the code's text in lowercase hex or "-"; PICTURE an inbox name or "-"; neither: the test pattern),
 // "off", or "status". Every answer is status ok; one without the camera says why in off (apple-app, no-capture, layout) and one
-// whose set did not take says why in refused (picture-name, picture-file, picture-unreadable, code, usage).
+// whose set did not take says why in refused (picture-name, picture-file, picture-unreadable, video-unreadable, code, usage).
 __attribute__((visibility("default"))) void fl_camera_command(NSString* argument, NSMutableDictionary* result);
 void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 {
@@ -1756,10 +1932,22 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 			camera_state(result);
 			return;
 		}
-		if (![words[2] isEqualToString:@"-"] && !(picture = picture_from_inbox(words[2], &why))) {
-			result[@"refused"] = @(why);
-			camera_state(result);
-			return;
+		FLCamVideo* video = nil;
+		if (![words[2] isEqualToString:@"-"]) {
+			NSData* d = file_from_inbox(words[2], &why);
+			if (d && ([words[2] hasSuffix:@".mp4"] || [words[2] hasSuffix:@".mov"])) {
+				if (!(video = [[FLCamVideo alloc] initWithData:d name:words[2] first:&picture]))
+					why = "video-unreadable";
+			} else if (d) {
+				picture = picture_from_data(d, &why);
+			}
+			if (!picture || why) {
+				if (picture)
+					CGImageRelease(picture);
+				result[@"refused"] = @(why ?: "picture-unreadable");
+				camera_state(result);
+				return;
+			}
 		}
 		if (code && !picture)
 			qr = qr_image(code);
@@ -1769,9 +1957,11 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 			if (g_qr)
 				CGImageRelease(g_qr);
 			g_picture = picture, g_qr = qr, g_code = code, g_on = YES;
+			g_video = video, g_turn = video ? video.turn : CGAffineTransformIdentity;
 			g_generation++;
 		}
-		LOG("set: %s%s", picture ? "a picture" : qr ? "a code" : "the test pattern", code ? " with a code" : "");
+		old_videos_go(video.file);
+		LOG("set: %s%s", video ? "a video" : picture ? "a picture" : qr ? "a code" : "the test pattern", code ? " with a code" : "");
 	} else if ([change isEqualToString:@"off"] && words.count == 1) {
 		@synchronized(g_scene_lock) {
 			if (g_picture)
@@ -1779,8 +1969,10 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 			if (g_qr)
 				CGImageRelease(g_qr);
 			g_picture = g_qr = NULL, g_code = nil, g_on = NO;
+			g_video = nil, g_turn = CGAffineTransformIdentity;
 			g_generation++;
 		}
+		old_videos_go(nil);
 	} else if (!([change isEqualToString:@"status"] && words.count == 1)) {
 		result[@"refused"] = @"usage";
 	}

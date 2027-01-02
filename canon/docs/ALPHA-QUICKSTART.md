@@ -218,8 +218,8 @@ then `frostline update`; for a kit you choose and for rollback see `ALPHA-UPDATE
 
 ## Limits
 
-- Apps run in software on Linux. Some frameworks draw wrong or not at all. The camera shows a still picture, a QR code or
-  a test pattern (`frostline device camera set`), not video.
+- Apps run in software on Linux. Some frameworks draw wrong or not at all. The camera shows a picture, a video file,
+  a QR code or a test pattern (`frostline device camera set`), not a webcam.
 - WebGL in web views (three.js, 3D product viewers) starts off. When an app asks for it, `look` says so: run
   `frostline relaunch`, which restarts the device with WebGL on (with a live `net forward` or a recording it says to run
   `down` and `up` yourself), and the app starts with it from then on. `up APP --variant webgl` turns it on from the

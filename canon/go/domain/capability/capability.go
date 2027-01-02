@@ -87,9 +87,9 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Detail:   "an app reports an incoming call and starts, mutes and ends an outgoing one; iOS shows no call screen, so nobody can answer there",
 		Services: []string{"com.apple.telephonyutilities.callservicesd"}},
 	{Name: "camera", Title: "Camera (AVFoundation capture)", Status: Supported,
-		Detail: "a back and a front camera in apps that are not Apple's, once frostline device camera set shows one a picture, " +
+		Detail: "a back and a front camera in apps that are not Apple's, once frostline device camera set shows one a picture, a video, " +
 			"a QR code the app's scanner reads, or a test pattern; a camera screen opened before the set sees it when the app opens it again",
-		Step: nextstep.Help("device camera").Hint("`device camera set` shows a picture, or a QR code of the text after --code")},
+		Step: nextstep.Help("device camera").Hint("`device camera set` shows a picture or a video, or a QR code of the text after --code")},
 	{Name: "contacts", Title: "Contacts (CNContactStore)", Status: Supported,
 		Detail:   "an app with contacts access saves and reads contacts; frostline device privacy grants the access",
 		Services: []string{"com.apple.contactsd"}},

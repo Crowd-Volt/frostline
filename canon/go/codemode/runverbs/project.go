@@ -205,7 +205,7 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-shake": {"shaken": "bool", "route": "guest route string, at most 64 runes"},
 	"device-motion": {"change": "the script's own change word", "mode": "fixed word: set or rest", "attitude": "the script's own angles",
 		"acceleration": "three finite numbers from the guest", "sensors": "four known sensor names, each three integer counts from the guest"},
-	"device-camera": {"change": "the script's own change word", "mode": "fixed word: on or off", "picture": "two positive integers from the guest",
+	"device-camera": {"change": "the script's own change word", "mode": "fixed word: on or off", "picture": "two positive integers from the guest", "video_ms": "a positive integer from the guest, a day at most",
 		"code": "bool", "code_drawn": "bool", "app": "five known count names, each a non-negative integer from the guest"},
 	"device-conditions": {"conditions": "the preset in force: its name and numbers, the caller's own or the kit's", "since": "a time",
 		"seed": "number", "cpu_percent": "number", "outside": "far ends (address and port) of the device's own connections",

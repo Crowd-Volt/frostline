@@ -23,11 +23,11 @@ import (
 
 // `device camera set [--image FILE] [--code TEXT] | off | status`: what the app's camera sees. The app's observer loads the camera
 // (runtime/linux-camera/camera_sim.m, ported from x86Sim's host/simcam/simcam.m, GPL-3.0-or-later), which lists a back and a front
-// camera to AVFoundation and runs its capture sessions on frames it draws: the picture, a QR code drawn from the text, or a test
-// pattern. The code's text is what the app's metadata output reports, over the picture too (a picture of a code reads as it).
+// camera to AVFoundation and runs its capture sessions on frames it draws: the picture (or a video's, one after the other and
+// again from its beginning), a QR code drawn from the text, or a test pattern. The code's text is what the app's metadata output reports, over the picture too (a picture of a code reads as it).
 
 const (
-	cameraPictureMax = 32 << 20   // bytes of one picture
+	cameraPictureMax = 32 << 20   // bytes of one picture or video
 	cameraPixelsMax  = 50_000_000 // its pixels: what ImageIO decodes in the app before it scales the picture down
 	cameraCodeMax    = 1024       // bytes of a code's text: a version 40 QR code holds at most 2331 at level M
 	cameraWait       = 30 * time.Second
@@ -43,7 +43,8 @@ func cameraPictureFile(file *os.File) (*ports.MediaFile, string) {
 }
 
 // cameraPicture checks the picture the front opened (a PNG or JPEG of at most cameraPictureMax bytes and cameraPixelsMax
-// pixels, its type and size from its bytes) and returns it, or why it is refused.
+// pixels, its type and size from its bytes) and returns it, or why it is refused. An MP4 or MOV passes by its first bytes: the
+// app's own AVFoundation reads it, and refuses a video over the sizes camera_sim.m takes.
 func cameraPicture(file io.ReaderAt, size int64) (*ports.MediaFile, string) {
 	if size <= 0 || size > cameraPictureMax {
 		return nil, "--image is over " + strconv.Itoa(cameraPictureMax>>20) + " MiB or empty"
@@ -54,8 +55,11 @@ func cameraPicture(file io.ReaderAt, size int64) (*ports.MediaFile, string) {
 		return nil, "--image could not be read"
 	}
 	ext := mediaType(head[:n])
+	if ext == "mp4" || ext == "mov" {
+		return &ports.MediaFile{Body: io.NewSectionReader(file, 0, size), Ext: ext, Size: size}, ""
+	}
 	if ext != "png" && ext != "jpg" {
-		return nil, "--image takes a PNG or JPEG picture"
+		return nil, "--image takes a PNG or JPEG picture, or an MP4 or MOV video"
 	}
 	config, _, err := image.DecodeConfig(io.NewSectionReader(file, 0, size))
 	if err != nil || config.Width <= 0 || config.Height <= 0 {
@@ -74,6 +78,7 @@ type cameraAnswer struct {
 	Refused    string  `json:"refused"`
 	Mode       string  `json:"mode"`
 	Picture    []int64 `json:"picture"`
+	VideoMS    int64   `json:"video_ms"`
 	Code       bool    `json:"code"`
 	CodeDrawn  bool    `json:"code_drawn"`
 	Streams    int64   `json:"streams"`
@@ -104,6 +109,10 @@ func cameraRefused(code string) *service.Failure {
 		return fail("device-failed", "The app's camera could not read the picture from the device's inbox; nothing changed.")
 	case "picture-unreadable":
 		return fail("usage", "The app's camera could not decode the picture; nothing changed.").WithStep(nextstep.Words("use another PNG or JPEG"))
+	}
+	if code == "video-unreadable" {
+		return fail("usage", "The app's camera could not play the video; nothing changed.").
+			WithStep(nextstep.Words("use an H.264 or HEVC video of at most 4096 pixels a side"))
 	}
 	return fail("device-failed", "The app's camera did not take the change ("+code+"); nothing changed.").WithStep(oldKitNext)
 }
@@ -183,6 +192,9 @@ func (v *Verbs) camera(ctx context.Context, c *service.Request) (service.Reply, 
 	out := newObject().set("ok", true).set("change", change).set("mode", answer.Mode)
 	if len(answer.Picture) == 2 && answer.Picture[0] > 0 && answer.Picture[1] > 0 && answer.Picture[0] <= 1<<16 && answer.Picture[1] <= 1<<16 {
 		out.set("picture", answer.Picture)
+	}
+	if answer.VideoMS > 0 && answer.VideoMS <= 86_400_000 {
+		out.set("video_ms", answer.VideoMS)
 	}
 	out.set("code", answer.Code).set("code_drawn", answer.CodeDrawn)
 	counts := newObject()

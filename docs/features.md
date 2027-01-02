@@ -344,7 +344,7 @@ the drawing service and the memory of web views are not seen.
 | lock and unlock | `frostline device lock`, `frostline device unlock` |
 | shake | `frostline device shake` |
 | tilt or move the device (motion sensors) | `frostline device motion set --attitude 0,90,0` |
-| show the camera a QR code or a picture | `frostline device camera set --code https://example.com` |
+| show the camera a QR code, a picture or a video | `frostline device camera set --code https://example.com`, `… set --image walk.mp4` |
 | give apps Bluetooth LE peripherals to scan | `frostline device bluetooth set --peripherals '[{"name": "Heart"}]'` |
 | pause the whole device | `frostline device pause`, `frostline device resume` |
 | let it sleep while nobody calls it | `frostline up MyApp --sleep-idle 3` (see below) |
@@ -427,7 +427,7 @@ frostline logs --native --all --grep "notification-settings (schedule|deliver)" 
 The line has no title and no text, and there is none for a notification that the app takes back.
 
 Limits: a push is simulated on the device, and nothing comes from Apple's servers. As on an iPhone, an open app shows no banner
-unless it asks for one. A camera permission can be granted, and the camera shows a still picture, a QR code or a test pattern.
+unless it asks for one. A camera permission can be granted, and the camera shows a picture, a video file, a QR code or a test pattern.
 Face ID is Apple's simulator's: nobody is enrolled at first, and a keychain item that asks for a face is given without one. Try that
 part on an iPhone.
 
@@ -736,4 +736,4 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No two apps side by side on the iPad, no iOS version other than 26.5 and [27.2, early](compatibility.md#ios-272-early), no live camera video, no Bluetooth Classic or app-as-peripheral, and no App Store downloads. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)
+No two apps side by side on the iPad, no iOS version other than 26.5 and [27.2, early](compatibility.md#ios-272-early), no webcam as the camera, no Bluetooth Classic or app-as-peripheral, and no App Store downloads. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

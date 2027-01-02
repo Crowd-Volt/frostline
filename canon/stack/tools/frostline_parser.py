@@ -438,7 +438,7 @@ def build_parser(
         CU.catalog_parser(
             group,
             "device camera",
-            "show the app's camera a picture, a QR code or a test pattern",
+            "show the app's camera a picture, a video, a QR code or a test pattern",
         )
         CU.catalog_parser(
             group,

@@ -3,7 +3,7 @@ into FrostlineCamera.dylib by run.py and dlopened by the observer (text_input.m)
 
 1. Gate: the camera answers only in apps whose bundle id is not Apple's, and patches CMCapture only after checking the
    FigCaptureSession class version (base 2 or later, class 1), as x86Sim's does.
-2. Reach: the library opens no socket and reads no file but the core's picture: a name of the inbox's form, under
+2. Reach: the library opens no socket and reads no file but the core's picture or video: a name of the inbox's form, under
    /frames/camera-in, opened without following a link, a regular file of bounded size; the code's text comes as hex.
 3. Wiring: run.py builds and installs /bin/FrostlineCamera.dylib and records it; text_input.m dlopens exactly that path
    and calls fl_camera_command, and answers off no-library without it.
@@ -59,13 +59,43 @@ class Reach(unittest.TestCase):
         opens = re.findall(r'\bopen\(([^;]*)\);', self.src)
         self.assertEqual(len(opens), 1, opens)
         self.assertIn('O_NOFOLLOW', opens[0])
-        picture = body(self.src, 'picture_from_inbox')
-        self.assertIn('@"^[0-9]{2}\\\\.(png|jpg|heic|gif)$"', picture)
+        picture = body(self.src, 'file_from_inbox')
+        self.assertIn('@"^[0-9]{2}\\\\.(png|jpg|heic|gif|mp4|mov)$"', picture)
         self.assertIn('[@"/frames/camera-in/" stringByAppendingString:name]', picture)
         self.assertLess(picture.index('firstMatchInString'), picture.index('open('))
         self.assertIn('!S_ISREG(st.st_mode)', picture)
         self.assertIn('st.st_size > kPictureBytesMax', picture)
-        self.assertIn('kCGImageSourceThumbnailMaxPixelSize : @(kPictureMax)', picture)
+        self.assertIn('kCGImageSourceThumbnailMaxPixelSize : @(kPictureMax)', body(self.src, 'picture_from_data'))
+
+    def test_a_video_is_bounded_kept_in_tmp_and_taken_away(self):
+        video = self.src[self.src.index('@implementation FLCamVideo'):]
+        video = video[:video.index('@end')]
+        self.assertIn('size.width <= kPictureMax && size.height <= kPictureMax', video)
+        self.assertIn('NSTemporaryDirectory()', video)
+        dealloc = video[video.index('- (void)dealloc'):video.index('- (BOOL)rewind')]
+        self.assertIn('removeItemAtURL:_file', dealloc)
+        # looked up by name: a link would load AVFoundation into an app that has no camera, and no-capture would never be said
+        for name in ('AVURLAsset', 'AVAssetReader', 'AVAssetReaderTrackOutput'):
+            self.assertNotIn('[' + name + ' ', video)
+            self.assertIn('NSClassFromString(@"' + name + '")', video)
+
+    def test_a_video_that_a_killed_app_left_goes(self):
+        """Only dealloc took it away, and a killed app has none: up to 32 MiB stayed in its tmp each time."""
+        command, text = body(self.src, 'fl_camera_command'), TEXT_INPUT.read_text()
+        self.assertLess(command.index('g_video = video'), command.index('old_videos_go(video.file);'))
+        self.assertLess(command.index('g_video = nil'), command.index('old_videos_go(nil);'))
+        for sweep in (body(self.src, 'old_videos_go'), body(text, 'old_camera_videos_go')):
+            self.assertIn('hasPrefix:@"frostline-camera-"]', sweep)
+            self.assertIn('unlink(', sweep)
+        channel = body(text, 'text_channel')
+        self.assertLess(channel.index('old_camera_videos_go();'), channel.index('claim_take_text('))
+
+    def test_an_older_frame_never_follows_a_newer(self):
+        """Two streams may ask at once: the frame becomes the scene before the video gives the next one."""
+        scene = body(self.src, 'scene_generation')
+        self.assertLess(scene.index('@synchronized(video)'), scene.index('[video frameAt:'))
+        self.assertLess(scene.index('[video frameAt:'), scene.index('g_picture = img'))
+        self.assertNotIn('\n\t}', scene[scene.index('@synchronized(video)') : scene.index('g_picture = img')])
 
     def test_code_comes_as_bounded_hex(self):
         hexed = body(self.src, 'code_from_hex')

@@ -4513,12 +4513,23 @@ static void run_net_command(int n, NSString *verb, NSString *argument, ti_claim_
 }
 #endif
 
+/* A video that stood before the camera (runtime/linux-camera) is a file in the app's tmp. An app that is killed cannot take it away, so its next start does. */
+static void old_camera_videos_go(void) {
+    if (!fl_app_is_theirs()) return;
+    @autoreleasepool {
+        NSString *tmp = NSTemporaryDirectory();
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tmp error:NULL])
+            if ([name hasPrefix:@"frostline-camera-"]) unlink([tmp stringByAppendingPathComponent:name].fileSystemRepresentation);
+    }
+}
+
 static void *text_channel(void *unused) {
     (void)unused;
     static fl_dir_watch watch;   /* opened before the first claim: no command published after this point is missed */
     fl_dir_watch_init(&watch, "/frames", FL_IN_MOVED_TO | FL_IN_CREATE, "text", getenv("FROSTLINE_TEXT_POLL"));
     fprintf(stderr, "frostline-text-cmd channel started path=/frames/%s-cmd-<n>.txt wait=%s\n", ti_prefix,
             watch.forced ? "poll" : fl_dir_watch_armed(&watch) ? "inotify" : "poll-until-armed");
+    old_camera_videos_go();   /* before the first command, which may bring a new one */
     for (int next = 1;;) {
         char path[128], taken[128];
         snprintf(path, sizeof(path), "/frames/%s-cmd-%d.txt", ti_prefix, next);

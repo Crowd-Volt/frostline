@@ -83,6 +83,30 @@ func TestCameraSetSendsThePictureThroughTheInbox(t *testing.T) {
 	}
 }
 
+// A video goes the picture's way, under its own ending, by its bytes and not its name; the reply says how long it is.
+func TestCameraSetSendsAVideo(t *testing.T) {
+	t.Parallel()
+	for ext, body := range map[string]string{
+		"mp4": "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2", "mov": "\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  ",
+	} {
+		device := toolDevice(map[string]string{"sensor-camera": strings.Replace(cameraOK, `"code":true`, `"picture":[1080,1920],"video_ms":2000,"code":false`, 1)})
+		rig, path := cameraRig(t, device, []byte(body))
+		got := rig.serve(t, "device camera", `{"change":"set","image":"`+path+`"}`)
+		if !got.flag("ok") || string(got.body["video_ms"]) != "2000" || string(got.body["picture"]) != "[1080,1920]" {
+			t.Fatalf("%s: answer %s", ext, got.stdout)
+		}
+		if len(device.asked) != 1 || device.asked[0] != "sensor-camera set - 01."+ext || len(device.mediaSent) != 1 || device.mediaSent[0] != ext+":"+body {
+			t.Fatalf("%s: asked %q sent %d", ext, device.asked, len(device.mediaSent))
+		}
+	}
+	device := toolDevice(map[string]string{"sensor-camera": strings.Replace(cameraOK, `"mode":"on"`, `"mode":"off","refused":"video-unreadable"`, 1)})
+	rig, path := cameraRig(t, device, []byte("\x00\x00\x00\x18ftypisom no video"))
+	if got := rig.serve(t, "device camera", `{"change":"set","image":"`+path+`"}`); got.flag("ok") || got.str("error") != "usage" ||
+		!strings.Contains(got.str("message"), "could not play the video") {
+		t.Fatalf("unreadable: %s", got.stdout)
+	}
+}
+
 func TestCameraOffAndStatusSendTheWordAlone(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"off", "status"} {
