@@ -335,6 +335,20 @@ class BeforeTheBuild(Flutter):
         self.pub_get(one)
         self.assertEqual(sorted(path.parent.name for path in one.root.glob('build/*/SourcePackages')), ['ios', 'macos'])
 
+    def test_a_lock_file_that_was_written_with_a_mirror_keeps_its_versions(self):
+        one = self.app()
+        text = 'packages:\n  path:\n    description:\n      name: path\n      sha256: "88"\n      url: "%s"\n    version: "1.8.3"\n  own:\n    description:\n      url: "https://own.example"\n'
+        locked, seen = self.file(one.root / 'pubspec.lock'), []
+        asks = (one.root / 'pubspec.yaml').read_text()
+        for address, given, spec, want in (('https://pub.flutter-io.cn', {}, '', 'https://pub.dev'), ('https://mirrors.tuna.tsinghua.edu.cn/dart-pub/', {}, '', 'https://pub.dev'),
+                                           ('https://pub.dev', {}, '', 'https://pub.dev'), ('https://other.example', {}, '', 'https://other.example'),
+                                           ('https://pub.flutter-io.cn', {'PUB_HOSTED_URL': 'https://pub.flutter-io.cn'}, '', 'https://pub.flutter-io.cn'),       # the person's own word
+                                           ('https://pub.flutter-io.cn', {}, '# hosted: https://pub.flutter-io.cn\n', 'https://pub.flutter-io.cn')):             # the project asks there itself
+            locked.write_text(text % address)
+            (one.root / 'pubspec.yaml').write_text(asks + spec)
+            self.pub_get(one, lambda: seen.append(locked.read_text()), {'PATH': os.environ['PATH'] + ':/usr/sbin:/sbin', **given})
+            self.assertEqual(seen.pop(), text % want, (address, given))
+
     def test_what_another_flutter_wrote_is_written_again(self):
         """A project that the user's own Flutter made or built a moment ago names that one, and it is newer than ours"""
         names = {'ios/Flutter/Generated.xcconfig': 'FLUTTER_ROOT=/theirs\n', 'ios/Flutter/flutter_export_environment.sh': '#!/bin/sh\n'}
@@ -432,6 +446,14 @@ class BeforeTheBuild(Flutter):
             self.assertRegex(one.after(said, said), r"^The errors stand in the app's own Dart code, and Flutter \S+ refuses it on a Mac too")
         for other in ('error: something else', '../cache/x/lib/a.dart:1:2: Error: no such type'):
             self.assertIsNone(one.after(other, other), other)
+
+    def test_a_podfile_that_leaves_the_plug_ins_out(self):
+        one = self.app()
+        said = "/r/app/ios/Runner/GeneratedPluginRegistrant.m:12:9: error: module 'emoji_picker' not found"
+        podfile = self.file('app/ios/Podfile', "target 'Runner' do\n  use_frameworks!\nend\n")
+        self.assertRegex(one.after(said, said), r"^\S+/app/ios/Podfile does not install Flutter's plug-ins, so Xcode stops here too\. If nothing in it is yours, delete it: the next build writes Flutter's own\. ")
+        podfile.write_text("target 'Runner' do\n  flutter_install_all_ios_pods __dir__\nend\n")
+        self.assertIsNone(one.after(said, said))
 
     def test_an_app_in_swift_gets_the_podfile_of_a_mac(self):
         swift = 'SWIFT_VERSION = 5.0;'

@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, profile, memory, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -354,6 +354,7 @@
     "TextSize": ["\"extra-small\"", "\"small\"", "\"medium\"", "\"large\"", "\"extra-large\"", "\"extra-extra-large\"", "\"extra-extra-extra-large\"", "\"accessibility-medium\"", "\"accessibility-large\"", "\"accessibility-extra-large\"", "\"accessibility-extra-extra-large\"", "\"accessibility-extra-extra-extra-large\""],
     "OnOff": ["\"on\"", "\"off\""],
     "ProfileAction": ["\"start\"", "\"stop\"", "\"status\""],
+    "MemoryAction": ["\"start\"", "\"stop\""],
     "FaceIdAction": ["\"enroll\"", "\"unenroll\"", "\"match\"", "\"no-match\"", "\"status\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"location\"", "\"location-always\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
@@ -428,6 +429,8 @@
     "interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }",
     "interface FrostlineProfileShare { name: string; library?: string; share: number }",
     "interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }",
+    "interface FrostlineMemoryKind { type: string; count: number; bytes: number }",
+    "interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }",
     "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
@@ -9708,6 +9711,138 @@
    "routes": {"device-shake": {"cli": ["device", "shake"], "scope": "drive", "pos": [], "flags": {}}},
    "guesses": [{"words": ["shake", "devmenu"], "call": "d.device.shake()"}]
   },
+  "device memory": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device memory", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "start (count rounds from here, and note where things are made) or stop (the last round); nothing: look now",
+     "metavar": "start|stop",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "who",
+     "flags": ["--who"],
+     "action": "append",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "who holds the objects of this type, from the nearest holder up (repeatable)",
+     "metavar": "TYPE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device memory",
+    "description": null,
+    "epilog": "examples:\n  frostline device memory   (what is lost, and what the app has most of)\n  frostline device memory --who DetailViewModel   (why is it still there?)\n  frostline device memory start, then a few times: open the page, go back, frostline device memory; the last time frostline device memory stop\nLOST: nothing in the app leads there any more, in two looks half a second apart; with the ring in which the objects hold each other, property by property.\nSTAYS BEHIND: still held by a timer, an observer or a cache, and one more after each round; where it was made. Any build as it runs, with no switch at its\nstart. The app stands still for about a tenth of a second at a look. Not seen: pictures of the drawing service, and what a web view has in its own process.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.memory",
+    "examples": [
+     "d.device.memory().lost",
+     "d.device.memory({who: \"DetailViewModel\"}).holders",
+     "d.device.memory(\"start\"); for (let i = 0; i < 4; i++) { d.tap(\"Detail\"); d.key(\"back\"); d.device.memory(); } d.device.memory(\"stop\").stayed"
+    ],
+    "fanout": true,
+    "doc": "Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: \"DetailViewModel\" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory(\"start\"), then a few times open it, go back, d.device.memory(); d.device.memory(\"stop\") gives stayed: the types that grew from round to round, with counts and made. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.",
+    "keywords": "memory leak leaks retain cycle retained reference cycle heap allocations instruments growth grows footprint deinit never called zombie object graph memgraph who holds",
+    "args": {
+     "change?": "MemoryAction",
+     "who?": ["string", "string[]"]
+    },
+    "reply": "FrostlineMemory",
+    "optional": true,
+    "route": "device-memory",
+    "positionals": ["change"],
+    "options": {
+     "who": "who"
+    },
+    "overloads": ["change: MemoryAction, options?: { who?: string | string[] }"]
+   },
+   "routes": {
+    "device-memory": {
+     "cli": ["device", "memory"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--who": "T+"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["memory", "leak", "leaks", "heap", "retain", "cycle", "allocations"],
+     "call": "d.device.memory().lost"
+    }
+   ]
+  },
   "device motion": {
    "exposure": "namespace",
    "site": "box",
@@ -13755,7 +13890,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "profile", "memory", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -13800,6 +13935,7 @@
       {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
       {"name": "face-id", "help": "enroll a face, or answer an app that asks for Face ID", "metavar": "face-id"},
       {"name": "profile", "help": "which of the app's functions use the CPU, and what held its main thread up", "metavar": "profile"},
+      {"name": "memory", "help": "what the app lost in memory, what stays behind, and who holds an object", "metavar": "memory"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},

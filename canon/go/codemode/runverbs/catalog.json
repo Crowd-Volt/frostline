@@ -50,6 +50,7 @@
   "device privacy",
   "device face-id",
   "device shake",
+  "device memory",
   "device motion",
   "device camera",
   "device bluetooth",
@@ -383,6 +384,7 @@
   "device-list": "device list",
   "device-location": "device location",
   "device-lock": "device lock",
+  "device-memory": "device memory",
   "device-motion": "device motion",
   "device-pause": "device pause",
   "device-posture": "device posture",
@@ -721,6 +723,20 @@
    ],
    "flags": {},
    "pos": [],
+   "scope": "drive"
+  },
+  "device-memory": {
+   "cli": [
+    "device",
+    "memory"
+   ],
+   "flags": {
+    "--who": "T+"
+   },
+   "min_pos": 0,
+   "pos": [
+    "W"
+   ],
    "scope": "drive"
   },
   "device-motion": {

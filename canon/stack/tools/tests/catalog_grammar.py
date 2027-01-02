@@ -144,6 +144,7 @@ REACHES = {
         "rate": "none",
         "out": "none",
     },
+    "device memory": {"change": "none", "who": "none"},
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",

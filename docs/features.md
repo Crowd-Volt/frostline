@@ -305,6 +305,20 @@ frostline device profile stop --out feed.folded  # the file opens in speedscope.
 
 `frostline device profile 5` looks for five seconds. A build without its symbols shows `function at 0x...` in place of most names.
 
+**Find what it leaks, and why an object is still there.** One call lists the app's own objects that nothing leads to any more, with the
+ring in which they hold each other. `--who` shows the way from the nearest holder up to the global, the timer or the thread that keeps
+an object.
+
+```sh
+frostline device memory                          # LOST 1 × DetailPage: DetailPage.viewModel → DetailViewModel.onClose → …
+frostline device memory --who DetailViewModel
+```
+
+A page that a timer or an observer still holds is no leak, but it piles up. Count rounds to find it: `frostline device memory start`,
+then open the page, go back and run `frostline device memory`, three times or more, the last time with `stop`. The answer names what
+grew from round to round and the function that made it. The app stands still for about a tenth of a second at each look. Pictures of
+the drawing service and the memory of web views are not seen.
+
 ## Change device conditions
 
 | You want to | Command |
@@ -559,6 +573,7 @@ frostline compare --base-app old/MyApp.app --head-app new/MyApp.app --flow home.
 ```sh
 frostline rn up MyApp --forward 3000 --wait-for "Home"
 frostline rn reload --expect "Home"
+frostline rn tree "Sign in"        # the component that draws it, its line, its props and state
 frostline rn down
 ```
 

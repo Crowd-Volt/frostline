@@ -12965,8 +12965,12 @@ def main(config=DEFAULT_CONFIG):
                                  'loaded by a URL protocol of ours, offered to CFNetwork alone'}
                 # Which functions use the CPU and what holds the main thread up, for `frostline device profile`. Nothing runs until somebody asks.
                 cp_source = observer_o2('cpu-profile-compile', 'cpu_profile.m')
-                record['cpu_profile'] = {'source_sha256': sha(cp_source), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device profile',
+                record['cpu_profile'] = {'source_sha256': sha(cp_source), 'time_sha256': sha(SRC / 'linux-ui-observer/linux_time.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device profile',
                     'mechanism': 'a thread of ours asks Linux which threads of the app run, stops each for microseconds and notes its callers'}
+                # What the app has in memory and what nothing leads to any more, for `frostline device memory`. Nothing runs until somebody asks.
+                am_source = observer_o2('app-memory-compile', 'app_memory.m')
+                record['app_memory'] = {'source_sha256': sha(am_source), 'time_sha256': sha(SRC / 'linux-ui-observer/linux_time.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device memory',
+                    'mechanism': 'all threads stand still while the allocator lists its blocks and every number that could be a pointer is followed'}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')

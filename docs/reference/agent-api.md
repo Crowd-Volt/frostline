@@ -528,6 +528,17 @@ d.device.shake(): FrostlineShake
 Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look().
 Example: d.device.shake()
 
+### `d.device.memory`
+
+```ts
+d.device.memory(options?: { change?: MemoryAction; who?: string | string[] }): FrostlineMemory
+```
+
+Leaks and growth. lost: the app's own objects that nothing leads to any more (a retain cycle, or given away and never taken back): type, count, bytes, ring (the way around it, property by property) and made (the functions that made them, when it happened after start). system_lost is what iOS lost by itself. who: "DetailViewModel" answers why an object is still there: holders, from the nearest up to the global, timer or thread where the way begins. For a page that is never freed but still held: d.device.memory("start"), then a few times open it, go back, d.device.memory(); d.device.memory("stop") gives stayed: the types that grew from round to round, with counts and made. own counts the objects of the app's own types, largest the same for iOS's. Any build as it runs; the app stands still for about a tenth of a second at a look.
+Example: d.device.memory().lost
+Example: d.device.memory({who: "DetailViewModel"}).holders
+Example: d.device.memory("start"); for (let i = 0; i < 4; i++) { d.tap("Detail"); d.key("back"); d.device.memory(); } d.device.memory("stop").stayed
+
 ### `d.device.motion`
 
 ```ts

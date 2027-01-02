@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 RUNNER, SLANG, INTL = 'build_runner', 'slang', 'intl_utils'
+WAITS = re.compile(r'\b%s(?:\s+-\S+)*\s+(?:watch|serve)\b' % RUNNER)
 # build_runner asks before it writes over files that lie there already, and without a terminal it stops at its question
 STEPS = {RUNNER: RUNNER + ' build --delete-conflicting-outputs', SLANG: SLANG, INTL: INTL + ':generate'}
 PROTOBUF = re.compile(r'\.pb(enum|json|server|grpc)?\.dart$')      # protoc makes these, not build_runner
@@ -126,8 +127,9 @@ def missing(app, entry='lib/main.dart'):
 
 
 def _block_with(text, start, name):
-    """The first entry of an indented block (`START:` or, with '', the whole file) whose lines name build_runner. NAME: how an entry begins."""
-    lines, inside, entry, depth = text.splitlines(), not start, None, None
+    """The first entry of an indented block (`START:` or, with '', the whole file) whose lines name build_runner and come to an end: `watch` and `serve` wait
+    for the next save. NAME: how an entry begins."""
+    lines, inside, entry, depth, runs = text.splitlines(), not start, None, None, {}
     for line in lines:
         if start and re.match(r'\s*%s\s*:\s*$' % start, line):
             inside, entry, depth = True, None, None
@@ -138,8 +140,8 @@ def _block_with(text, start, name):
         if match and (depth is None or len(match[1]) <= depth):
             entry, depth = match[2], len(match[1])
         if entry and RUNNER in line:
-            return entry
-    return None
+            runs.setdefault(entry, []).append(line)
+    return next((one for one, lines in runs.items() if not any(WAITS.search(line) for line in lines)), None)
 
 
 def command(root, app, step=RUNNER):

@@ -1403,6 +1403,12 @@
     "digest": "e237b1c78b0163a03ea688bee5dc2c840fc839cfd258b4bc67a6962768c0eedf"
    }
   },
+  "runtime/linux-ui-observer/app_memory.m": {
+   "offset": {
+    "count": 16,
+    "digest": "ad182ef4de1a7cd83e2a678dc1caec0bdc9a20d7654b09f8da9dc793435e9c79"
+   }
+  },
   "runtime/linux-ui-observer/early_calendar.h": {
    "version": {
     "count": 1,

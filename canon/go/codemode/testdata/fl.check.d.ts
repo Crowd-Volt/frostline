@@ -11,6 +11,7 @@ type KeyboardAction = "add" | "remove" | "list";
 type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
 type OnOff = "on" | "off";
 type ProfileAction = "start" | "stop" | "status";
+type MemoryAction = "start" | "stop";
 type FaceIdAction = "enroll" | "unenroll" | "match" | "no-match" | "status";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "location" | "location-always" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
@@ -112,6 +113,8 @@ interface FrostlinePreset { name: string; line: string; what?: string; own?: tru
 interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }
 interface FrostlineProfileShare { name: string; library?: string; share: number }
 interface FrostlineProfile extends FrostlineResult { running?: boolean; rate?: number; at_most_s?: number; seconds?: number; cpu_seconds?: number; looks?: number; functions?: { name: string; library: string; itself: number; all: number; looks: number }[]; stalls?: { at_ms: number; ms: number; in?: string; waits: boolean; stack?: string[] }[]; threads?: FrostlineProfileShare[]; system?: FrostlineProfileShare[]; inside?: FrostlineProfileShare[]; frostline_seconds?: number; notes?: string[]; out?: string; next?: string; hint?: string }
+interface FrostlineMemoryKind { type: string; count: number; bytes: number }
+interface FrostlineMemory extends FrostlineResult { bytes: number; blocks: number; stood_still_ms: number; lost: { type: string; count: number; bytes: number; ring?: string[]; with?: Record<string, number>; made?: string[] }[]; system_lost: FrostlineMemoryKind; rounds?: number; stayed?: { type: string; counts: number[]; made?: string[] }[]; holders?: { type: string; held_by: string[]; begins: string; count: number }[]; like?: string[]; own: FrostlineMemoryKind[]; largest: FrostlineMemoryKind[]; notes?: string[]; next?: string; hint?: string }
 interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
@@ -187,6 +190,8 @@ type DeviceLocationOptions = { points?: string; speed?: number };
 type DevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
 type DeviceFaceIdArguments = { change: FaceIdAction; wait?: number };
 type DeviceFaceIdOptions = { wait?: number };
+type DeviceMemoryArguments = { change?: MemoryAction; who?: string | string[] };
+type DeviceMemoryOptions = { who?: string | string[] };
 type DeviceMotionArguments = { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string };
 type DeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type DeviceCameraArguments = { change: CameraAction; code?: string };
@@ -256,6 +261,8 @@ type GroupDeviceLocationOptions = { points?: string; speed?: number };
 type GroupDevicePrivacyOptions = { change: PrivacyAction; bundle: string; service: PrivacyService };
 type GroupDeviceFaceIdArguments = { change: FaceIdAction; wait?: number };
 type GroupDeviceFaceIdOptions = { wait?: number };
+type GroupDeviceMemoryArguments = { change?: MemoryAction; who?: string | string[] };
+type GroupDeviceMemoryOptions = { who?: string | string[] };
 type GroupDeviceMotionArguments = { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string };
 type GroupDeviceMotionOptions = { attitude?: string; userAccel?: string; rotation?: string };
 type GroupDeviceCameraArguments = { change: CameraAction; code?: string };
@@ -350,6 +357,7 @@ interface FrostlineDeviceNamespace {
   privacy(options: DevicePrivacyOptions): FrostlinePrivacy;
   faceId(change: DeviceFaceIdArguments | FaceIdAction, options?: DeviceFaceIdOptions): FrostlineFaceId;
   shake(options?: Record<string, never>): FrostlineShake;
+  memory(change?: DeviceMemoryArguments | MemoryAction, options?: DeviceMemoryOptions): FrostlineMemory;
   motion(change: DeviceMotionArguments | MotionAction, options?: DeviceMotionOptions): FrostlineMotion;
   camera(change: DeviceCameraArguments | CameraAction, options?: DeviceCameraOptions): FrostlineCamera;
   bluetooth(change: DeviceBluetoothArguments | BluetoothAction, options?: DeviceBluetoothOptions): FrostlineBluetooth;
@@ -441,6 +449,7 @@ interface FrostlineDeviceGroup {
   privacy(options: GroupDevicePrivacyOptions): FrostlineGroupResult<FrostlinePrivacy>;
   faceId(change: GroupDeviceFaceIdArguments | FaceIdAction, options?: GroupDeviceFaceIdOptions): FrostlineGroupResult<FrostlineFaceId>;
   shake(options?: Record<string, never>): FrostlineGroupResult<FrostlineShake>;
+  memory(change?: GroupDeviceMemoryArguments | MemoryAction, options?: GroupDeviceMemoryOptions): FrostlineGroupResult<FrostlineMemory>;
   motion(change: GroupDeviceMotionArguments | MotionAction, options?: GroupDeviceMotionOptions): FrostlineGroupResult<FrostlineMotion>;
   camera(change: GroupDeviceCameraArguments | CameraAction, options?: GroupDeviceCameraOptions): FrostlineGroupResult<FrostlineCamera>;
   bluetooth(change: GroupDeviceBluetoothArguments | BluetoothAction, options?: GroupDeviceBluetoothOptions): FrostlineGroupResult<FrostlineBluetooth>;
