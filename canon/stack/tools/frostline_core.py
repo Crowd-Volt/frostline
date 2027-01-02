@@ -10089,6 +10089,33 @@ def system_alert(s):
     return d if d.get('state') == 'visible' else None   # system_alert.m: visible | answered | cancelled
 
 
+# what the flow that runs answers when its app asks to send notifications ('allow', 'deny' or None), and the questions it has answered, as it says them
+FLOW_NOTIFICATIONS: dict[str, Any] = {'answer': None, 'said': [], 'tapped': set()}
+NOTIFICATIONS_QUESTION = 'would like to send you notifications'   # Maestro too goes by these words
+
+
+def flow_answers(s: dict[str, Any], alert: dict[str, Any]) -> bool:
+    """answer ALERT when it is the question for notifications and the flow's `permissions` have an answer, as Maestro does whenever it reads a screen
+    that asks. True: it was answered and is gone."""
+    answer, serial = FLOW_NOTIFICATIONS['answer'], (s.get('id'), alert.get('serial'))
+    buttons = [b for b in alert.get('buttons') or [] if len(b.get('frame') or ()) == 4]
+    if not answer or serial in FLOW_NOTIFICATIONS['tapped'] or not buttons or NOTIFICATIONS_QUESTION not in str(alert.get('title')).lower():
+        return False
+    FLOW_NOTIFICATIONS['tapped'].add(serial)   # once: a question that stays is for the flow to see
+    allow = next((b for b in buttons if str(b.get('title')).lower() == 'allow'), buttons[-1])
+    button = allow if answer == 'allow' else next((b for b in buttons if b is not allow), allow)
+    _ready_to_tap(s, 2.0)
+    x, y, w, h = (float(v) for v in button['frame'])
+    send_plan(s, plan_tap(x + w / 2, y + h / 2, hold_ms=FLOW_TAP_HOLD_MS))
+    until = time.monotonic() + 3.0
+    while (now := system_alert(s)) and now.get('serial') == alert.get('serial'):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.05)
+    FLOW_NOTIFICATIONS['said'].append('%s: %s' % (alert.get('title'), button.get('title')))
+    return True
+
+
 HOSTED_TREE_TIMEOUT_S = 4.0
 # hosted processes asked at once: a view service or two shows at a time, so the read costs one reply timeout at most
 HOSTED_TREE_MAX = 8
@@ -10343,6 +10370,8 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
     # notifications; the prompt covered the app and every flow step tapped beneath it). Its title, message and buttons are added
     # as the topmost nodes (cls FrostlineSystemAlert, synthetic system-alert); tap-label "Allow" answers it like a user.
     al = system_alert(s)
+    if al and flow_answers(s, al):
+        return get_tree(s, all_nodes, extra, forget, deadline=deadline)
     if al:
         nodes = r.setdefault('nodes', [])
         r['system_alert'] = {k: al.get(k) for k in ('title', 'message', 'serial')}
@@ -14214,6 +14243,8 @@ def _flow_step(s, st, out_dir, state):
             changes, left = MAE.permission_changes(a['permissions'], bool(a.get('clearState'))) if a.get('permissions') else ([], [])
         except ValueError as error:
             raise StepFailed('launchApp: ' + flow_diagnostic(state, str(error))) from error
+        if a.get('permissions'):
+            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])   # the app may ask as it comes up
         up: dict[str, Any] = {}
         first_start = _first_start(state)
         cur = _session_once_down()
@@ -14816,6 +14847,7 @@ def flow_device(cmd: str, arg: object, state: dict[str, Any]) -> dict[str, Any]:
             state['copied'] = str(a['text'])
             return {'copied_chars': len(state['copied'])}
         if cmd == 'setPermissions':
+            FLOW_NOTIFICATIONS['answer'] = MAE.notifications_answer(a['permissions'])
             return flow_permissions(state, *MAE.permission_changes(a['permissions']), step=cmd)
         if cmd in ('assertDarkMode', 'assertLightMode'):
             dark = flow_dark(s)
@@ -14942,6 +14974,7 @@ class _FlowRun:
         self.files, self.executed = [], 0
         self.state['_redact'] = self.red
         self.state['_secrets'] = self.secrets
+        FLOW_NOTIFICATIONS.update(answer=None, said=[], tapped=set())
 
     def scope(self):
         return {'maestro': {'copiedText': self.state.get('copied', ''), 'platform': 'ios'}, 'output': {}}
@@ -14966,6 +14999,9 @@ class _FlowRun:
             if self.executed > FLOW_MAX_STEPS:   # L4-0253
                 raise StepFailed('the flow ran more than %d steps (a runFlow or retry that never ends?)' % FLOW_MAX_STEPS)
             detail = self.execute(st, env, sid)
+            if FLOW_NOTIFICATIONS['said']:
+                detail = {**detail, 'answered': FLOW_NOTIFICATIONS['said'][:]}
+                FLOW_NOTIFICATIONS['said'].clear()
             row.update(status='warned' if detail.get('warning') else ('skipped' if detail.get('skipped') else 'passed'),
                        detail=self.red(detail))
         except _FlowStop as stop:   # a step inside this runFlow / retry failed
@@ -15324,6 +15360,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                            'error': flow_diagnostic(runner.state, str(exc))}
                     runner.rows.append(row)
                     failed = failed or row
+            FLOW_NOTIFICATIONS['answer'] = None   # the flow is over: a later reader of this screen answers nothing
             shot = shot_join(runner.state, runner.rows)   # always joined, also after a failed step
             failed = failed or shot
     rows = runner.rows
