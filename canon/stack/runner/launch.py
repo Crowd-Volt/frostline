@@ -2535,7 +2535,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # KillMode=mixed: what is left of the device once its runner has ended is killed at once. Processes whose server died ignore a
     # SIGTERM: the unit waited its 90 s for them, and only its stop tells the supervisor that the device is over (MEASURED 2027-01-01)
     run_unit = lambda extra: subprocess.run(
-        ['systemd-run', '--user', '--unit=' + unit, '--slice=' + DEVICE_SLICE, '--collect', '--service-type=exec',
+        ['systemd-run', '--user', '--unit=' + unit, '--slice=' + DEVICE_SLICE, '--collect', '--service-type=notify',   # frostline_launch.taken
          '--property=RuntimeMaxSec=%d' % (max(1620, args.app_seconds + 240) + queue), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=OOMPolicy=kill', '--property=KillMode=mixed'] + unit_paths + cgroup_post + extra + unit_cmd,
         capture_output=True, text=True, timeout=30, env=uenv)

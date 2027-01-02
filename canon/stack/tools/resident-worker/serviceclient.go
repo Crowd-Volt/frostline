@@ -57,6 +57,9 @@ func launchMain(args []string) int {
 	if len(args) == 0 || args[0] != "supervise" && args[0] != "tree" {
 		return usage()
 	}
+	if firstOfUnit() {
+		startHidden()
+	}
 	tools, err := toolsDir()
 	if err != nil {
 		return treeFailed(err.Error())
