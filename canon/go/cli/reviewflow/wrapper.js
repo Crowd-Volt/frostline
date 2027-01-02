@@ -41,9 +41,11 @@ const __tap = (...a{{ANY}}) => {
 };
 // What the app wrote down, as it goes: a line "frostline-ran: NAME NAME" says which parts of it ran, and belongs to the input before it.
 const __errors{{ANY}} = [], __ran{{ANY}} = [];
+// A build with its symbols has the line in its JavaScript log; a release build hands it to the system's, which the phone was started with.
 const __listen = () => {
-  try {
-    for (const l of __phone.logs({ source: "js", sinceLast: true }).lines) {
+  const from{{ANY}} = [{ source: "js" }, { source: "native", grep: "frostline-ran: " }];
+  for (const f of from) try {
+    for (const l of __phone.logs({ ...f, sinceLast: true }).lines) {
       const says = String(l.message ?? l.text ?? l.line ?? l), at = says.indexOf("frostline-ran: ");
       if (at >= 0) (__ran[__did.length] ??= []).push(...says.slice(at + 15).trim().split(/\s+/));
       else if (l.level === "error" || l.level === "fatal") __errors.push(says.split("\n")[0].slice(0, 300));

@@ -234,7 +234,7 @@ func (p *phone) open(ctx context.Context, app, round string) error {
 		p.held.Store(true)
 		p.slot.mark(true)
 		p.look = ""
-		if err := p.say(ctx, "Starting the phone", nil, append(argv, app, "--minutes", "55", "--dev", "--status-bar-941", "--clear-state", "--keychain", "--variant", "set.reducemotion.off")...); err != nil {
+		if err := p.say(ctx, "Starting the phone", nil, append(argv, app, "--minutes", "55", "--dev", "--status-bar-941", "--clear-state", "--keychain", "--app-logs", "--variant", "set.reducemotion.off")...); err != nil {
 			return err
 		}
 	} else {
