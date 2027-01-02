@@ -2670,6 +2670,7 @@ Usage
   frostline rn up --attach | rn down | rn status
   frostline rn reload [--expect LABEL] [--settle SECONDS]
   frostline rn devmenu
+  frostline rn tree [TEXT | X Y] [--all]
   frostline rn push APP [--shell PATH.app] [--project DIR] [--hermesc PATH] [--no-warm]
   frostline rn push --shell PATH.app --out PATH.app [--entry-file FILE] [--exporter NAME]
   frostline rn stamp PATH.app [--project DIR] [--native-input FILE]...
@@ -2689,6 +2690,8 @@ Commands
   reload               reload the JavaScript bundle; over Expo Go's error page, open the project
                        again
   devmenu              open the app's React Native dev menu (Metro's d)
+  tree                 which component of the project draws what the screen shows, and the line
+                       that wrote it; with TEXT or a point, its props and state too
   push                 put the project's JavaScript into a release build and add it as APP; later
                        pushes reuse the build
   stamp                record the project's native inputs in a build made from it, so a push
@@ -2709,6 +2712,8 @@ Flags
                        shell as --wait-for does
   --settle SECONDS     reload: how long after the reload before it (default 20; a second one right
                        after the first can end the app)
+  --all                tree: every component that the project wrote, those without a word of their
+                       own too
   --shell PATH.app     push: the release build to start from (default: the one the last push of
                        APP used)
   --out PATH.app       push: write the app there and add nothing; needs no device

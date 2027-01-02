@@ -203,6 +203,61 @@ class CodeThatDoesNotFit(Told):
         self.file('repo/App/App.xcodeproj/project.pbxproj', 'PRODUCT_BUNDLE_IDENTIFIER = "";\n')
         self.assertRegex(self.told(said), r'^My App\.app has no identifier, .* is empty in App\.xcodeproj: set one for the target, such as com\.example\.myapp, then build again$')
 
+    def test_an_app_whose_settings_file_each_person_makes(self):
+        said = 'Error: bundle Info.plist does not define CFBundleIdentifier: /c/dd/Products/My App.app/Info.plist'
+        self.file('repo/App/App.xcodeproj/project.pbxproj', '''// !$*UTF8*$!
+{ objects = {
+  P = { isa = PBXProject; mainGroup = G; buildConfigurationList = PL; targets = (O, T); };
+  G = { isa = PBXGroup; sourceTree = "<group>"; children = (S); };
+  S = { isa = PBXFileSystemSynchronizedRootGroup; path = Config; sourceTree = "<group>"; };
+  PL = { isa = XCConfigurationList; buildConfigurations = (PC); }; PC = { isa = XCBuildConfiguration; name = Debug; buildSettings = {}; };
+  O = { isa = PBXNativeTarget; name = "TV App"; buildConfigurationList = OL; }; T = { isa = PBXNativeTarget; name = "My App"; buildConfigurationList = TL; };
+  OL = { isa = XCConfigurationList; buildConfigurations = (OC); }; TL = { isa = XCConfigurationList; buildConfigurations = (TC); };
+  OC = { isa = XCBuildConfiguration; name = Debug; buildSettings = {}; baseConfigurationReferenceAnchor = S; baseConfigurationReferenceRelativePath = TV.xcconfig; };
+  TC = { isa = XCBuildConfiguration; name = Debug; buildSettings = {}; baseConfigurationReferenceAnchor = S; baseConfigurationReferenceRelativePath = Own.xcconfig; };
+}; rootObject = P; }''')
+        self.file('repo/App/Config/Own-example.xcconfig', 'PRODUCT_BUNDLE_IDENTIFIER =\n')
+        self.assertRegex(self.told(said), r'^App/Config/Own\.xcconfig is not in the project\. Beside it lies Own-example\.xcconfig, .* copy it to Own\.xcconfig and put your own values in$')
+        self.file('repo/App/Config/Own.xcconfig', 'PRODUCT_BUNDLE_IDENTIFIER =\n')
+        self.assertEqual(self.told(said), '')
+
+    def test_a_product_without_a_name(self):
+        said = "error: Multiple commands produce '/c/dd/Build/Products/Debug-iphonesimulator/%s.app'"
+        self.assertRegex(self.told(said % ''), r'^The target has no PRODUCT_NAME .*PRODUCT_NAME = \$\(TARGET_NAME\), then build again$')
+        self.assertEqual(self.told(said % 'App'), '')
+
+    def test_a_program_of_a_build_plug_in_for_the_mac_alone(self):
+        said = 'error: Tool \u2018Info\u2019 is not supported on the target platform\nerror: build planning stopped due to build-tool plugin failures'
+        self.assertRegex(self.told(said), r'^A build plug-in of a package runs the program Info, which its author made for the Mac alone\. .*frostline up APP')
+
+    def test_cmake_that_shall_write_a_project_for_xcode(self):
+        said = 'error: Run custom shell script \'Run Script\' failed:\n  CMake Error: Could not create named generator Xcode\n'
+        self.assertRegex(self.told(said), r'^A script of the build asks CMake for a project for Xcode, which CMake makes on a Mac alone\. .*frostline up APP')
+        self.assertEqual(self.told(said.replace('generator Xcode', 'generator Ninja')), '')
+
+    def test_a_flag_that_was_never_one(self):
+        said, log = "error: Compile a.cc (arm64): unsupported option '-G' for target 'arm64-apple-ios10.0-simulator'", 'clang -w -GCC_WARN_INHIBIT_ALL_WARNINGS -c a.cc'
+        self.assertRegex(self.told(said, log), r'^The pod BoringSSL-GRPC gives the compiler the flag -GCC_WARN_INHIBIT_ALL_WARNINGS, .* Xcode 16 and later stop there too\. .*newer gRPC')
+        self.assertEqual(self.told(said), '')
+
+    def test_a_rule_of_the_cpp_library_that_is_newer_than_the_code(self):
+        said = "/r/App/Packages/db-2.1/src/Tag.hpp:55:8: error: 'is_integral' cannot be specialized: Users are not allowed to specialize this standard library entity"
+        self.assertRegex(self.told(said), r'^Tag\.hpp writes its own std::is_integral, and the C\+\+ library of this SDK forbids that: Xcode 27 stops here too\. ')
+
+    def test_a_file_that_a_script_or_the_linker_reads(self):
+        self.file('repo/README.md', 'Create a `local.properties` file with your keys.\n')
+        self.assertRegex(self.told("error: Run custom shell script 'Compile Kotlin': %s/local.properties (No such file or directory)" % self.top), r'^local\.properties is not in the project\. .*README\.md:1\.')
+        self.assertRegex(self.told("App.xcodeproj: error: No such file or directory: '%s/App/smb/build/libsmb2.a'" % self.top), r'^App/smb/build/libsmb2\.a is not in the project')
+        self.assertEqual(self.told("App.xcodeproj: error: No such file or directory: '/c/dd/libsmb2.a'"), '')
+
+    def test_a_file_in_rust_that_each_person_makes(self):
+        said = "/r/App/Pods/SEVERE: error: couldn't read `src/secrets.rs`: No such file or directory (os error 2)"
+        self.file('repo/other/Cargo.toml')
+        self.assertEqual(self.told(said), '')
+        self.file('repo/rust/Cargo.toml')
+        self.file('repo/rust/src/secrets.rs.example')
+        self.assertRegex(self.told(said), r'^rust/src/secrets\.rs is not in the project\. Beside it lies secrets\.rs\.example, ')
+
     def test_an_app_of_swift_playgrounds(self):
         path = self.file('Play/Package.swift', '// swift-tools-version: 5.9\nimport PackageDescription\n')
         self.assertEqual(advice.unread(path.parent), 'Swift could not read %s' % path)
