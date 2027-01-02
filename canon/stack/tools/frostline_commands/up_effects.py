@@ -29,6 +29,7 @@ from frostline_appstage import content_signature, launch_tree
 
 from . import up_plan as plan
 from .host import Host
+from .launch_date import launch_date, started_there
 from .launch_specs import UP
 from .schema import Result
 
@@ -246,6 +247,33 @@ class LaunchOnly(NamedTuple):
     why: str
 
 
+def _without_date(a: argparse.Namespace, host: Host, tokens: Sequence[str]) -> bool:
+    """`up --date` of a phone that runs on another date: one that started on this very minute, or on this day when only a day was asked for,
+    has it."""
+    started = [int(t[5:]) for t in tokens if re.fullmatch(r"date\.[0-9]+", t)]
+    wanted, exact = _launch_date(a, host, tokens)
+    return not started or not started_there(started[0], wanted, exact=exact)
+
+
+def _launch_date(
+    a: argparse.Namespace, host: Host, tokens: Sequence[str]
+) -> tuple[int, bool]:
+    zone = next((t[3:].replace(".", "/") for t in tokens if t[:3] == "tz."), None)
+    try:
+        return launch_date(a.date, zone, time.time())
+    except ValueError as wrong:
+        raise host.Fail("usage", str(wrong)) from None
+
+
+def date_token(a: argparse.Namespace, host: Host) -> list[str]:
+    """up --date: date.<seconds since 1970>, the phone's calendar at its start (launch.py --start-date)"""
+    if getattr(a, "date", None) is None:
+        return []
+    if (getattr(a, "time_scale", None) or 1) > 64:
+        raise host.Fail("usage", "--date goes with a --time-scale of 64 or less.")
+    return [f"date.{_launch_date(a, host, (a.variant or '').split('+'))[0]}"]
+
+
 _DECIDED = (
     "is decided before a device's first code runs, and a relaunch keeps the device."
 )
@@ -326,6 +354,13 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         again = f"with --runtime {a.runtime}" if getattr(a, "runtime", None) else ""
         raise host.Fail(
             "busy", why + ".", running_app=running, next=host.ERR.start_again(again)
+        )
+    if getattr(a, "date", None) and _without_date(a, host, words):
+        raise host.Fail(
+            "busy",
+            f"{running} is up on another date, and only a launch sets it.",
+            running_app=running,
+            next=host.ERR.start_again("with --date"),
         )
     if only := _needs_a_launch(a, session):
         why = f"{running} is up without {only.without}"
@@ -927,6 +962,7 @@ def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> 
         + (["sb941"] if getattr(a, "status_bar_941", False) else [])
         + (["posture." + a.posture] if getattr(a, "posture", None) else [])
         + (["applogs"] if getattr(a, "app_logs", False) else [])
+        + date_token(a, host)
         + localhost_word(a, host)
         + [
             f"set.{n}.{getattr(a, d)}"
