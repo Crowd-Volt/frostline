@@ -102,7 +102,7 @@ type session struct {
 	nodes      []node
 	viewport   [2]float64
 	generation uint64
-	focus      focus // what the last tap focused, as far as the session's own frame shows it
+	focus      focus  // what the last tap focused, as far as the session's own frame shows it
 	away       bool   // home sent the app to the background
 	browser    string // the core's session of the Safari that a link of this session started
 }
