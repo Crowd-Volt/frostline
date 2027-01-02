@@ -35,7 +35,7 @@ final class Basics: XCTestCase {
         open("Gestures"); app.buttons["Pinch"].rotate(.pi / 2, withVelocity: 1)
         let label = app.staticTexts["turned"].label; XCTAssertTrue((60...120).contains(Int(label.split(separator: " ").last!) ?? 0), label)
     }
-    func test10TwoFingerTap() { open("Gestures"); app.buttons["Drag"].twoFingerTap(); XCTAssertEqual(app.state, .runningForeground) }
+    func test10TwoFingerTap() { open("Gestures"); app.buttons["Drag"].twoFingerTap(); says("said", "said two fingers 1") }
     func test11Switch() { open(); let it = app.switches["Switch"]; XCTAssertEqual(it.value as? String, "0"); it.switches.firstMatch.tap(); XCTAssertEqual(it.value as? String, "1") }
     func test12Slider() {
         open(); app.sliders["Volume"].adjust(toNormalizedSliderPosition: 0.8)
@@ -112,6 +112,7 @@ final class Basics: XCTestCase {
     func test50ExpectedFailure() { open(); XCTExpectFailure("known") { XCTAssertTrue(app.buttons["No such button"].exists) } }
     func test51Skip() throws { throw XCTSkip("as asked") }
     func test52CrashIsSeen() { open(); XCTExpectFailure("the app ends") { app.buttons["Crash"].tap(); XCTAssertEqual(app.state, .runningForeground) } }
+    func test53TwoFingersTwice() { open("Gestures"); app.buttons["Drag"].tap(withNumberOfTaps: 2, numberOfTouches: 2); says("said", "said two fingers 2") }
 }
 
 /// The first stops at its failure, as Xcode's template wants it, and the next one runs in the same runner.

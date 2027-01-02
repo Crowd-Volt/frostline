@@ -291,7 +291,7 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
   handler declines it at that touch. A test that never touches anything leaves the question on the screen. (Up to 0.4.0 the
   camera, the microphone, photos, speech and motion were declined in a UI test without a question;
   `--variant notccprompt` still does that, for contacts, calendars and reminders too.)
-- Every basic call is tried on a phone at each release by the 52 small tests of `buildkit/examples/basics` (taps with one and two fingers, swipes, pinches,
+- Every basic call is tried on a phone at each release by the 53 small tests of `buildkit/examples/basics` (taps with one and two fingers, swipes, pinches,
   typing, pickers, alerts, the home button, dark mode, screenshots and the like). What does not work yet stands in the list at the top of its `check.py`.
 - XCTest's own picture at every step of a UI test is off: nothing here reads it, and without it a test of 15 taps took 9.1 s instead of 12.3 s. `XCUIScreen`,
   `app.screenshot()` and the picture of a failed test are not touched. `-DisableDiagnosticScreenshots NO` among the target's launch arguments turns it on.
