@@ -491,8 +491,11 @@ def _record(
         # where every recording passes (foreground, the --background worker, a region crop, diffsmoke's record_start), and not in
         # a wrapper only some callers use. --status, --stop and the --background parent returned above and take none.
         with (
-            FINGERS.Watch(host.frames(s)) if touches else contextlib.nullcontext()
-        ) as fingers, host.pixel_lease(s):
+            (
+                FINGERS.Watch(host.frames(s)) if touches else contextlib.nullcontext()
+            ) as fingers,
+            host.pixel_lease(s),
+        ):
             summ = rec.run()
         authorize(wait=True)
         if crop:

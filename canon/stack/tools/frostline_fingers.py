@@ -9,6 +9,7 @@ import math
 import os
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NamedTuple, Self
 
 import frostline_openat as OA
@@ -39,8 +40,17 @@ def parse(raw: bytes) -> list[Touch]:
         row = line.split()
         with contextlib.suppress(ValueError, TypeError):
             t = Touch(*(int(v) for v in row[:3]), *(float(v) for v in row[3:]))  # type: ignore[call-arg]
-            sane = math.isfinite(t.x) and math.isfinite(t.y) and max(abs(t.x), abs(t.y)) < 1e5
-            if sane and 0 <= t.finger < FINGERS and t.phase in (DOWN, MOVE, UP) and 0 <= t.ns < 1 << 63:
+            sane = (
+                math.isfinite(t.x)
+                and math.isfinite(t.y)
+                and max(abs(t.x), abs(t.y)) < 1e5
+            )
+            if (
+                sane
+                and 0 <= t.finger < FINGERS
+                and t.phase in (DOWN, MOVE, UP)
+                and 0 <= t.ns < 1 << 63
+            ):
                 out.append(t)
     return sorted(out, key=lambda t: t.ns)
 
@@ -62,7 +72,9 @@ class Watch:
             OA.unlink_beneath(self.path.parents[1], self.path)
 
 
-def shown(touches: list[Touch], zero_ns: int, seconds: float) -> dict[int, list[tuple[float, float, float] | tuple[float, None, None]]]:
+def shown(
+    touches: list[Touch], zero_ns: int, seconds: float
+) -> dict[int, list[tuple[float, float, float] | tuple[float, None, None]]]:
     """by finger: from which second of the video its dot is where, None when it goes. A dot stays SHOWN_MS at least"""
     out: dict[int, list[Any]] = {}
     down: dict[int, float] = {}
@@ -78,7 +90,11 @@ def shown(touches: list[Touch], zero_ns: int, seconds: float) -> dict[int, list[
         if t.phase == UP:
             rows.append((max(0.0, at, down.pop(t.finger) + SHOWN_MS / 1e3), None, None))
     # what ended before the video began leaves nothing
-    return {finger: rows for finger, rows in out.items() if any(r[1] is not None for r in rows) and rows[-1][0] > 0}
+    return {
+        finger: rows
+        for finger, rows in out.items()
+        if any(r[1] is not None for r in rows) and rows[-1][0] > 0
+    }
 
 
 def dot(size: int) -> bytes:
@@ -86,7 +102,9 @@ def dot(size: int) -> bytes:
     px, mid, unit = bytearray(size * size * 4), (size - 1) / 2, size / DOT_PT
     for y in range(size):
         for x in range(size):
-            r = (size / 2 - math.hypot(x - mid, y - mid)) / unit  # points inside the edge
+            r = (
+                size / 2 - math.hypot(x - mid, y - mid)
+            ) / unit  # points inside the edge
             grey, alpha = (40, 110) if r < 1 else (255, 230) if r < 3 else (128, 110)
             edge = min(1.0, max(0.0, r * unit + 0.5))
             at = (y * size + x) * 4
@@ -95,36 +113,92 @@ def dot(size: int) -> bytes:
 
 
 def draw(
-    out: Path, touches: list[Touch], zero_ns: int, seconds: float, scale: float, record: Any, redact: Callable[[Any], Any] = lambda v: v
+    out: Path,
+    touches: list[Touch],
+    zero_ns: int,
+    seconds: float,
+    scale: float,
+    record: ModuleType,
+    redact: Callable[[Any], Any] = lambda v: v,
 ) -> dict[str, Any]:
     """the dots of TOUCHES in OUT's finished video, whose second 0 is ZERO_NS and whose pixels are SCALE to a point. The video then has 60
     frames a second: a finger moves also while the screen does not. What the summary says; a video that cannot be drawn on stays as it was"""
     fingers = shown(touches, zero_ns, seconds)
-    said: dict[str, Any] = {"touches": sum(t.phase == DOWN and 0 <= t.ns - zero_ns < seconds * 1e9 for t in touches), "drawn": bool(fingers)}
+    said: dict[str, Any] = {
+        "touches": sum(
+            t.phase == DOWN and 0 <= t.ns - zero_ns < seconds * 1e9 for t in touches
+        ),
+        "drawn": bool(fingers),
+    }
     if not fingers:
         return said | {"why": "no finger touched the screen during this take"}
     size = max(8, round(DOT_PT * scale))
     commands = []
     for slot, rows in fingers.items():
         for at, x, y in rows:
-            left, top = (AWAY, AWAY) if x is None or y is None else (round(x * scale - size / 2), round(y * scale - size / 2))
-            commands.append((at, f"{at:.4f} overlay@f{slot} x {left}, overlay@f{slot} y {top};"))
+            left, top = (
+                (AWAY, AWAY)
+                if x is None or y is None
+                else (round(x * scale - size / 2), round(y * scale - size / 2))
+            )
+            commands.append(
+                (at, f"{at:.4f} overlay@f{slot} x {left}, overlay@f{slot} y {top};")
+            )
     marks, script = out / "touch.png", out / "touch.cmd"
-    chain = [f"[in]fps={FPS},tpad=stop=-1:stop_mode=clone,trim=end={seconds:.4f},sendcmd=f={script.name}[v0]"]
+    chain = [
+        f"[in]fps={FPS},tpad=stop=-1:stop_mode=clone,trim=end={seconds:.4f},sendcmd=f={script.name}[v0]"
+    ]
     slots = sorted(fingers)
-    chain.append(f"movie={marks.name},format=rgba,split={len(slots)}" + "".join(f"[d{s}]" for s in slots))
+    chain.append(
+        f"movie={marks.name},format=rgba,split={len(slots)}"
+        + "".join(f"[d{s}]" for s in slots)
+    )
     for i, slot in enumerate(slots):
         to = "out" if i == len(slots) - 1 else f"v{i + 1}"
-        chain.append(f"[v{i}][d{slot}]overlay@f{slot}=x={AWAY}:y={AWAY}:format=auto:eof_action=repeat[{to}]")
+        chain.append(
+            f"[v{i}][d{slot}]overlay@f{slot}=x={AWAY}:y={AWAY}:format=auto:eof_action=repeat[{to}]"
+        )
     try:
         marks.write_bytes(record.png(dot(size), size, size, alpha=True))
-        script.write_text("\n".join(line for _, line in sorted(commands, key=lambda c: c[0])) + "\n")
-        argv = [record.ffmpeg() or "ffmpeg", "-v", "error", "-y", "-i", record.VIDEO, "-vf", ";".join(chain), "-c:a", "copy"]
-        argv += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-bf", "0", "-level:v", "5.2", "-pix_fmt", "yuv420p"]
-        why = record.write_video(argv + record.VIDEO_COLOUR_TAGS + record.MP4_FINAL, out, redact)
+        script.write_text(
+            "\n".join(line for _, line in sorted(commands, key=lambda c: c[0])) + "\n"
+        )
+        argv = [
+            record.ffmpeg() or "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            record.VIDEO,
+            "-vf",
+            ";".join(chain),
+            "-c:a",
+            "copy",
+        ]
+        argv += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "16",
+            "-bf",
+            "0",
+            "-level:v",
+            "5.2",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+        why = record.write_video(
+            argv + record.VIDEO_COLOUR_TAGS + record.MP4_FINAL, out, redact
+        )
     except OSError as e:
         why = str(redact(str(e)))
     finally:
         for path in (marks, script):
             path.unlink(missing_ok=True)
-    return said if why is None else said | {"drawn": False, "why": f"the video has no fingers in it: {why}"}
+    return (
+        said
+        if why is None
+        else said | {"drawn": False, "why": f"the video has no fingers in it: {why}"}
+    )

@@ -1105,7 +1105,7 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def write_video(argv, out, redact):
+def write_video(argv, out, redact) -> str | None:
     """ffmpeg ARGV (all but its output) into OUT/video.mp4, whole or not at all: None, or why not"""
     part = Path(out) / 'video.writing.mp4'
     try:
