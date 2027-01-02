@@ -809,6 +809,7 @@ class LaunchExecStopPost(unittest.TestCase):
                                    '/core.json', '4' * 64, False, '/add', '5' * 64)
         sd_cmds = [c for c in captured if c and c[0] == 'systemd-run']
         self.assertEqual(len(sd_cmds), 1, captured)
+        self.assertIn('--service-type=notify', sd_cmds[0])   # so that the launcher hides itself only once systemd has taken it (frostline_launch.taken)
         return sd_cmds[0], ns
 
     def test_a_launch_puts_its_folders_of_an_earlier_kit_right(self) -> None:
