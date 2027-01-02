@@ -83,6 +83,23 @@ func TestParseTellsASuiteFromAFlowFile(t *testing.T) {
 	}
 }
 
+// A config's executionOrder is said not to be kept: a suite whose flows need each other would fail without a word of why.
+func TestASuiteSaysThatItDoesNotKeepTheOrder(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "a.yaml"), "appId: a\n---\n- back\n")
+	for text, want := range map[string]int{"flows: ['*']\n": 0, "executionOrder:\n  continueOnFailure: false\n  flowsOrder:\n    - a\n": 1} {
+		put(t, filepath.Join(dir, "config.yaml"), text)
+		o := suite.Options{Dir: dir, Config: filepath.Join(dir, "config.yaml")}
+		flows, err := suite.Select(&o)
+		if err != nil || len(flows) != 1 {
+			t.Fatalf("%q: %v, %v", text, flows, err)
+		}
+		if len(o.Notes) != want || want == 1 && (!strings.Contains(o.Notes[0], "executionOrder is not kept") || !strings.Contains(o.Notes[0], "--pin")) {
+			t.Errorf("%q: %q, want %d", text, o.Notes, want)
+		}
+	}
+}
+
 func TestSelectChoosesFlowsAsMaestroDoes(t *testing.T) {
 	dir := tree(t)
 	timings := filepath.Join(t.TempDir(), "summary.json")

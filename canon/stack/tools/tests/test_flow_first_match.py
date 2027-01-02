@@ -2,13 +2,12 @@
 highest window. Trees as a tap reads them: without the nameless windows, so most elements have no parent there."""
 
 import unittest
-from typing import Any
 
 from test_flow_maestro import F
 
 
 def node(
-    i: int, label: str, frame: list[float], parent: int = -1, **more: Any
+    i: int, label: str, frame: list[float], parent: int = -1, **more: object
 ) -> dict:
     x, y, w, h = frame
     return {
@@ -53,12 +52,13 @@ class FirstMatch(unittest.TestCase):
             node(11, "Delete", [150, 440, 60, 30], button=True, wi=1),
         ]
         self.assertEqual(taken(nodes, {"text": "Delete"}), 10)
-        hosted: dict[str, Any] = {"synthetic": "hosted", "button": True}
-        nodes.append(node(12, "Delete", [150, 500, 60, 30], hi=0, wi=0, **hosted))
-        nodes.append(node(13, "Delete", [150, 540, 60, 30], hi=1, wi=0, **hosted))
+        for i, hi in ((12, 0), (13, 1)):
+            frame = [150.0, 500 + 40 * hi, 60, 30]
+            nodes.append(node(i, "Delete", frame, button=True, hi=hi, wi=0))
+            nodes[-1]["synthetic"] = "hosted"
         self.assertEqual(taken(nodes, {"text": "Delete"}), 12)
-        question: dict[str, Any] = {"synthetic": "system-alert", "button": True}
-        nodes.append(node(14, "Delete", [150, 600, 60, 30], **question))
+        nodes.append(node(14, "Delete", [150, 600, 60, 30], button=True))
+        nodes[-1]["synthetic"] = "system-alert"
         self.assertEqual(taken(nodes, {"text": "Delete"}), 14)
 
     def test_what_is_covered_comes_last(self) -> None:

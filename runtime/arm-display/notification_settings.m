@@ -342,6 +342,16 @@ static void ns_call_block_empty(id block) {
     return YES;
 }
 
+/* The framework's own tables for the device's language, the best first. Apple names them by its old names (zh_CN for zh-Hans, pt_BR, en_GB, es_419, no for nb), so
+ * the language is not the folder's name: Foundation picks among the folders that are there, as for an app. Looked up by the language itself, a phone in
+ * Chinese or in Brazil's Portuguese asked in English. */
+static NSArray<NSString *> *ns_tables(NSString *base, NSString *lang) {
+    NSMutableArray *there = [NSMutableArray array];
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:base error:NULL])
+        if ([f.pathExtension isEqualToString:@"lproj"]) [there addObject:f.stringByDeletingPathExtension];
+    NSArray *best = there.count ? [NSBundle preferredLocalizationsFromArray:there forPreferences:@[lang]] : @[];
+    return [best arrayByAddingObjectsFromArray:@[lang, [lang componentsSeparatedByString:@"-"].firstObject ?: @"en", @"en", @"Base"]];
+}
 static NSString *ns_uns_string(NSString *key) {
     static NSBundle *b; static dispatch_once_t once;
     dispatch_once(&once, ^{ b = [NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/UserNotificationsServer.framework"]; });
@@ -359,7 +369,7 @@ static NSString *ns_uns_string(NSString *key) {
         if (dir) { [dirs addObject:dir]; [dirs addObject:[@"/Volumes/SystemRoot" stringByAppendingString:dir]]; }
         if (root) [dirs addObject:[@(root) stringByAppendingPathComponent:@"System/Library/PrivateFrameworks/UserNotificationsServer.framework"]];
         for (NSString *base in dirs) {
-            for (NSString *l in @[lang, [lang componentsSeparatedByString:@"-"].firstObject ?: @"en", @"en", @"Base"]) {
+            for (NSString *l in ns_tables(base, lang)) {
                 table = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/%@.lproj/Localizable.strings", base, l]];
                 if (table) { NSET_LOG("strings dir=%s lang=%s keys=%lu\n", base.UTF8String, l.UTF8String, (unsigned long)table.count); break; }
             }
