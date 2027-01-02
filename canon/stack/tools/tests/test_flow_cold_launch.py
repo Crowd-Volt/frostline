@@ -199,6 +199,7 @@ class PublicSelection(unittest.TestCase):
                 self.assertTrue(self.run_flow('--app', 'Example')['ok'])
                 self.up.assert_called_once()
                 self.relaunch.assert_not_called()
+                self.assertEqual(self.run_flow()['app']['name'], 'Example')   # by the flow's appId too: the spare phone's app is nobody's run
                 self.flow.write_text('appId: test.last\n---\n- launchApp\n')
                 with self.assertRaisesRegex(F.Fail, 'requires --app NAME or PATH'):   # nor does the last app run for a flow that names none: said before a step
                     self.run_flow()

@@ -12455,7 +12455,8 @@ def _flow_load(path, app_id=None, selected=None):
     if bad:
         raise FlowSpecError('flow config key(s) %s not supported by frostline test flow (supported: %s)'
                             % (', '.join(sorted(map(str, bad))), ', '.join(sorted(FLOW_HEADER_KEYS))))
-    cur = (s.get('app') or {}) if (s := read_session() or {}).get('state') not in ('ended', 'failed') else {}   # an ended session runs no app
+    s = read_session() or {}
+    cur = {} if s.get('state') in ('ended', 'failed') or _free_standby(s) else s.get('app') or {}   # an ended session and a phone kept ready run nobody's app
     f = fixture(cur)
     session_id = cur.get('bundle_id') or (cur.get('app') or {}).get('bundle_id') or (f.BUNDLE_ID if f else None)
     if selected is not None:
