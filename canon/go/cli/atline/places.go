@@ -15,25 +15,44 @@ import (
 // lineAfter is how far a line without code may stand for the next one with some.
 const lineAfter = 30
 
-// lineNear is the first line from WANT on that has code in FILE, 0 for none.
-func (o *object) lineNear(file string, want int) int {
-	best := 0
+// sources are the files that end in the name that was asked for.
+func (o *object) sources(file string) []string {
+	out := []string{}
 	for _, u := range o.units {
-		for _, r := range u.rows {
-			if r.stmt && !r.end && r.line >= want && r.line <= want+lineAfter && (best == 0 || r.line < best) && same(r.file, file) {
-				best = r.line
+		for i, r := range u.rows {
+			if (i == 0 || r.file != u.rows[i-1].file) && !slices.Contains(out, r.file) && same(r.file, file) {
+				out = append(out, r.file)
 			}
 		}
 	}
-	return best
+	return out
 }
 
-// places are where LINE of FILE begins, one for each function that was made of it.
+// near is the first line from WANT to MOST that the app comes by in FILE, and where: one place for each function that was made of it.
+func (o *object) near(file string, want, most int) (int, []linelook.Place) {
+	lines := []int{}
+	for _, u := range o.units {
+		for _, r := range u.rows {
+			if r.stmt && !r.end && r.line >= want && r.line <= most && r.file == file {
+				lines = append(lines, r.line)
+			}
+		}
+	}
+	slices.Sort(lines)
+	for _, line := range slices.Compact(lines) {
+		if places := o.places(file, line); len(places) != 0 {
+			return line, places
+		}
+	}
+	return 0, nil
+}
+
+// places are where LINE of FILE begins.
 func (o *object) places(file string, line int) []linelook.Place {
 	out := []linelook.Place{}
 	for i := range o.units {
 		u := &o.units[i]
-		if !slices.ContainsFunc(u.rows, func(r row) bool { return r.line == line && same(r.file, file) }) {
+		if !slices.ContainsFunc(u.rows, func(r row) bool { return r.line == line && r.file == file }) {
 			continue
 		}
 		reader := o.data.Reader()
@@ -58,7 +77,7 @@ func (o *object) places(file string, line int) []linelook.Place {
 				continue
 			}
 			if at, ok := u.first(ranges, file, line); ok {
-				if p, good := o.placeIn(u, e, at); good {
+				if p, good := o.placeIn(u, e, ranges, at, line); good {
 					out = append(out, p)
 				}
 			}
@@ -83,7 +102,8 @@ func within(ranges [][2]uint64, at uint64) bool {
 	return slices.ContainsFunc(ranges, func(r [2]uint64) bool { return at >= r[0] && at < r[1] })
 }
 
-// first is the first address of the line in a function, behind its prologue: before that neither its frame nor its arguments are there.
+// first is the first address of the line in a function, behind its prologue: before that neither its frame nor its arguments are there. The line of the
+// `func` itself is all prologue, and stands for where its body begins.
 func (u *unit) first(ranges [][2]uint64, file string, line int) (uint64, bool) {
 	start := uint64(math.MaxUint64)
 	for _, r := range u.rows {
@@ -91,24 +111,35 @@ func (u *unit) first(ranges [][2]uint64, file string, line int) (uint64, bool) {
 			start = min(start, r.at)
 		}
 	}
-	if start == math.MaxUint64 {
+	head := start != math.MaxUint64
+	if !head {
 		start = ranges[0][0]
 	}
+	before := false
 	for _, r := range u.rows {
-		if r.stmt && !r.end && r.line == line && r.at >= start && within(ranges, r.at) && same(r.file, file) {
+		if r.end || r.line != line || r.file != file || !within(ranges, r.at) {
+			continue
+		}
+		if r.stmt && r.at >= start {
 			return r.at, true
 		}
+		before = before || r.at < start
 	}
-	return 0, false
+	return start, head && before
 }
 
-func (o *object) placeIn(u *unit, function *dwarf.Entry, at uint64) (linelook.Place, bool) {
+func (o *object) placeIn(u *unit, function *dwarf.Entry, ranges [][2]uint64, at uint64, line int) (linelook.Place, bool) {
 	symbol, start := o.symbol(at)
-	p := linelook.Place{Image: o.image, Symbol: strings.TrimPrefix(symbol, "_"), Offset: at - start, Frame: 29, Vars: []linelook.Variable{}}
-	if symbol == "" {
+	p := linelook.Place{Image: o.image, Object: o.path, Symbol: symbol, Offset: at - start, Frame: 29, Vars: []linelook.Variable{}}
+	i := slices.IndexFunc(ranges, func(r [2]uint64) bool { return at >= r[0] && at < r[1] })
+	if symbol == "" || i < 0 {
 		return p, false
 	}
-	p.Symbol = symbol
+	code, ok := o.code(start, ranges[i][1], at)
+	if !ok {
+		return p, false
+	}
+	p.Code = code
 	if base, ok := function.Val(dwarf.AttrFrameBase).([]byte); ok && len(base) == 1 && base[0] >= 0x50 && base[0] < 0x70 {
 		p.Frame = int(base[0] - 0x50)
 	}
@@ -146,8 +177,8 @@ func (o *object) placeIn(u *unit, function *dwarf.Entry, at uint64) (linelook.Pl
 			}
 			continue
 		}
-		if strings.HasPrefix(name, "$") {
-			continue
+		if strings.HasPrefix(name, "$") || e.Tag == dwarf.TagVariable && declared(e) >= line {
+			continue // the line comes before its first value, and what lies there is anything
 		}
 		one := linelook.Variable{Name: name, Expr: hex.EncodeToString(where), Type: o.typeOf(e)}
 		if i := slices.IndexFunc(p.Vars, func(v linelook.Variable) bool { return v.Name == name }); i >= 0 {
@@ -163,6 +194,11 @@ func (o *object) placeIn(u *unit, function *dwarf.Entry, at uint64) (linelook.Pl
 		}
 	}
 	return p, true
+}
+
+func declared(e *dwarf.Entry) int {
+	line, _ := e.Val(dwarf.AttrDeclLine).(int64)
+	return int(line)
 }
 
 // location is the expression that finds a variable at an address, nil when it is nowhere there.

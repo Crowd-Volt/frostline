@@ -1491,8 +1491,8 @@
   },
   "runtime/linux-ui-observer/line_look.m": {
    "offset": {
-    "count": 8,
-    "digest": "8427e7121f7e121eea17b32ec0a7541eb0e2b732041a73ea8886b96915b16c68"
+    "count": 18,
+    "digest": "e034624538a1806e44334c3380fe86d22baf1dc4ccae7fe338a61c6b3759e1c2"
    }
   },
   "runtime/linux-ui-observer/passthrough_gate.m": {
@@ -1551,6 +1551,12 @@
    "version": {
     "count": 1,
     "digest": "48a88c3c08cd4f433e468281e9ae08af3d42149c242a0642b2b86a2829ca35a8"
+   }
+  },
+  "runtime/linux-ui-observer/swift_value.m": {
+   "offset": {
+    "count": 10,
+    "digest": "e222d0e6d6e7405bbfb2622c0960053aa248880337a8a7f414034d81f95f02bd"
    }
   },
   "runtime/linux-ui-observer/vmc_qos_guard.m": {

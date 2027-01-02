@@ -383,7 +383,7 @@ func commandReadHelper(file, function string) bool {
 		"cli/appium/products.go:writeFile",                           // host: creates a new file (O_EXCL) in this run's own stage
 		"cli/appium/listeners.go:Listeners",                          // host: the kernel's /proc/net/tcp and tcp6 tables (who listens on a port)
 		"cli/compare/approve.go:LoadApprovals",                       // host: the reviewer's own approvals file
-		"cli/atline/object.go:readSome",                              // host: the object files of the caller's own build, only parsed
+		"cli/atline/object.go:regular",                               // host: the object files of the caller's own build, only parsed
 		"cli/compare/bundle.go:ValidateBundle",                       // host: the caller's own .app bundle
 		"cli/compare/flow.go:readFlow",                               // host: the caller's own flow file
 		"cli/compare/flow.go:copyTree",                               // host: the caller's own flow tree

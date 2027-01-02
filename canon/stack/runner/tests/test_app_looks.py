@@ -14,6 +14,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[4]
 OBSERVER = REPO / 'runtime' / 'linux-ui-observer'
 PROFILE, MEMORY, TASKS = ((OBSERVER / name).read_text() for name in ('cpu_profile.m', 'app_memory.m', 'background_tasks.m'))
+LINE, VALUE = ((OBSERVER / name).read_text() for name in ('line_look.m', 'swift_value.m'))
 TEXT_INPUT = (REPO / 'runtime' / 'app-runner' / 'text_input.m').read_text()
 RUN = (REPO / 'runtime' / 'app-runner' / 'run.py').read_text()
 ALLOCATES = re.compile(r'\b(malloc|calloc|realloc|free|strdup|printf|NSLog|dispatch_\w+|pthread_mutex_lock|os_unfair_lock_lock)\(|@"|@\[|@\{|\[[A-Za-z_]+ [a-z]')
@@ -127,10 +128,42 @@ class WhoNobodyCameFor(unittest.TestCase):
         self.assertLess(start.index('unmark();'), start.index('marks[0] = mark('))
 
 
+class ALineOfTheSource(unittest.TestCase):
+    """`device at`: the app goes on as if nobody had looked"""
+
+    def test_no_signal_takes_part(self):
+        """each pass wrote `native-fault signal=5`, and autopsy called it the app's crash; a crash reporter started between two looks could call ours"""
+        self.assertNotRegex(LINE, r'\bsigaction\b|\bSIG[A-Z]+\b|__builtin_trap|ucontext')
+
+    def test_nothing_of_the_app_is_asked(self):
+        """a `description` that took the lock held at that line hung the app for good, and one that read a value half changed ended it"""
+        for source in (LINE, VALUE):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.DOTALL)
+            self.assertNotRegex(code, r'ss4dump|_dump|dumpSnapshot|[dD]ebugDescription|customMirror|\bdescription\b')
+
+    def test_the_branch_stays_while_others_read(self):
+        """with four threads one pass was counted three times: while one read, another's step put the instruction back"""
+        passed = body(LINE, 'fl_line_passed')
+        self.assertNotIn('put(', passed)
+        self.assertNotIn('takeOut(', passed)
+        self.assertIn('taken += take;', passed)
+
+    def test_every_read_asks_the_kernel_first(self):
+        """a variable before its first value holds any number"""
+        self.assertIn('vm_read_overwrite(', body(LINE, 'get'))
+        self.assertIn('vm_read_overwrite(', body(VALUE, 'get'))
+
+    def test_another_build_is_refused_before_anything_is_changed(self):
+        arm = body(LINE, 'arm')
+        self.assertLess(arm.index('return named ? @"other-build" : @"no-function"'), arm.index('stubAt('))
+        self.assertLess(arm.index('offset / 4 >= [p[@"code"][@"words"]'), arm.index('stubAt('))
+        self.assertIn('sameCode(', body(LINE, 'functionOf'))
+
+
 class Wiring(unittest.TestCase):
     def test_a_truth_value_is_sent_as_one(self):
         """a comparison is an int in C, and the core refused the whole answer for the 0 that came out (the first try on a phone)"""
-        for source in (PROFILE, MEMORY):
+        for source in (PROFILE, MEMORY, LINE):
             self.assertNotRegex(source, r'@\([^@;?]*(?:[<>]=?|==|!=|&&|\|\|)[^@;?]*\)[,}]')
 
     def test_built_and_called(self):

@@ -715,11 +715,11 @@ frostline report --out /tmp    # one file to attach to a bug report
 When an app ends right at its start, the run also keeps the screen as the app left it, `last-picture.png`. `up` and `autopsy` name it.
 It stays in the run's folder and goes when the run goes; `report` does not take it.
 
-**See what the variables hold at a line.** `device at` is a breakpoint without a debugger. The app stops at the line for the few milliseconds
+**See what the variables hold at a line.** `device at` is a breakpoint without a debugger. The app waits at the line for the few milliseconds
 that reading takes, and runs on. You get the variables there and who called:
 
 ```sh
-frostline device at Cart.swift:42 --tap "Add"      # sets the breakpoint, taps, and prints what the line saw
+frostline device at Cart.swift:42 --tap "Add"      # taps as soon as the app looks there, and prints what the line saw
 frostline device at Cart.swift:42 --times 5        # five passes, for instance of a loop
 ```
 
@@ -729,12 +729,14 @@ Cart.swift:42 in Shop.Cart.add(_: Shop.Item, times: Swift.Int) -> Swift.Double
     name: "milk"
     price: 1.25
   n = 0
-  sum = 0.0
+  sum = 0
   called from ShopView.swift:17 in closure #1 () -> () in Shop.ShopView.body.getter
 ```
 
 It works for Swift, also in closures, generic and async functions, and needs a Debug build on the machine that built it: the line is found in the
-build's own debug information, which your command reads and the service never sees. What the compiler does not keep at that line is not listed.
+build's own debug information, which your command reads and the service never sees. What the compiler does not keep at that line is not listed,
+nor is a variable that gets its first value there or later. Values are read field by field, and nothing of your app runs for it: a `description` of
+your own is not asked. When the app that runs is another build than the one on the disk, the command says so.
 
 **When iOS itself lacks something.** Most of iOS's own services start when your app asks for them, a few seconds of work the first time, and
 end by themselves when nobody asks any more. Some never start here: what reports to Apple, what needs a radio, a car, a watch or an Apple

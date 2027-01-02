@@ -131,6 +131,7 @@ type stepAnswer struct {
 	Error   string            `json:"error"`
 	Message string            `json:"message"`
 	Next    string            `json:"next"`
+	Who     string            `json:"who"`
 	Objects []linelook.Object `json:"objects"`
 	Hits    []linelook.Hit    `json:"hits"`
 	OK      bool              `json:"ok"`
@@ -155,7 +156,7 @@ func step(ctx context.Context, invoke Invoke, args ...string) (stepAnswer, *Prob
 	return got, nil
 }
 
-// Run looks at the line: where it is, by the build's debug information; then the breakpoint; then what was seen.
+// Run looks at the line: where it is, by the build's debug information; then the app is told to look there; then what was seen.
 func Run(ctx context.Context, o *Options, invoke Invoke) (Answer, *Problem) {
 	out := Answer{Schema: "frostline.device at/1", Cmd: "device at", File: path.Base(o.File), Hits: []Seen{}}
 	at := o.File + ":" + strconv.Itoa(o.Line)
@@ -163,32 +164,33 @@ func Run(ctx context.Context, o *Options, invoke Invoke) (Answer, *Problem) {
 	if problem != nil {
 		return out, problem
 	}
-	opened := &build{deadline: time.Now().Add(lookFor)}
-	line, places, problem := opened.find(from.Objects, o)
+	seen, problem := find(from.Objects, o)
 	if problem != nil {
 		return out, problem
 	}
+	line, places := seen.line, seen.places
 	here := path.Base(o.File) + ":" + strconv.Itoa(line)
 	plan, err := json.Marshal(&linelook.Plan{Places: places, Times: o.Times})
 	if err != nil {
 		return out, &Problem{Kind: "device-failed", Message: err.Error(), Code: 1}
 	}
 	wait, times := strconv.FormatFloat(o.Seconds, 'f', -1, 64), strconv.Itoa(o.Times)
-	if _, problem = step(ctx, invoke, "device", "at", at, "--step", "set", "--places", string(plan), "--times", times, "--timeout", wait); problem != nil {
+	set, problem := step(ctx, invoke, "device", "at", at, "--step", "set", "--places", string(plan), "--times", times, "--timeout", wait)
+	if problem != nil {
 		return out, problem
 	}
 	if o.Tap != "" {
 		if _, problem = step(ctx, invoke, "tap", o.Tap); problem != nil {
-			_, _ = step(ctx, invoke, "device", "at", at, "--step", "take", "--timeout", "0")
+			_, _ = step(ctx, invoke, "device", "at", at, "--step", "take", "--places", set.Who, "--timeout", "0")
 			return out, problem
 		}
 	}
-	got, problem := step(ctx, invoke, "device", "at", at, "--step", "take", "--timeout", wait)
+	got, problem := step(ctx, invoke, "device", "at", at, "--step", "take", "--places", set.Who, "--timeout", wait)
 	if problem != nil {
 		return out, problem
 	}
 	if len(got.Hits) == 0 {
-		next := nextstep.Words("name what brings the app there with --tap: it is tapped as soon as the breakpoint is set")
+		next := nextstep.Words("name what brings the app there with --tap: it is tapped as soon as the app looks there")
 		if o.Tap != "" {
 			next = nextstep.Frostline("look")
 		}
@@ -196,67 +198,120 @@ func Run(ctx context.Context, o *Options, invoke Invoke) (Answer, *Problem) {
 	}
 	out.OK, out.Line = true, line
 	for i := range got.Hits {
-		out.Hits = append(out.Hits, opened.seen(&got.Hits[i]))
+		out.Hits = append(out.Hits, seen.pass(&got.Hits[i]))
 	}
 	return out, nil
 }
 
-// build is what was opened of it.
-type build struct {
-	deadline time.Time
-	files    []*object
+// found is where the line is, and the objects that know of its file.
+type found struct {
+	places []linelook.Place
+	files  []*object
+	line   int
 }
 
-// find opens the object files until one has the line. Those whose source the linker names so come first.
-func (b *build) find(all []linelook.Object, o *Options) (int, []linelook.Place, *Problem) {
-	missing, without, have := "", 0, 0
-	inFile := false
+// find goes through the object files. A file of the same name in two folders is asked about: one of the two would be told as the other.
+func find(all []linelook.Object, o *Options) (found, *Problem) {
+	out, opened := found{}, &build{}
+	defer opened.close()
+	missing, have, looked := "", 0, 0
+	sources := []string{}
+	deadline := time.Now().Add(lookFor)
 	for _, one := range all {
-		if time.Now().After(b.deadline) {
+		if time.Now().After(deadline) {
 			break
 		}
-		file, err := open(one[0], one[1])
-		switch {
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission):
+		looked++
+		files, err := opened.open(one, o.File)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 			if missing == "" {
 				missing = one[1]
 			}
 			continue
-		case err != nil:
-			without++
-			continue
 		}
-		have++
-		b.files = append(b.files, file)
-		inFile = inFile || file.has(o.File)
-		line := file.lineNear(o.File, o.Line)
-		if line == 0 {
-			continue
+		if err == nil || errors.Is(err, errOther) {
+			have++
 		}
-		if places := file.places(o.File, line); len(places) != 0 {
-			return line, places[:min(len(places), linelook.PlacesMost)], nil
+		for _, file := range files {
+			for _, source := range file.sources(o.File) {
+				if !slices.Contains(sources, source) {
+					sources = append(sources, source)
+				}
+				out.add(file, source, o.Line)
+			}
 		}
+	}
+	switch {
+	case len(sources) > 1 && !slices.Contains(sources, o.File):
+		return out, &Problem{
+			Kind: "usage", Code: 2, Next: nextstep.Frostline("device", "at", shortest(sources, 0)+":"+strconv.Itoa(o.Line)),
+			Message: "The app has more than one file of this name: " + strings.Join(sources[:min(len(sources), 4)], ", ") + ". Say which, by a part of its folder.",
+		}
+	case out.line != 0:
+		out.places = out.places[:min(len(out.places), linelook.PlacesMost)]
+		return out, nil
 	}
 	p := &Problem{Kind: "not-found", Code: 1, Next: nextstep.Help("device at")}
 	switch {
-	case inFile:
+	case len(sources) != 0:
 		p.Message = fmt.Sprintf("%s has no code at line %d or in the %d lines after it.", path.Base(o.File), o.Line, lineAfter)
 	case len(all) == 0:
 		p.Message = "The program does not say what it was built from: it was stripped, or is no build of yours. Start a Debug build."
+	case looked < len(all):
+		p.Message = fmt.Sprintf("The app was built from %d files. %d of them were read in %g s, and none was made of %s.", len(all), looked, lookFor.Seconds(), o.File)
 	case have == 0 && missing != "":
 		p.Message = "The folder where the app was built is not on this machine, or is gone: " + missing + ". Build here, or ask on the machine that built it."
-	case have == 0 && without != 0:
+	case have == 0:
 		p.Message = "The build has no debug information. Make a Debug build (flb build --config Debug), or compile with -g."
 	case missing != "":
 		p.Message = "No code of " + path.Base(o.File) + " was found, and a part of the build is not on this machine: " + missing + "."
 	default:
 		p.Message = "The app that runs was not built from a file " + o.File + "."
 	}
-	return 0, nil, p
+	return out, p
 }
 
-// seen is one pass with the callers' source lines, as far as the build is open.
-func (b *build) seen(h *linelook.Hit) Seen {
+// add puts in where FILE has the line, when none before it has a nearer one.
+func (f *found) add(file *object, source string, want int) {
+	f.files = append(f.files, file)
+	most := want + lineAfter
+	if f.line != 0 {
+		most = f.line
+	}
+	line, places := file.near(source, want, most)
+	if line == 0 {
+		return
+	}
+	if line != f.line {
+		f.line, f.places = line, nil
+	}
+	for i := range places { // code that several files have is in the program once
+		one := &places[i]
+		if !slices.ContainsFunc(f.places, func(p linelook.Place) bool {
+			return p.Image == one.Image && p.Symbol == one.Symbol && p.Offset == one.Offset && !private(p.Symbol)
+		}) {
+			f.places = append(f.places, *one)
+		}
+	}
+}
+
+// private says that two files may each have a function of this name: one of C's or C++'s, or a closure of a name that Swift did not make unique.
+func private(symbol string) bool { return !strings.HasPrefix(symbol, "_$s") }
+
+// shortest is the end of the nth path that none of the others has.
+func shortest(all []string, nth int) string {
+	parts := strings.Split(all[nth], "/")
+	for n := 2; n < len(parts); n++ {
+		end := strings.Join(parts[len(parts)-n:], "/")
+		if !slices.ContainsFunc(all, func(other string) bool { return other != all[nth] && same(other, end) }) {
+			return end
+		}
+	}
+	return all[nth]
+}
+
+// pass is one time that the app came by, with the callers' source lines as far as their files were opened.
+func (f *found) pass(h *linelook.Hit) Seen {
 	out := Seen{Vars: h.Vars, Thread: h.Thread, Callers: []Step{}}
 	if h.Main {
 		out.Thread = "main"
@@ -265,12 +320,6 @@ func (b *build) seen(h *linelook.Hit) Seen {
 	}
 	if out.Vars == nil {
 		out.Vars = []linelook.Value{}
-	}
-	for i := range out.Vars {
-		if v := out.Vars[i].Value; v != nil {
-			plain := tidy(*v)
-			out.Vars[i].Value = &plain
-		}
 	}
 	for i, c := range h.Callers {
 		if i == 0 {
@@ -281,7 +330,7 @@ func (b *build) seen(h *linelook.Hit) Seen {
 			continue
 		}
 		one := Step{In: c.Name}
-		for _, file := range b.files {
+		for _, file := range f.files {
 			if name, line := file.lineOf(c.Symbol, c.Offset); line != 0 {
 				one.File, one.Line = path.Base(name), line
 				break
@@ -290,11 +339,6 @@ func (b *build) seen(h *linelook.Hit) Seen {
 		out.Callers = append(out.Callers, one)
 	}
 	return out
-}
-
-// has says that something in the object was made of this source file.
-func (o *object) has(file string) bool {
-	return slices.ContainsFunc(o.units, func(u unit) bool { return slices.ContainsFunc(u.rows, func(r row) bool { return same(r.file, file) }) })
 }
 
 // Words are the answer for a person.

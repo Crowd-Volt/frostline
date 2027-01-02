@@ -7,16 +7,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"slices"
 )
 
 // What one call may ask for and what an answer may hold: the observer's own bounds are the same or smaller.
 const (
-	PlacesMost  = 16
-	VarsMost    = 60
-	TimesMost   = 20
-	CallersMost = 24
-	ObjectsMost = 4000
-	textMost    = 4000
+	PlacesMost   = 16
+	VarsMost     = 60
+	TimesMost    = 20
+	CallersMost  = 24
+	ObjectsMost  = 4000
+	WordsMost    = 1 << 18 // instructions of one function
+	GenericsMost = 2
+	textMost     = 4000
+	typeMost     = 2000
 )
 
 // Plan is where the app is looked at.
@@ -28,11 +33,21 @@ type Plan struct {
 // Place is one address: this far into a function of an image.
 type Place struct {
 	Image    string     `json:"image"`
+	Object   string     `json:"object"` // the file it was made from, as the linker named it
 	Symbol   string     `json:"symbol"`
 	Generics []string   `json:"generics,omitempty"` // expressions for the types a generic function was called with
 	Vars     []Variable `json:"vars"`
+	Code     Code       `json:"code"`
 	Offset   uint64     `json:"offset"`
 	Frame    int        `json:"frame"` // the register that holds the frame
+}
+
+// Code is what the function's instructions were when they were compiled: a program of another build is told by it. Skip has a bit for each that the
+// linker writes anew, and Sum is FNV-1a over the others.
+type Code struct {
+	Skip  string `json:"skip"`
+	Sum   string `json:"sum"`
+	Words uint64 `json:"words"`
 }
 
 // Variable is one that can be read there: its name, where it is (a DWARF expression), and what it is.
@@ -96,19 +111,27 @@ func (p *Plan) Good() bool {
 	if len(p.Places) == 0 || len(p.Places) > PlacesMost || p.Times < 1 || p.Times > TimesMost {
 		return false
 	}
-	for i := range p.Places {
-		one := &p.Places[i]
-		if one.Image == "" || one.Symbol == "" || !short(one.Image, one.Symbol) || one.Offset&3 != 0 || one.Offset > 1<<30 || one.Frame < 0 || one.Frame > 31 || len(one.Vars) > VarsMost || !inHex(one.Generics...) {
-			return false
-		}
-		for _, v := range one.Vars {
-			if v.Name == "" || !short(v.Name, v.Type) || !inHex(v.Expr) {
-				return false
-			}
-		}
-	}
-	return true
+	return !slices.ContainsFunc(p.Places, func(one Place) bool { return !one.good() })
 }
+
+func (p *Place) good() bool {
+	if p.Image == "" || p.Symbol == "" || p.Object == "" || !short(p.Image, p.Symbol, p.Object) || p.Frame < 0 || p.Frame > 31 {
+		return false
+	}
+	if p.Code.Words == 0 || p.Code.Words > WordsMost || p.Offset&3 != 0 || p.Offset/4 >= p.Code.Words || len(p.Code.Sum) != 16 || !inHex(textMost, p.Code.Sum) {
+		return false // the place lies in the function
+	}
+	if uint64(len(p.Code.Skip)) != (p.Code.Words+7)/8*2 || !inHex(WordsMost/4, p.Code.Skip) {
+		return false
+	}
+	return len(p.Vars) <= VarsMost && len(p.Generics) <= GenericsMost && inHex(textMost, p.Generics...) &&
+		!slices.ContainsFunc(p.Vars, func(v Variable) bool {
+			return v.Name == "" || !short(v.Name) || len(v.Type) > typeMost || !typeName.MatchString(v.Type) || !inHex(textMost, v.Expr)
+		})
+}
+
+// typeName is a mangled name of Swift's without the bytes that stand for an address, or one of C's: nothing else is handed to Swift's runtime.
+var typeName = regexp.MustCompile(`^[A-Za-z0-9_$.]*$`)
 
 func short(texts ...string) bool {
 	for _, t := range texts {
@@ -119,9 +142,9 @@ func short(texts ...string) bool {
 	return true
 }
 
-func inHex(texts ...string) bool {
+func inHex(most int, texts ...string) bool {
 	for _, t := range texts {
-		if _, err := hex.DecodeString(t); err != nil || t == "" || len(t) > textMost {
+		if _, err := hex.DecodeString(t); err != nil || t == "" || len(t) > most {
 			return false
 		}
 	}

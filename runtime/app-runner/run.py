@@ -12998,8 +12998,8 @@ def main(config=DEFAULT_CONFIG):
                 record['haptics'] = {'source_sha256': sha(observer_o2('haptics-compile', 'haptics.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device haptics',
                     'mechanism': "one of ours before UIKit's public feedback methods and, in the app's own import tables, before AudioToolbox's vibration"}
                 # What the app's variables hold at a line of its source, for `frostline device at`. Nothing is changed until somebody asks.
-                record['line_look'] = {'source_sha256': sha(observer_o2('line-look-compile', 'line_look.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device at',
-                    'mechanism': "a breakpoint instruction at the line, and the app's own signal handler that reads there and takes it out again"}
+                record['line_look'] = {'source_sha256': sha(observer_o2('line-look-compile', 'line_look.m')), 'values_sha256': sha(observer_o2('swift-value-compile', 'swift_value.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib', 'command': 'device at',
+                    'mechanism': "the instruction at the line becomes a branch to ours, which reads the variables by Swift's own record of their types, does what it did and goes on"}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')

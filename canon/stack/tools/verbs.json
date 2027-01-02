@@ -10333,7 +10333,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "tap this control when the breakpoint is set, and then wait for the line",
+     "help": "tap this control as soon as the app looks there, and then wait for the line",
      "metavar": "LABEL",
      "const": null,
      "reach": "none"
@@ -10389,7 +10389,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "for --step set: where the line is, as the command worked it out",
+     "help": "for --step set: where the line is, as the command worked it out. For --step take: the word that set answered",
      "metavar": "JSON",
      "const": null,
      "reach": "none"
@@ -10412,7 +10412,7 @@
    "cli": {
     "prog": "frostline device at",
     "description": null,
-    "epilog": "examples:\n  frostline device at Cart.swift:42 --tap \"Add\"   (what the variables hold there, and who called it)\n  frostline device at Cart.swift:42 --times 5   (waits for five passes of a loop)\nThe app runs on: it stops for the few milliseconds that the reading takes, and no debugger is attached. It works for Swift, in functions, closures and async functions of your own app. The build needs its debug information, and the folder where it was built: a Debug build of Xcode or flb has both, on the machine that made it. What the compiler keeps nowhere at that line is not listed; a Release build keeps little.",
+    "epilog": "examples:\n  frostline device at Cart.swift:42 --tap \"Add\"   (what the variables hold there, and who called it)\n  frostline device at Cart.swift:42 --times 5   (waits for five passes of a loop)\nThe app runs on: it waits for the few milliseconds that the reading takes, and no debugger is attached. Values are read field by field: a description of your own is not asked. It works for Swift, in functions, closures and async functions of your own app. The build needs its debug information, and the folder where it was built: a Debug build of Xcode or flb has both, on the machine that made it. What the compiler keeps nowhere at that line is not listed; a Release build keeps little.",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
