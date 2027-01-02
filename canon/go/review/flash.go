@@ -265,7 +265,7 @@ func (j *judge) flashes(before, after []*side) ([]string, error) {
 		if s.slides {
 			says = "Something else stands on the page for " + seconds(s.held) + " while it slides in. The old version never shows it."
 		}
-		j.add(0, &found{at: i + 1, restless: !again, raw: raw{kind: Flash, what: "A flash on the way to “" + clipped(j.out.Screens[i+1].Title, 60) + "”", was: "never there", now: "there for " + seconds(s.held),
+		j.add(0, &found{at: i + 1, restless: !again, once: !again, raw: raw{kind: Flash, what: "A flash on the way to “" + clipped(j.out.Screens[i+1].Title, 60) + "”", was: "never there", now: "there for " + seconds(s.held),
 			key: "flash " + strconv.Itoa(i), after: s.box(), says: says}})
 		if again {
 			j.show(i, plays[0].shots[s.shot].png)

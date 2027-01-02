@@ -42,8 +42,11 @@ func cart(line string) reviewtest.Shown {
 type buildOf struct {
 	fails    string // the steps stop here
 	troubles string // a JSON list
+	ran      string // a JSON list of lists: what the app says ran
 	second   reviewtest.Shown
+	later    reviewtest.Shown // what comes in its third play and after, nil: the same
 	effect   float64
+	plays    int
 	crashes  bool // the app ends after the tap
 	noStart  bool // the app ends before its first screen
 	ownCheck bool // Frostline's own check of its files ends the start
@@ -171,10 +174,14 @@ func (b *box) run(device, script string) ([]byte, int) {
 		b.ownCheck--
 		q = &buildOf{second: q.second, crashes: true, ownCheck: true}
 	}
+	second := q.second
+	if q.plays++; q.plays > 2 && q.later != nil {
+		second = q.later
+	}
 	mark := markText.FindStringSubmatch(script)[1]
 	stepped, short := placesAt.FindStringSubmatch(script)[1] != "null", untilAt.FindStringSubmatch(script)[1] != "null"
 	b.keep(run, reviewtest.Still(shop()))
-	tap := reviewtest.To(shop(), q.second)
+	tap := reviewtest.To(shop(), second)
 	if q.crashes {
 		tap = reviewtest.Still(shop())
 	}
@@ -187,7 +194,7 @@ func (b *box) run(device, script string) ([]byte, int) {
 		tap.Slide = []float64{1, 0.5, 0, 0}
 	}
 	b.keep(run, tap)
-	tale := fmt.Sprintf(`{"short":%t,"at":[[100,320]],"did":[{"verb":"tap","target":"Cart"}],"effect":[%g],"troubles":%s}`, short, q.effect, pick(q.troubles, "[]"))
+	tale := fmt.Sprintf(`{"short":%t,"at":[[100,320]],"did":[{"verb":"tap","target":"Cart"}],"effect":[%g],"ran":%s,"troubles":%s}`, short, q.effect, pick(q.ran, "[]"), pick(q.troubles, "[]"))
 	reply := map[string]any{"ok": true, "run_id": run, "stdout": "a line of the steps\n" + mark + tale + "\n"}
 	switch {
 	case q.crashes:
@@ -197,7 +204,7 @@ func (b *box) run(device, script string) ([]byte, int) {
 	case q.fails != "":
 		reply["ok"], reply["error"], reply["message"] = false, "script-error", q.fails
 	case !short:
-		b.keep(run, reviewtest.Still(q.second))
+		b.keep(run, reviewtest.Still(second))
 	}
 	return said(reply), 0
 }
@@ -269,7 +276,8 @@ func TestTheSameBuildTwice(t *testing.T) {
 	}
 }
 
-// Without the movement, a flow in which nothing differs is played once: a second play only sees a difference again.
+// Without the movement, a flow in which nothing differs is played once: a second play only sees a difference again, and two more of the old version
+// whether it does that by itself.
 func TestAQuietFlowWithoutItsMovementIsPlayedOnce(t *testing.T) {
 	for name, q := range map[string]struct {
 		now   buildOf
@@ -286,7 +294,7 @@ func TestAQuietFlowWithoutItsMovementIsPlayedOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.Before.Plays != q.plays || a.After.Plays != q.plays || (len(a.Differences) == 0) != (q.plays == 1) || !slices.Contains(a.NotLooked, "How the screens move") {
+		if a.Before.Plays != q.plays*q.plays || a.After.Plays != q.plays || (len(a.Differences) == 0) != (q.plays == 1) || !slices.Contains(a.NotLooked, "How the screens move") {
 			t.Errorf("%s: %d and %d plays, %+v %q", name, a.Before.Plays, a.After.Plays, a.Differences, a.NotLooked)
 		}
 		// One play cannot see what comes only now and then, and the answer says so.
@@ -321,6 +329,12 @@ func TestWhatChangedIsSaidInBothForms(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Short(a, folder)
+	if by := a.Screens[1].By; by == nil || by.Label != "Cart" || by.Frame == nil || by.Point != [2]float64{100, 320} {
+		t.Errorf("the tap landed on %+v", by)
+	}
+	if got := fmt.Sprint(a.Screens[1].Words); got != "[[Your cart Two pears Pay] [Your cart Three pears Pay]]" {
+		t.Errorf("the words: %s", got)
+	}
 	if len(s.Surprises) != 1 || s.Surprises[0].Screen != "Your cart" || len(s.Surprises[0].Pictures) != 2 || !strings.HasPrefix(s.Says, "1 surprise") {
 		t.Fatalf("%+v", s)
 	}
@@ -329,6 +343,47 @@ func TestWhatChangedIsSaidInBothForms(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in\n%s", want, text)
 		}
+	}
+}
+
+// What the old version does by itself now and then can come twice on the new one by chance. Before it is a surprise, the old version is played twice more.
+func TestASurpriseIsHeldAgainstTwoMorePlaysOfTheOldVersion(t *testing.T) {
+	for name, q := range map[string]struct {
+		later     reviewtest.Shown
+		surprises int
+	}{
+		"the old one does it too": {cart("Three pears"), 0},
+		"the old one never does":  {nil, 1},
+	} {
+		b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears"), later: q.later, effect: 40, smooth: true}, "New": {second: cart("Three pears"), effect: 45, smooth: true}})
+		a, folder, err := b.review(request())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Count(review.Surprise) != q.surprises || a.Before.Plays != 4 || a.After.Plays != 2 {
+			t.Errorf("%s: %d and %d plays, %+v", name, a.Before.Plays, a.After.Plays, a.Differences)
+		}
+		if slices.ContainsFunc(a.Differences, func(d review.Difference) bool { return d.Once }) {
+			t.Errorf("%s: the old version did it: %+v", name, a.Differences)
+		}
+		if held, err := check(folder, nil); err != nil || !held.OK {
+			t.Errorf("%s: the answer does not hold: %+v %v", name, held, err)
+		}
+	}
+}
+
+// An app may say which parts of it ran. The answer has it by the screen it ran on the way to, and it is made again from the plays.
+func TestWhatTheNewAppSaysRanIsInTheAnswer(t *testing.T) {
+	b := newBox(t, map[string]*buildOf{"Old": {second: cart("Two pears"), smooth: true}, "New": {second: cart("Two pears"), smooth: true, ran: `[["p1"],["p2","p1","p2"],["beyond"]]`}})
+	a, folder, err := b.review(request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(a.Ran); got != "[[p1] [p2 p1]]" {
+		t.Errorf("%s", got)
+	}
+	if held, err := check(folder, nil); err != nil || !held.OK {
+		t.Errorf("the answer does not hold: %+v %v", held, err)
 	}
 }
 

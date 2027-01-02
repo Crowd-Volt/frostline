@@ -14,8 +14,9 @@ import (
 
 // Input is one step that changes the phone.
 type Input struct {
-	Verb   string `json:"verb"`
-	Target string `json:"target"`
+	At     *[2]float64 `json:"at,omitempty"` // where a tap landed, in points
+	Verb   string      `json:"verb"`
+	Target string      `json:"target"`
 }
 
 // into is an input in words: "tap Cart".
@@ -30,16 +31,17 @@ type Trouble struct {
 // Played is one play of one version. Takes holds one recording for the first screen, one for each input, and one for the last screen when
 // the steps got that far.
 type Played struct {
-	Stopped  *Stop     `json:"stopped"`
-	Takes    []*Take   `json:"-"`
-	Inputs   []Input   `json:"inputs"`
-	Effect   []float64 `json:"effect"` // for each input, ms from the input to the first change on the screen; below zero when nobody knows
-	Troubles []Trouble `json:"troubles"`
-	StepsAt  []bool    `json:"steps_at"` // of a stepped play, for each input in turn; none: all of them
-	Stepped  bool      `json:"stepped"`  // the screen's clock was moved on one frame at a time
-	Short    bool      `json:"short"`    // it ended on purpose after the input it was played for: it says nothing about the screens
-	Recorded bool      `json:"recorded"` // a script's own recordings: one for each step and none beside them
-	Kept     int       `json:"kept"`     // how many recordings it has; none when the app ended before its first screen
+	Stopped  *Stop      `json:"stopped"`
+	Takes    []*Take    `json:"-"`
+	Inputs   []Input    `json:"inputs"`
+	Effect   []float64  `json:"effect"` // for each input, ms from the input to the first change on the screen; below zero when nobody knows
+	Troubles []Trouble  `json:"troubles"`
+	Ran      [][]string `json:"ran,omitempty"` // what the app itself says ran (README: what ran), before the first input and after each
+	StepsAt  []bool     `json:"steps_at"`      // of a stepped play, for each input in turn; none: all of them
+	Stepped  bool       `json:"stepped"`       // the screen's clock was moved on one frame at a time
+	Short    bool       `json:"short"`         // it ended on purpose after the input it was played for: it says nothing about the screens
+	Recorded bool       `json:"recorded"`      // a script's own recordings: one for each step and none beside them
+	Kept     int        `json:"kept"`          // how many recordings it has; none when the app ended before its first screen
 }
 
 // Round is one way to look at both versions: as the app comes, in the dark, with large text, on a slow connection.
@@ -189,6 +191,7 @@ func Judge(meant []string, rounds []*Round) (*Answer, []Want, error) {
 			return nil, nil, err
 		}
 	}
+	j.ran(rounds)
 	if len(rounds) > 0 { // a script's own recordings are always one of each side, and it knows
 		j.out.single = len(rounds[0].Before) == 1 && len(rounds[0].After) == 1 && !rounds[0].After[0].Recorded
 	}
@@ -208,6 +211,20 @@ func Judge(meant []string, rounds []*Round) (*Answer, []Want, error) {
 		j.out.Differences[i].ID = fmt.Sprintf("d%d", i+1)
 	}
 	return j.out, j.wants, nil
+}
+
+// ran gathers what the new version says ran, by the screen it ran on the way to, over all plays. Without a word of it the answer has none.
+func (j *judge) ran(rounds []*Round) {
+	for _, r := range rounds {
+		for _, p := range r.After {
+			for i, names := range p.Ran {
+				for len(j.out.Ran) <= i {
+					j.out.Ran = append(j.out.Ran, []string{})
+				}
+				j.out.Ran[i] = unique(append(j.out.Ran[i], names...))
+			}
+		}
+	}
 }
 
 // furthest is how far something only moved. What went furthest comes first: it is mostly the cause, and the rest made room for it.
@@ -379,6 +396,38 @@ func (j *judge) round(n int, r *Round) error {
 	return nil
 }
 
+// mostWords is how many of a screen's words an answer keeps.
+const mostWords = 80
+
+// reads is every text of a screen once, without the phone's own.
+func (s *Screen) reads() []string {
+	out := []string{}
+	for i := range s.Tree {
+		if w := Plain(s.Tree[i].words(), 160); w != "" && len(out) < mostWords && !isSystem(s.Tree, i) && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// touched is the thing a tap landed on: the smallest one with words of its own under the finger.
+func touched(p *side, input int) *Touch {
+	if input >= len(p.Inputs) || input >= len(p.screens) || p.Inputs[input].At == nil {
+		return nil
+	}
+	at, tree := p.Inputs[input].At, p.screens[input].Tree
+	out := &Touch{Point: *at}
+	least := math.Inf(1)
+	for i := range tree {
+		f := &tree[i].Frame
+		if at[0] < f[0] || at[0] > f.right() || at[1] < f[1] || at[1] > f.bottom() || f.area() >= least || tree[i].words() == "" && tree[i].ID == "" || isSystem(tree, i) {
+			continue
+		}
+		least, out.Frame, out.Label = f.area(), f, Plain(tree[i].words(), 120)
+	}
+	return out
+}
+
 func (j *judge) titles(a, b *side) {
 	for i := range max(len(a.screens), len(b.screens)) {
 		row := ScreenRow{}
@@ -395,6 +444,16 @@ func (j *judge) titles(a, b *side) {
 			}
 			if i <= len(inputs) {
 				row.Into = inputs[i-1].into()
+				row.By = touched(a, i-1)
+				if by := touched(b, i-1); by != nil {
+					row.By = by
+				}
+			}
+		}
+		for n, s := range []*side{a, b} {
+			row.Words[n] = []string{}
+			if i < len(s.screens) {
+				row.Words[n] = s.screens[i].reads()
 			}
 		}
 		j.out.Screens = append(j.out.Screens, row)
@@ -435,7 +494,7 @@ func (j *judge) add(round int, f *found) {
 	}
 	j.merge[key] = len(j.out.Differences)
 	j.out.Differences = append(j.out.Differences, Difference{Group: group, Kind: kind, What: Plain(f.what, 120), Says: Plain(f.says, 300), Was: Plain(f.was, 200),
-		Now: Plain(f.now, 400), Names: plainNames(f.names), Screen: f.at, Screens: []int{f.at}, Rounds: []int{round}, Before: f.before, After: f.after})
+		Now: Plain(f.now, 400), Names: plainNames(f.names), Screen: f.at, Screens: []int{f.at}, Rounds: []int{round}, Before: f.before, After: f.after, Once: f.restless && f.once})
 }
 
 func plainNames(names []string) []string {
@@ -743,7 +802,7 @@ func (j *judge) troubles(round int, before, after []*side) int {
 			} else {
 				says = cause(says)
 			}
-			j.add(round, &found{at: at, restless: own, raw: raw{kind: t.Kind, what: what, was: "does not", now: says,
+			j.add(round, &found{at: at, restless: own, once: !had[key], raw: raw{kind: t.Kind, what: what, was: "does not", now: says,
 				key: "trouble " + shape(cause(t.Says)), says: Plain(says, 300)}})
 		}
 	}

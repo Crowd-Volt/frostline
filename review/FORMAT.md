@@ -96,3 +96,57 @@ A server may publish `/runs.json` listing the bundles it holds, newest first:
 ```json
 {"runs": [{"id": "5f1c…", "title": "ParityLab states", "app": "ParityLab", "revision": "9c7da19d2", "created": "…", "checkpoints": 6}]}
 ```
+
+# The one answer `frostline.review-moment/1`
+
+`pr/moment.py EVIDENCE` reads the evidence of `pr/play.py` ([pr/README.md](pr/README.md)) and writes one JSON object for whoever shows a change to a person: was the
+change reached, the one step where the two versions part, what else differs in order of harm, what was not checked. It is no part of the sealed evidence and can be made again from it.
+
+```json
+{
+  "format": "frostline.review-moment/1",
+  "state": "changed",
+  "reached": {"known": true, "yes": true, "marks": 12, "ran": 9, "never": [{"file": "src/cart.tsx", "line": 40, "in": "EmptyCart", "code": "return <Empty />"}], "stopped": null},
+  "changes": [{
+    "id": "f1-s3", "kind": "place", "harm": 2, "asked": "Back from Pay returns to the cart",
+    "flow": {"key": "01-pay-and-back", "name": "Pay and back", "file": "flows/pay.yaml"},
+    "step": 3, "way": [{"verb": "tap", "label": "Pay", "frame": [16, 700, 370, 50], "point": [201, 725], "screen": 1}],
+    "act": {"verb": "tap", "label": "Back", "frame": [16, 62, 44, 44], "point": [38, 84], "screen": 2},
+    "before": {"place": "/home", "title": "Home", "picture": "flows/01-pay-and-back/pictures/b3.png"},
+    "after": {"place": "/cart", "title": "Cart", "picture": "flows/01-pay-and-back/pictures/a3.png"},
+    "part": {"before": null, "after": null},
+    "says": "After “Back” the new version goes to Cart. The old one goes to Home.",
+    "with": ["“Total” is new."], "also": [], "plays": {"before": 4, "after": 2}
+  }],
+  "set_aside": [{"what": "A flash on the way to “Cart”", "why": "the old version does it too", "flow": "01-pay-and-back", "step": 1}],
+  "not_checked": ["Dark mode"],
+  "flows": {"played": 3, "through": 2}
+}
+```
+
+- `state` is the first that holds: `broke` (the new version ends, shows an error, or cannot finish steps that the old one finishes), `changed` (the two part somewhere), `not_reached`
+  (the changed code ran in no play, or nothing got far enough to tell), `same` (it ran, and nothing a person sees differs), `none` (there is no evidence to read).
+  A change that was not reached is `not_reached` also when something else differs: then `changes` is empty and the rest is in `set_aside`.
+- `reached.known` is false when nobody can tell: the app was not marked. `marks` are the places the change wrote and `ran` those that ran in the new version in any play; `never` names up to
+  twenty of the others. `stopped` is `{"flow", "step", "label", "says", "side"}` of the nearest flow that did not get to its end.
+- `changes`, the worst first, one for each cause. `kind` is one of `crash`, `error`, `dead` (a control that does nothing), `stuck` (the steps cannot go on), `place` (another page comes), `only_new`
+  (the old version cannot get here), `gone`, `new`, `text`, `look`, `moved`, `motion`, `slower`. `harm` is 0 for the worst and 9 for the least. `asked` is the sentence of the pull request that asks for it, or null.
+- `step` is the place of the screen in the flow's `review.json`. `act` is the input that led to it, null when it is the first screen; `way` are the inputs before, the link that opened the page first.
+  `label` is the thing's own words on the screen, never an id; it is empty when it has none, and `frame` and `point` (in points) say where it is.
+- `before` and `after` are the two ends of that step; one is null when that version never came there. `picture` is a file of the evidence. `place` is the name that the app gives its page
+  (`--place PREFIX`, the beginning of a label that holds it), null when it has none.
+- `part` is the box of what differs on each side, null when it is the whole screen. `with` are other differences of the same cause, `also` the other flows that show the same.
+- `set_aside` is what was seen and is not the change's doing, each with the reason. Nobody has to read it, and it is never dropped without a word.
+
+## What an app can say about itself
+
+- **What ran.** A line `frostline-ran: NAME NAME` in the app's JavaScript log (`nativeLoggingHook('frostline-ran: a', 1)` or `console.info`) is no error. `review.json` has it as `ran`: for each screen the
+  names that ran on the way to it, in any play of the new version. `--marks MARKS.json` (`{"marks": [{"id", "file", "line", "in", "code"}], "whole": true}`) says what the names stand for; `whole` says that every line of
+  the change that can run has a mark. Then a difference that shows before any of them ran is not the change's doing.
+- **Where it is.** An element whose label begins with the `--place` prefix names the page: `place:/cart`.
+
+## What earlier runs said
+
+`play.py --memory DIR` keeps a file for each flow: what came and went by itself on the old version, with its dates. A difference that two earlier runs saw the old version
+make by itself is set aside, with that reason, also when chance shows it twice on the new version and never in four plays of the old one. A crash, an error, a dead button, a stop and a slower page never are.
+What the new version did in one play and not in another is not kept, since a fault may look so. What nobody saw for 30 days is forgotten.

@@ -173,6 +173,15 @@ def _files(patch: str) -> list[str]:
     return re.findall(r'^(?:\+\+\+|---) [ab]/(\S+)', patch, re.M)
 
 
+def added(root: Path, old: list[Flow], patch: str) -> list[Flow]:
+    """The flows that the pull request brings: in the new checkout, touched by the change, and no file of the old one. The old app may stop in them, and how far it gets says
+    where the new path begins."""
+    root, have = root.resolve(), {f.shown for f in old}
+    paths = {t for f in _files(patch) if f.endswith(('.yaml', '.yml')) for t in ['/'.join(f.split('/')[k:]) for k in range(len(f.split('/')))]}
+    found = [f for f in find(root, []) if f.shown in paths or not patch]
+    return [f for f in found if f.shown not in have]
+
+
 def changed(patch: str, flows: list[Flow]) -> list[str]:
     """the flows that the pull request itself changes: the old ones are played, and a person is told"""
     touched = set(_files(patch))

@@ -435,7 +435,11 @@ func (p *player) share(side int, own *phone) bool {
 // attempt is one play of a side on its phone, on the app started fresh.
 func (p *player) attempt(ctx context.Context, side, round int, how plan) (*played, error) {
 	app := []string{p.r.Before, p.r.After}[side]
-	ph := p.phoneOf(side)
+	at := side
+	if how.other {
+		at = 1 - side
+	}
+	ph := p.phoneOf(at)
 	ph.turn.Lock()
 	defer ph.turn.Unlock()
 	s, err := ph.start(ctx, app, p.rounds[round].Name)
@@ -446,7 +450,7 @@ func (p *player) attempt(ctx context.Context, side, round int, how plan) (*playe
 	if err != nil {
 		if noRoom(err) {
 			ph.stop(ctx)
-			if p.share(side, ph) {
+			if p.share(at, ph) {
 				return nil, errShared
 			}
 		}
@@ -662,15 +666,24 @@ func (p *player) play(ctx context.Context) (*review.Answer, error) {
 			return nil, err
 		}
 	}
-	late := 0
+	late, held := 0, false
 	for asked := map[review.Want]bool{}; ; {
 		answer, wants, err := review.Judge(p.r.Meant, p.rounds)
 		if err != nil {
 			return nil, fmt.Errorf("sort the differences: %w", err)
 		}
 		wants = slices.DeleteFunc(wants, func(w review.Want) bool { return asked[w] })
-		if len(wants) == 0 {
+		if len(wants) == 0 && (held || answer.Stopped == nil && answer.Count(review.Surprise) == 0) {
 			return answer, nil
+		}
+		if len(wants) == 0 { // what the old version does by itself now and then can come twice on the new one by chance
+			held = true
+			p.job.log("something unexpected shows: the old version twice more, to see whether it does that by itself")
+			err = p.both(ctx, func(ctx context.Context, side int) error { return p.again(ctx, 0, 0, plan{other: side == 1}) })
+			if err != nil {
+				return nil, err
+			}
+			continue
 		}
 		for _, w := range wants {
 			asked[w] = true

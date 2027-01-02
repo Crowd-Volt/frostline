@@ -299,6 +299,7 @@ type told struct {
 	Effect   []float64         `json:"effect"`
 	Plain    []int             `json:"plain"` // the inputs that were to go frame by frame and did not
 	Troubles []review.Trouble  `json:"troubles"`
+	Ran      [][]string        `json:"ran"` // what the app says ran, before the first input and after each
 	Short    bool              `json:"short"`
 }
 
@@ -314,11 +315,30 @@ func (t *told) points() []point {
 	return out
 }
 
+// ran is what the app says ran, without what no name can be: its words go into an answer.
+func (t *told) ran() [][]string {
+	some := false
+	out := make([][]string, min(len(t.Ran), len(t.Did)+1))
+	for i := range out {
+		out[i] = []string{}
+		for _, name := range t.Ran[i] {
+			if name = review.Plain(name, 80); name != "" {
+				out[i], some = append(out[i], name), true
+			}
+		}
+	}
+	if !some {
+		return nil
+	}
+	return out
+}
+
 // plan is how the steps are played.
 type plan struct {
 	points []point // the taps that go frame by frame, by their number among the taps; nil: none
 	until  int     // short: the play ends after this input
 	short  bool
+	other  bool // on the other version's phone, which has nothing to do then
 }
 
 // stepsAt says of each input whether it went frame by frame. The places are counted by tap, and the inputs hold everything else too.
@@ -438,8 +458,14 @@ func (p *phone) play(ctx context.Context, steps *Steps, size [2]float64, how pla
 			log = append(log, l)
 		}
 	}
-	out := &played{Played: &review.Played{Inputs: t.Did, Effect: t.Effect, Troubles: t.Troubles, Short: t.Short, Stepped: how.points != nil, StepsAt: stepsAt(how.points, t.Did)}, points: t.points(),
+	out := &played{Played: &review.Played{Inputs: t.Did, Effect: t.Effect, Troubles: t.Troubles, Ran: t.ran(), Short: t.Short, Stepped: how.points != nil, StepsAt: stepsAt(how.points, t.Did)}, points: t.points(),
 		log: review.Plain(strings.Join(log, " / "), 2000)}
+	for i, tap := 0, 0; i < len(out.Inputs) && tap < len(out.points); i++ {
+		if out.Inputs[i].Verb == "tap" {
+			out.Inputs[i].At = out.points[tap]
+			tap++
+		}
+	}
 	for _, i := range t.Plain {
 		if i >= 0 && i < len(out.StepsAt) {
 			out.StepsAt[i] = false
