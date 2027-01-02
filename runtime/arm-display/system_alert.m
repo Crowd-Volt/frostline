@@ -37,6 +37,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "screen_geometry.h"
+#include "system_overlay_turn.h"   /* what stands over the app and a full-size picture take turns */
 #include "system_alert_turn.h"   /* when a question stands, and what the app is told */
 
 #define SA_LOG(...) fprintf(stderr, "frostline-system-alert " __VA_ARGS__)
@@ -98,6 +99,24 @@ static void sa_show_next_locked(BOOL whatever) {
 static int sa_policy = -1;
 static int preferred;                  /* response of the bold button */            /* -1 interactive, else the response to answer with */
 
+/* every change of the overlay goes through sa_change and sa_changed (system_overlay_turn.h) */
+__attribute__((visibility("default"))) void cv_system_overlay_hold(int on) { fl_overlay_picture(on); }
+static void sa_change(void) { fl_overlay_change_begins(); [CATransaction begin]; [CATransaction setDisableActions:YES]; }
+static void sa_changed(void) {
+    static long ms = -1; if (ms < 0) { const char *e = getenv("LINUX_DISPLAY_OVERLAY_WAIT_MS"); ms = e && *e ? atol(e) : FL_OVERLAY_WAIT_MS; if (ms < 0) ms = FL_OVERLAY_WAIT_MS; }
+    [CATransaction commit]; [CATransaction flush];
+    if (!fl_overlay_change_ends(ms)) SA_LOG("overlay-change not confirmed in %ld ms, a picture may go first\n", ms);
+}
+static void fl_overlay_confirm(void) { @autoreleasepool {
+    SEL wait = sel_registerName("synchronize"); if ([CATransaction respondsToSelector:wait]) ((void (*)(id, SEL))objc_msgSend)(CATransaction.class, wait); } }
+/* a layer that leaves the tree and comes back is sent with all it has */
+static void fl_overlay_again(void) { @autoreleasepool {
+    SA_LOG("overlay-change sent again: a picture went before it was confirmed\n");
+    sa_change();
+    NSArray *all = sa_overlay.sublayers; BOOL hidden = sa_overlay.hidden; sa_overlay.sublayers = nil;
+    [CATransaction commit]; [CATransaction flush]; [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_overlay.sublayers = all; sa_overlay.hidden = hidden;
+    sa_changed(); } }
 __attribute__((visibility("default"))) CALayer *cv_system_overlay_layer(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -370,7 +389,7 @@ static void sa_draw(void) {
     CGFloat tb0, mb0;
     int tl = sa_lines(title, tw, &tb0), ml = sa_lines(msg, tw, &mb0);
     CGImageRef img = sa_cur.icon ? sa_icon_image(sa_cur.icon) : NULL;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_change();
     root.sublayers = nil;
     CALayer *dim = [CALayer layer]; dim.frame = root.bounds; dim.backgroundColor = sa_rgba(0, 0, 0, dark ? 0.48 : 0.2);
     [root addSublayer:dim];
@@ -441,8 +460,7 @@ static void sa_draw(void) {
     if (glass) [root addSublayer:sa_shadow(pf, plat.cornerRadius, dark)];
     [root addSublayer:plat];
     ov.hidden = NO;
-    [CATransaction commit];
-    [CATransaction flush];
+    sa_changed();
     if (img) CGImageRelease(img);
 }
 
@@ -466,16 +484,15 @@ static void sa_app_active_again(void) {
 }
 /* the overlay is composed only while something is in it: a banner, an alert or one of iOS's sheets */
 static void sa_overlay_show(void) {
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_change();
     sa_overlay.hidden = !atomic_load(&sa_banner_visible) && !atomic_load(&sa_visible) && !sa_sheet_root.sublayers.count;
-    [CATransaction commit]; [CATransaction flush];
+    sa_changed();
 }
 static void sa_hide(void) {
     sa_app_active_again();
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_change();
     sa_alert_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_banner_visible) && !sa_sheet_root.sublayers.count;
-    [CATransaction commit];
-    [CATransaction flush];
+    sa_changed();
 }
 
 static void sa_reply_locked(int response) {
@@ -729,9 +746,9 @@ static void sa_banner_hide(unsigned serial, const char *why) {
     if (serial && serial != sa_banner_serial) { pthread_mutex_unlock(&sa_lock); return; }
     if (!atomic_exchange(&sa_banner_visible, 0)) { pthread_mutex_unlock(&sa_lock); return; }
     sa_banner_tap = nil;
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_change();
     sa_banner_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_visible) && !sa_sheet_root.sublayers.count;
-    [CATransaction commit]; [CATransaction flush];
+    sa_changed();
     SA_LOG("banner-hide serial=%u why=%s\n", sa_banner_serial, why);
     sa_banner_state(why, nil);
     pthread_mutex_unlock(&sa_lock);
@@ -747,7 +764,7 @@ __attribute__((visibility("default"))) void cv_system_banner_show(NSDictionary *
     pthread_mutex_lock(&sa_lock);
     unsigned serial = ++sa_banner_serial;
     sa_banner_tap = [tap copy]; sa_banner_info = [info copy];
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_change();
     sa_banner_root.sublayers = nil;
     CALayer *plat = [CALayer layer];
     plat.backgroundColor = dark ? sa_rgba(0.14, 0.14, 0.15, 0.985) : sa_rgba(0.97, 0.97, 0.98, 0.985);
@@ -780,7 +797,7 @@ __attribute__((visibility("default"))) void cv_system_banner_show(NSDictionary *
     [sa_banner_root addSublayer:plat];
     atomic_store(&sa_banner_visible, 1);
     ov.hidden = NO;
-    [CATransaction commit]; [CATransaction flush];
+    sa_changed();
     SA_LOG("banner-show serial=%u app=\"%s\" title=\"%s\" body=\"%s\" icon=%d\n", serial, app.UTF8String, title.UTF8String,
            [[body stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String], img != NULL);
     sa_banner_state("visible", info);
@@ -808,7 +825,7 @@ static void sa_stand_again(void) {
     pthread_mutex_lock(&sa_lock);
     if (atomic_load(&sa_banner_visible) && sa_banner_root.sublayers.count) {
         sa_banner_frame = sa_banner_place(sa_banner_frame.size.height);
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; sa_banner_root.sublayers.firstObject.frame = sa_banner_frame; [CATransaction commit]; [CATransaction flush];
+        sa_change(); sa_banner_root.sublayers.firstObject.frame = sa_banner_frame; sa_changed();
         sa_banner_state("visible", sa_banner_info);
     }
     if (atomic_load(&sa_visible)) { sa_draw(); sa_write_state("visible", -1); }

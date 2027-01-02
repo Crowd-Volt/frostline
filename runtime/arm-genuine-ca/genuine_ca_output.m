@@ -1001,6 +1001,13 @@ static void cvstep_wait(const volatile void *w,uint32_t seen,long ms,int shared)
 static void cvstep_wake(const volatile void *w,int shared) {
     cvstep_sys(CVSTEP_NR_FUTEX,(long)w,CVSTEP_FUTEX_WAKE|(shared?0:CVSTEP_FUTEX_PRIVATE),0x7fffffff,0);
 }
+/* the same for the overlay's changes (arm-display/system_overlay_turn.h) */
+__attribute__((visibility("default"))) uint64_t cv_host_ns(void);
+__attribute__((visibility("default"))) void cv_host_wait(const volatile void *word,uint32_t seen,long ms);
+__attribute__((visibility("default"))) void cv_host_wake(const volatile void *word);
+uint64_t cv_host_ns(void) {return cvstep_host_ns();}
+void cv_host_wait(const volatile void *word,uint32_t seen,long ms) {cvstep_wait(word,seen,ms,0);}
+void cv_host_wake(const volatile void *word) {cvstep_wake(word,0);}
 static uint64_t cvstep_composed(void) {
     struct cvpres *p=cvPres;if(!p)return 0;
     const struct cvcompose *c=(const void *)((const char *)p+64);return c->count;
@@ -1779,6 +1786,7 @@ static void cvLogComposition(const char *lane,const uint32_t *ids,const double *
 /* lab 2 C47: DisplayHost's system overlay (system_alert.m: SpringBoard-style alerts) is composed above every app window.
  * The weak default (no alert module linked) adds nothing. */
 __attribute__((weak)) CALayer *cv_system_overlay_layer(void) {return nil;}
+__attribute__((weak)) void cv_system_overlay_hold(int on) {(void)on;}
 __attribute__((weak)) void cv_system_overlay_stand(CGSize screen,long orientation) {(void)screen;(void)orientation;}
 static void cvAddSystemOverlay(CALayer *root,long orientation) {CALayer *overlay=cv_system_overlay_layer();if(!overlay)return;
     if(fl_screens(NULL))cv_system_overlay_stand(root.bounds.size,orientation);   /* the screen the root is made for, and how the app stands on it */
@@ -2685,7 +2693,9 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(glassScale)glassScale((int)n);
     atomic_store(&cvdmg.ask,(uint64_t)W<<32|H);
     atomic_store(&cvbl_hold,1);   /* the app hears no brightness from it (sw_backdrop_luma.h) */
+    cv_system_overlay_hold(1);
     BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
+    cv_system_overlay_hold(0);
     atomic_store(&cvbl_hold,0);atomic_store(&cvdmg.ask,0);
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
