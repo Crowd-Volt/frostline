@@ -28,6 +28,7 @@ type Options struct {
 	Output  string   // where junit.xml, summary.json, summary.txt and each flow's folder go
 	Timings string   // a previous run's summary.json
 	Pins    []string // flows that run one after another, on the first healthy device
+	Notes   []string // what the config asks for and a suite does not do; Select writes them, the run says them
 	Pass    []string // flags every flow call gets as given (--strict, -e, --env-file, ...)
 	Up      []string // --device-type and --runtime, as given: what each device is started as
 	Devices int
